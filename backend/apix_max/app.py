@@ -52,13 +52,13 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
     wallet = Wallet(store)
     generations = GenerationService(store, enabled=generation_enabled)
-    bot_flow=BotFlow(store,generations,settings.bot_username)
+    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled)
     media = MediaStore(store)
     feed = FeedService(store,enabled=publication_enabled,repeat_enabled=repeat_enabled and generation_enabled)
     repeats = RepeatService(store,generations,enabled=repeat_enabled and publication_enabled)

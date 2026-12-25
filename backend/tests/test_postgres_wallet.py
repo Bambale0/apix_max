@@ -203,3 +203,30 @@ def test_pg_bot_callback_atomic_confirmation(monkeypatch):
     assert wallet.balance(uid)==0
     with store.transaction() as s:assert s.scalar(select(func.count(GenerationJob.id)).where(GenerationJob.user_id==uid))==1
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_bot_import_claim_once(monkeypatch):
+    import httpx
+    from datetime import datetime,timezone
+    from apix_max.db import BotFlowState,BotMediaImport,MediaObject
+    from apix_max.max_media import MaxMediaTransport,import_once
+    from sqlalchemy import select,func
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);did=str(uuid.uuid4());now=datetime.now(timezone.utc)
+    with store.transaction() as s:
+        uid=store.get_or_create(s,Identity(uuid.uuid4().int % (2**62)+1,'QA','',None,'ru')).id
+        s.add(BotFlowState(user_id=uid,data={'draft_id':did,'step':'prompt'},updated_at=now))
+        s.add(BotMediaImport(user_id=uid,draft_id=did,ordinal=1,kind='image',source={'kind':'image','url':'https://media.example.invalid/qa'},status='pending',attempts=0,created_at=now))
+    calls=[]
+    def handler(req):
+        calls.append(req.url.path);return httpx.Response(200,headers={'Content-Type':'image/png'},content=b'\x89PNG\r\n\x1a\nsynthetic')
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        transport=MaxMediaTransport(client,'mock',download_hosts=['media.example.invalid'],enabled=True)
+        with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(lambda _:import_once(store,transport,enabled=True),range(8)))
+    assert results.count('done')==1 and calls==['/qa']
+    with store.transaction() as s:
+        assert s.scalar(select(func.count(MediaObject.id)).where(MediaObject.user_id==uid))==1
+    store.engine.dispose()

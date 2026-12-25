@@ -7,13 +7,15 @@ silently consume attachments or start a provider before confirmation.
 from datetime import datetime,timezone
 import secrets
 from uuid import uuid4
-from sqlalchemy import select
+from sqlalchemy import select,update,func
 from pydantic import ValidationError
-from .db import BotFlowState,BotReply,CatalogModel,GenerationJob
+from .db import BotFlowState,BotReply,CatalogModel,GenerationJob,BotMediaImport
+from .max_media import attachment_source
 from .generation import GenerationInput,SubmitInput,VerifiedModel,GenerationError,GenerationDisabled,QuoteChanged
 from .wallet import InsufficientCredits,WalletConflict
 
-MENU={'image':'Фото','video':'Видео','assistant':'Помощник'}
+MENU={'image':'Фото','video':'Видео','assistant':'Помощник','analysis':'Анализ'}
+MODES={'text':'По описанию','image':'С фото','video':'С видео','audio':'С аудио','reference':'С референсами'}
 FIELDS={'aspect_ratio':'Формат','quality':'Качество','resolution':'Разрешение','duration':'Длительность','count':'Результатов','generate_audio':'Звук'}
 def balance(minor):return f'{minor//100}.{minor%100:02d} кр.'
 def money(minor):return 'Бесплатно' if minor==0 else balance(minor)
@@ -25,14 +27,14 @@ def menu(username,credits,notice=''):
     return body(text,[[button(label,'apix:menu:'+kind) for kind,label in MENU.items()],[button('Мои работы','apix:menu:works'),button('Баланс','apix:menu:balance')]],username)
 
 class BotFlow:
-    def __init__(self,store,generation,username):self.store=store;self.generation=generation;self.username=username
+    def __init__(self,store,generation,username,*,media_enabled=False):self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled
     def _active(self,s,kind):
         if not self.generation.enabled:return []
         result=[]
         for row in s.scalars(select(CatalogModel).where(CatalogModel.kind==kind,CatalogModel.enabled.is_(True)).order_by(CatalogModel.key)):
             try:spec=VerifiedModel.model_validate(row.contract.get('generation'))
             except ValidationError:continue
-            if 'text' in spec.modes and 1 in spec.counts:result.append((row,spec))
+            if (self.media_enabled and spec.modes or 'text' in spec.modes) and 1 in spec.counts:result.append((row,spec))
         return result
     @staticmethod
     def _state(step,**fields):
@@ -59,7 +61,9 @@ class BotFlow:
             pages=[]
             if d.get('page',0)>0:pages.append(self._control(d,'page:'+str(d['page']-1),'Назад'))
             if d.get('more'):pages.append(self._control(d,'page:'+str(d['page']+1),'Далее'))
-            return body(prefix+'Выберите модель. Доступны модели с текстовым вводом.',rows+([pages] if pages else [])+[self._cancel_row(d)],self.username)
+            return body(prefix+'Выберите модель. Будут показаны подтверждённые режимы.',rows+([pages] if pages else [])+[self._cancel_row(d)],self.username)
+        if step=='mode':
+            return body(prefix+f"{d['label']} · выберите режим",[[self._control(d,'mode:'+m,MODES[m])] for m in d['modes']]+[self._cancel_row(d)],self.username)
         if step=='option':
             field=d['field'];choices=self._options(d,field)
             buttons=[self._control(d,'option:'+str(i),('Со звуком' if x else 'Без звука') if field=='generate_audio' else f'{x} с' if field=='duration' else str(x)) for i,x in enumerate(choices)]
@@ -67,13 +71,19 @@ class BotFlow:
             return body(prefix+f"{d['label']} · {FIELDS[field]}",rows+[self._cancel_row(d)],self.username)
         if step=='prompt':
             count=len(d.get('prompt',''))
-            return body(prefix+f"{d['label']}\nОтправьте описание. Можно несколькими сообщениями.\nПромпт: {count}/{d['max_prompt']} символов.",
-                [[self._control(d,'quote','Проверить цену')],[self._control(d,'clear','Очистить промпт')],self._cancel_row(d)],self.username)
+            media_rows=[]
+            info=''
+            if d.get('input_mode','text')!='text':
+                info="\nПришлите референсы в этот чат. "+d.get('media_summary','Пока нет референсов.')
+                media_rows=[[self._control(d,'media_status','Проверить файлы')],[self._control(d,'media_retry','Повторить загрузку')],[self._control(d,'media_clear','Сбросить референсы')]]
+            return body(prefix+f"{d['label']}\nОтправьте описание. Можно несколькими сообщениями.\nПромпт: {count}/{d['max_prompt']} символов."+info,
+                [[self._control(d,'quote','Проверить цену')],[self._control(d,'clear','Очистить промпт')]]+media_rows+[self._cancel_row(d)],self.username)
         if step=='confirm':
             q=d['quote']
+            billable=f"\nК оплате: {q['billable_us']/1000000:g} сек." if q.get('billable_us') is not None else ''
             summary=', '.join(f"{FIELDS[k]}: {v}" for k,v in d['params'].items())
             rows=[[self._control(d,'confirm','Запустить')]] if q['can_run'] else []
-            return body(prefix+f"{d['label']}\n{summary}\nПромпт: {len(d['prompt'])} символов\nСтоимость: {money(q['minor'])}\nБаланс: {balance(credits)}\nПроверьте параметры. Без подтверждения задача не уйдёт.",
+            return body(prefix+f"{d['label']}\n{summary}\nПромпт: {len(d['prompt'])} символов\nСтоимость: {money(q['minor'])}{billable}\nБаланс: {balance(credits)}\nПроверьте параметры. Без подтверждения задача не уйдёт.",
                 rows+[[self._control(d,'edit','Изменить промпт')],[self._control(d,'quote','Обновить цену')],self._cancel_row(d)],self.username)
         return menu(self.username,credits,'Черновик недоступен. Используйте /cancel.')
     def _start(self,s,kind,d,credits,page=0):
@@ -97,20 +107,78 @@ class BotFlow:
         # fail closed instead of silently omitting options.
         if any(len(v)>60 for v in options.values()):return d,self._render(d,credits,'Параметры модели пока недоступны в боте.')
         params={k:v[0] for k,v in options.items() if len(v)==1}
+        modes=['text'] if not self.media_enabled else (['text'] if 'text' in spec.modes else [])+(['reference'] if spec.reference_limits and any(m!='text' for m in spec.modes) else [m for m in spec.modes if m!='text'])
+        if not modes:return d,self._render(d,credits,'Нет доступных режимов.')
         base={'kind':d['kind'],'model':row.key,'label':selected['label'],'max_prompt':spec.max_prompt,
-            'options':options,'params':params,'prompt':'','audio_control':spec.generate_audio_option}
-        d=self._next(self._state('option',**base))
+            'options':options,'params':params,'prompt':('Составь подробный промпт по видимым материалам на русском.' if d['kind']=='analysis' else ''),'audio_control':spec.generate_audio_option,'draft_id':str(uuid4()),
+            'modes':modes,'reference_kinds':spec.reference_kinds,'reference_limits':spec.reference_limits,'max_refs':spec.max_refs}
+        d=self._next(self._state('option',input_mode=modes[0],**base)) if len(modes)==1 else self._state('mode',**base)
         return d,self._render(d,credits)
-    def _input(self,d):
+    def _refs(self,s,user,d):
+        if not d.get('draft_id'):return []
+        return s.scalars(select(BotMediaImport).where(BotMediaImport.user_id==user.id,BotMediaImport.draft_id==d['draft_id'],BotMediaImport.status!='cancelled').order_by(BotMediaImport.ordinal)).all()
+    def _summary(self,s,user,d):
+        rows=self._refs(s,user,d);counts={};labels=[]
+        for r in rows:
+            counts[r.kind]=counts.get(r.kind,0)+1
+            label={'image':'Image','video':'Video','audio':'Audio'}[r.kind]
+            labels.append(f'@{label} {counts[r.kind]}: '+{'done':'готов','pending':'ожидает','fetching':'загружается','failed':'ошибка'}.get(r.status,'проверка')+(' (версия MAX)' if r.source.get('variant')=='max_mp4' else ''))
+        return {**d,'media_summary':' · '.join(labels) if labels else 'Пока нет референсов.'}
+    def _queue_media(self,s,user,event,d):
+        if not self.media_enabled or d.get('step') not in ('prompt','confirm') or d.get('input_mode','text')=='text':
+            return d,self._render(d,user.credits_minor,'В этом режиме медиа не используются. Файл не добавлен.')
+        try:
+            if not event.attachments:raise ValueError('Вложение не подтверждено')
+            sources=[attachment_source(item) for item in event.attachments]
+            rows=self._refs(s,user,d);allowed=d['reference_kinds'] if d['input_mode']=='reference' else [d['input_mode']]
+            if len(rows)+len(sources)>d['max_refs']:raise ValueError('Превышен общий лимит референсов')
+            for kind in set(x['kind'] for x in sources):
+                if kind not in allowed or sum(r.kind==kind for r in rows)+sum(x['kind']==kind for x in sources)>d['reference_limits'].get(kind,d['max_refs']):
+                    raise ValueError('Неподдерживаемый тип или лимит референсов')
+            combined='\n'.join(filter(None,[d.get('prompt',''),event.value.strip()]))
+            if len(combined)>d['max_prompt']:raise ValueError('Лимит промпта превышен')
+        except ValueError as exc:return d,self._render(d,user.credits_minor,str(exc)+'. Черновик сохранён.')
+        ordinal=s.scalar(select(func.max(BotMediaImport.ordinal)).where(BotMediaImport.user_id==user.id,BotMediaImport.draft_id==d['draft_id'])) or 0
+        for index,source in enumerate(sources,1):
+            s.add(BotMediaImport(user_id=user.id,draft_id=d['draft_id'],ordinal=ordinal+index,kind=source['kind'],source=source,status='pending',attempts=0,created_at=datetime.now(timezone.utc)))
+        s.flush()
+        d=self._summary(s,user,self._rotate(d,step='prompt',prompt=combined,quote=None))
+        return d,self._render(d,user.credits_minor,'Файлы приняты в очередь. Генерация ещё не запущена.')
+    def _input(self,s,user,d):
         args={k:v for k,v in d['params'].items() if k in FIELDS}
-        return GenerationInput(model=d['model'],prompt=d['prompt'],mode='text',reference_ids=[],**args)
+        mode=d.get('input_mode','text');refs=[]
+        if mode!='text':
+            if not self.media_enabled:raise GenerationDisabled('Медиарежим пока выключен. Черновик сохранён.')
+            rows=self._refs(s,user,d)
+            if not rows or any(r.status!='done' or not r.media_id for r in rows):raise GenerationError('Дождитесь загрузки всех референсов или сбросьте их.')
+            # Group typed slots in the exact displayed Image/Video/Audio order.
+            kind_order={'image':0,'video':1,'audio':2}
+            rows=sorted(rows,key=lambda r:(kind_order[r.kind],r.ordinal))
+            refs=[r.media_id for r in rows]
+            if mode=='reference':mode='video' if any(r.kind=='video' for r in rows) else 'image' if any(r.kind=='image' for r in rows) else 'audio'
+        conversation=None
+        if d['kind']=='assistant':
+            context=[];remaining=20000-len(d['prompt'])
+            jobs=s.scalars(select(GenerationJob).where(GenerationJob.user_id==user.id,GenerationJob.kind=='assistant',
+                GenerationJob.model_key==d['model'],GenerationJob.status=='done').order_by(GenerationJob.id.desc()).limit(5)).all()
+            for job in jobs:
+                question=job.payload.get('prompt');answer=(job.result or {}).get('text')
+                if not isinstance(question,str) or not isinstance(answer,str) or not question or not answer:continue
+                question=question[:4000];answer=answer[:4000]
+                if len(question)+len(answer)>remaining:break
+                remaining-=len(question)+len(answer)
+                context[0:0]=[{'role':'user','content':question},{'role':'assistant','content':answer}]
+            conversation=context
+        return GenerationInput(model=d['model'],prompt=d['prompt'],mode=mode,reference_ids=refs,conversation=conversation,**args)
     def _quote(self,s,user,d):
         if d.get('step') not in ('prompt','confirm'):return d,self._render(d,user.credits_minor,'Сначала выберите параметры.')
         if not d.get('prompt','').strip():return d,self._render(d,user.credits_minor,'Введите описание.')
-        try:q=self.generation._quote_in(s,user.id,d['kind'],self._input(d))
+        try:
+            inp=self._input(s,user,d)
+            q=self.generation._quote_in(s,user.id,d['kind'],inp)
         except (GenerationError,ValidationError) as exc:return d,self._render(d,user.credits_minor,str(exc)[:180])
         d=self._rotate(d,step='confirm',quote={'revision':q.revision,'minor':q.cost_minor,'can_run':q.balance_minor>=q.cost_minor,
-            'request_key':'max-bot:'+str(uuid4()),'issued':int(datetime.now(timezone.utc).timestamp())})
+            'request_key':'max-bot:'+str(uuid4()),'issued':int(datetime.now(timezone.utc).timestamp()),'input':inp.model_dump(mode='json'),'billable_us':q.billable_duration_us})
         return d,self._render(d,q.balance_minor)
     def _confirm(self,s,user,d):
         if d.get('step')!='confirm' or not d.get('quote',{}).get('can_run'):
@@ -119,7 +187,9 @@ class BotFlow:
         if int(datetime.now(timezone.utc).timestamp())-q['issued']>600:
             return self._quote(s,user,d)
         try:
-            params=SubmitInput(**self._input(d).model_dump(),request_key=q['request_key'],quote_revision=q['revision'],quoted_minor=q['minor'])
+            inp=self._input(s,user,d)
+            if q.get('input') is not None and inp.model_dump(mode='json')!=q['input']:return self._quote(s,user,d)
+            params=SubmitInput(**inp.model_dump(),request_key=q['request_key'],quote_revision=q['revision'],quoted_minor=q['minor'])
             # Reserve, job, event receipt and new draft state commit together.
             # A failed balance check rolls back the admission savepoint.
             with s.begin_nested():job=self.generation.submit_in(s,user.id,d['kind'],params)
@@ -146,17 +216,21 @@ class BotFlow:
             else:content+='\nРезультат сохранён в «Моих работах» студии.'
         return body(content,[[button('Обновить','apix:status:'+raw)],[button('Мои работы','apix:menu:works')]],self.username)
     def handle(self,s,user,event,d):
+        if d and d.get('input_mode','text')!='text':d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
         if name in ('/start','/menu','/resume','/help'):
             return d,self._render(d,credits,'Команды: /photo, /video, /assistant, /works, /status, /cancel.' if name=='/help' else '')
         if name=='/balance':return d,self._render(d,credits,'Баланс: '+balance(credits))
-        if name=='/cancel':return {},menu(self.username,credits,'Черновик отменён.')
-        if name in ('/photo','/video','/assistant','/models'):
-            return self._start(s,{'/photo':'image','/video':'video','/assistant':'assistant','/models':'image'}[name],d,credits)
+        if name=='/cancel':
+            self._cancel_media(s,user,d)
+            return {},menu(self.username,credits,'Черновик отменён.')
+        if name in ('/photo','/video','/assistant','/analysis','/models'):
+            return self._start(s,{'/photo':'image','/video':'video','/assistant':'assistant','/analysis':'analysis','/models':'image'}[name],d,credits)
         if name=='/works':return d,self._works(s,user)
         if name=='/status':return d,self._status(s,user,value)
         if name=='attachment':
-            return d,self._render(d,credits,'Медиа в текстовом боте пока недоступны. Файл не использован; добавьте его в студии.')
+            if not self.media_enabled:return d,self._render(d,credits,'Медиа в текстовом боте пока недоступны. Файл не использован; добавьте его в студии.')
+            return self._queue_media(s,user,event,d)
         if name in ('text','/prompt'):
             if not d:return d,None
             if d.get('step') not in ('prompt','confirm'):return d,self._render(d,credits,'Выберите параметр кнопкой.')
@@ -178,7 +252,19 @@ class BotFlow:
         if parts[1]=='status':return d,self._status(s,user,parts[2])
         if not d or parts[1]!=d.get('nonce'):return d,self._render(d,credits,'Кнопка устарела. Используйте актуальное меню.')
         action=parts[2]
-        if action=='cancel':return {},menu(self.username,credits,'Черновик отменён.')
+        if action=='cancel':
+            self._cancel_media(s,user,d)
+            return {},menu(self.username,credits,'Черновик отменён.')
+        if action=='mode' and len(parts)==4 and d.get('step')=='mode' and parts[3] in d['modes']:
+            d=self._next(self._rotate(d,input_mode=parts[3]));return d,self._render(d,credits)
+        if action=='media_status':
+            d=self._summary(s,user,d);return d,self._render(d,credits)
+        if action=='media_clear':
+            self._cancel_media(s,user,d);d=self._summary(s,user,self._rotate(d,step='prompt',quote=None));return d,self._render(d,credits,'Референсы сброшены.')
+        if action=='media_retry':
+            for row in self._refs(s,user,d):
+                if row.status=='failed' and row.attempts<3 and row.source:row.status='pending';row.claim_token=None
+            d=self._summary(s,user,d);return d,self._render(d,credits)
         if action=='page' and d.get('step')=='model' and len(parts)==4 and parts[3].isdigit() and abs(int(parts[3])-d.get('page',0))==1:return self._start(s,d['kind'],{},credits,page=int(parts[3]))
         if action=='model' and len(parts)==4 and parts[3].isdigit():return self._choose_model(s,d,int(parts[3]),credits)
         if action=='option' and len(parts)==4 and parts[3].isdigit() and d.get('step')=='option':
@@ -192,6 +278,8 @@ class BotFlow:
         if action=='quote':return self._quote(s,user,d)
         if action=='confirm':return self._confirm(s,user,d)
         return d,self._render(d,credits,'Выберите актуальную кнопку.')
+    def _cancel_media(self,s,user,d):
+        for row in self._refs(s,user,d):row.status='cancelled';row.source={}
     def process(self,s,user,event):
         now=datetime.now(timezone.utc)
         s.execute(self.store.insert(BotFlowState).values(user_id=user.id,data={},updated_at=now).on_conflict_do_nothing(index_elements=[BotFlowState.user_id]))
