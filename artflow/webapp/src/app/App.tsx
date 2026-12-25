@@ -46,15 +46,15 @@ import { openTrendRunner } from "@/features/trend-runner";
 import { supportsPlan, checkoutPrice } from "@/lib/billing-methods";
 import { ApiError, FEED_PAGE_SIZE, MAX_HISTORY_ITEMS, MiniAppApi } from "@/lib/api";
 import {
-  configureTelegramWebApp,
+  configureMaxWebApp,
   configureStudioChrome,
   haptic,
   notifyHaptic,
   openExternalUrl,
   parseStartTarget,
   readStartParam,
-  waitForTelegramInitData,
-} from "@/lib/telegram";
+  waitForMaxInitData,
+} from "@/lib/max";
 import type {
   AppLanguage,
   AppMode,
@@ -226,7 +226,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     return () => { delete document.documentElement.dataset.apixSeason; };
   }, [winter]);
   useEffect(() => lilac ? configureStudioChrome() : undefined, [lilac]);
-  useEffect(() => configureTelegramWebApp(), []);
+  useEffect(() => configureMaxWebApp(), []);
   const [worksRefreshing, setWorksRefreshing] = useState(false);
   const [draftStorageUnavailable, setDraftStorageUnavailable] = useState(false);
   const draftOwner = useRef<number | null>(null);
@@ -582,7 +582,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     authProbe.getAuthConfig().then((config) => setBotUsername(config.bot_username || "")).catch(() => undefined);
 
     try {
-      const initData = await waitForTelegramInitData(8_000);
+      const initData = await waitForMaxInitData(8_000);
       if (!initData) {
         setMode("locked");
         return;
@@ -1350,7 +1350,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         <div>
           <span className="mx-auto grid size-16 place-items-center rounded-2xl bg-primary/15 text-primary"><LoaderCircle className="size-8 animate-spin" /></span>
           <h1 className="mt-4 text-xl font-semibold">Синхронизируем APIX</h1>
-          <p className="mt-1 text-sm text-muted-foreground">Проверяем Telegram-сессию, баланс, модели и задачи</p>
+          <p className="mt-1 text-sm text-muted-foreground">Проверяем MAX-сессию, баланс, модели и задачи</p>
         </div>
       </main>
     );

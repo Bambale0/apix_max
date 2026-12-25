@@ -30,7 +30,7 @@ const { MediaViewer } = loadProduction("../../src/features/feed-screen.tsx", {
   "@/components/repeat-count": repeatCount,
   "@/components/channel-share-button": { ChannelShareButton: "channel-share-button" },
   "@/components/ui/button": { Button: "button" }, "@/components/ui/card": { Card: "card" },
-  "@/features/trend-runner": {}, "@/lib/telegram": {}, "@/lib/utils": utils,
+  "@/features/trend-runner": {}, "@/lib/max": { readMaxInitData: () => "fixture" }, "@/lib/utils": utils,
 }, "\nexports.MediaViewer = MediaViewer;");
 
 type Element = { type?: unknown; props?: Record<string, any> };
@@ -64,11 +64,11 @@ test("gallery next then repeat hands off the displayed result, not the item defa
 
 test("deep-link API uses the same authenticated feed representation as normal cards", async (t) => {
   const { MiniAppApi } = loadProduction("../../src/lib/api.ts", {
-    "@/lib/utils": utils, "@/lib/telegram": {}, "@/features/feed-remix-runner": {},
+    "@/lib/utils": utils, "@/lib/max": { readMaxInitData: () => "fixture" }, "@/features/feed-remix-runner": {},
   });
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(url, "/api/v1/feed/201");
-    assert.equal(new Headers(init?.headers).get("X-Telegram-Init-Data"), "fixture");
+    assert.equal(new Headers(init?.headers).get("X-Max-Init-Data"), "fixture");
     return new Response(JSON.stringify({ id: 201, preview_url: "/api/v1/feed/201/preview.webp?index=0&output_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }));
   });
   const item = await new MiniAppApi("fixture").getPublicFeedItem(201);
@@ -78,7 +78,7 @@ test("deep-link API uses the same authenticated feed representation as normal ca
 test("API forwards the gallery source to the shared runner unchanged", async () => {
   let handedOff: unknown[] = [];
   const { MiniAppApi } = loadProduction("../../src/lib/api.ts", {
-    "@/lib/utils": utils, "@/lib/telegram": {},
+    "@/lib/utils": utils, "@/lib/max": { readMaxInitData: () => "fixture" },
     "@/features/feed-remix-runner": { openFeedRemixRunner(...args: unknown[]) { handedOff = args; } },
   });
   const item = { id: 201 };
@@ -130,7 +130,7 @@ test("runner open event restores selected source and explicit selection wins bef
   const { Portal } = loadProduction("../../src/features/feed-remix-runner.tsx", {
     react, "react-dom/client": {}, "sonner": { toast: {} },
     "@/components/ui/button": { Button: "button" }, "@/components/ui/sheet": { Sheet: "sheet" },
-    "@/lib/telegram": {}, "@/lib/utils": utils,
+    "@/lib/max": { readMaxInitData: () => "fixture" }, "@/lib/utils": utils,
     "@/lib/studio-balance": balance, "@/lib/topup-recovery": topup,
     "@/features/happywan-curated-trend": { HappyWanCuratedTrend: "happywan" },
     "@/features/feed-repeat-references": references, "@/features/feed-repeat-payment": payment,
@@ -211,7 +211,7 @@ test("all shared-link journey fixtures satisfy the production v1 hydration clien
   }));
   await mockMiniApp({ addInitScript: async () => {}, route: async (pattern: string, handler: any) => { routes.set(pattern, handler); } }, { publicFeed });
   const { MiniAppApi } = loadProduction("../../src/lib/api.ts", {
-    "@/lib/utils": utils, "@/lib/telegram": {}, "@/features/feed-remix-runner": {},
+    "@/lib/utils": utils, "@/lib/max": { readMaxInitData: () => "fixture" }, "@/features/feed-remix-runner": {},
   });
   t.mock.method(globalThis, "fetch", async (url, init) => {
     let response: Response | undefined;
@@ -255,7 +255,7 @@ test("card author opens the gallery while like and repeat stay independent", (t)
     "@/components/repeat-count": repeatCount,
   "@/components/channel-share-button": { ChannelShareButton: "channel-share-button" },
     "@/components/ui/button": { Button: "button" }, "@/components/ui/card": { Card: "card" },
-    "@/features/trend-runner": {}, "@/lib/telegram": {}, "@/lib/utils": utils,
+    "@/features/trend-runner": {}, "@/lib/max": { readMaxInitData: () => "fixture" }, "@/lib/utils": utils,
   });
   const item = { id: 201, gen_type: "image", model: "nano-banana-2", author: "Artist QA", preview_url: "https://example.test/source.png" };
   let repeated: unknown[] = [], liked: unknown;

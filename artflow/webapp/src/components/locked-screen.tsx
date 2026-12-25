@@ -2,7 +2,7 @@ import { ExternalLink, RefreshCw, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { openExternalUrl, readStartParam, registrationBotLink } from "@/lib/telegram";
+import { openExternalUrl, readStartParam, registrationBotLink } from "@/lib/max";
 
 interface LockedScreenProps {
   message?: string;
@@ -20,15 +20,15 @@ function LockedScreen({ message, botUsername, retrying, onRetry }: LockedScreenP
           <span className="mb-2 grid size-16 place-items-center rounded-2xl bg-primary/15 text-primary shadow-inner">
             <ShieldCheck className="size-8" />
           </span>
-          <CardTitle className="text-xl">Откройте приложение через Telegram</CardTitle>
+          <CardTitle className="text-xl">Откройте приложение через MAX</CardTitle>
           <CardDescription>
-            {message || "Telegram не передал подписанные данные входа. Баланс и задачи не подменяются демо-данными."}
+            {message || "MAX не передал подписанные данные входа. Баланс и задачи не подменяются демо-данными."}
           </CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3">
           {botLink ? (
             <Button size="lg" onClick={() => openExternalUrl(botLink)}>
-              Открыть Telegram-бота
+              Открыть MAX-бота
               <ExternalLink />
             </Button>
           ) : null}

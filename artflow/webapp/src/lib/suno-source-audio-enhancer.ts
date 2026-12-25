@@ -1,3 +1,4 @@
+import { readMaxInitData } from "@/lib/max";
 const NORMAL_MUSIC_PATH = "/api/v1/generate/music";
 const UPLOAD_PATH = "/api/v1/music/source-audio";
 const SOURCE_GENERATE_PATH = "/api/v1/music/from-audio";
@@ -10,7 +11,7 @@ let operation = "cover";
 let fetchInstalled = false;
 
 function initData(): string {
-  return window.Telegram?.WebApp?.initData || "";
+  return readMaxInitData();
 }
 
 function requestUrl(input: RequestInfo | URL): string {
@@ -138,7 +139,7 @@ async function uploadSource(originalFetch: typeof window.fetch): Promise<{ url: 
   const response = await originalFetch(UPLOAD_PATH, {
     method: "POST",
     body: form,
-    headers: { "X-Telegram-Init-Data": initData() },
+    headers: { "X-Max-Init-Data": initData() },
   });
   const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
   if (!response.ok) throw new Error(String(payload.detail || payload.error || `Upload HTTP ${response.status}`));

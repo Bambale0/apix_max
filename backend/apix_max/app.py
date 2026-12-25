@@ -1,0 +1,153 @@
+"""Standalone MAX HTTP/API shell. Missing domains fail closed."""
+from dataclasses import dataclass
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+from typing import Literal
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from sqlalchemy import select
+from .auth import InvalidLaunch, verify_launch
+from .bot import parse_command, reply_payload
+from .db import Store, User, profile
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str
+    bot_token: str
+    bot_username: str
+    webhook_secret: str
+    winter_theme: bool = False
+
+    @classmethod
+    def from_env(cls):
+        return cls(os.environ["APIX_MAX_DATABASE_URL"], os.environ["MAX_BOT_TOKEN"],
+                   os.environ["MAX_BOT_USERNAME"], os.environ["MAX_WEBHOOK_SECRET"],
+                   os.environ.get("APIX_MAX_WINTER_THEME", "0") == "1")
+
+    def __post_init__(self):
+        if not self.bot_token or not self.webhook_secret or self.bot_token == self.webhook_secret:
+            raise ValueError("Distinct MAX bot token and webhook secret are required")
+        if not re.fullmatch(r"[A-Za-z0-9_]{3,64}", self.bot_username):
+            raise ValueError("Invalid MAX bot username")
+
+
+class Language(BaseModel):
+    language: Literal["ru", "en"]
+
+
+def create_app(settings: Settings | None = None, store: Store | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    store = store or Store(settings.database_url)
+    app = FastAPI(title="APIX MAX", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def no_cache(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def current_user(x_max_init_data: str = Header(default="", alias="X-Max-Init-Data")) -> User:
+        try:
+            identity = verify_launch(x_max_init_data, settings.bot_token)
+        except InvalidLaunch:
+            raise HTTPException(401, "Откройте приложение через MAX") from None
+        with store.transaction() as session:
+            user = store.get_or_create(session, identity)
+            if user.is_blocked:
+                raise HTTPException(403, "Доступ ограничен")
+            return user
+
+    @app.get("/health")
+    @app.get("/api/v1/health")
+    def health():
+        with store.engine.connect() as connection:
+            connection.exec_driver_sql("SELECT 1")
+        return {"status": "ok", "platform": "max", "stage": "foundation"}
+
+    @app.get("/api/v1/auth/config")
+    def auth_config():
+        return {"bot_username": settings.bot_username, "platform": "max"}
+
+    @app.get("/api/v1/theme/winter")
+    def winter_theme():
+        return {"enabled": settings.winter_theme}
+
+    @app.get("/api/v1/me")
+    def me(user: User = Depends(current_user)):
+        return profile(user)
+
+    @app.put("/api/v1/settings/language")
+    @app.post("/api/v1/settings/language")
+    def language(data: Language, user: User = Depends(current_user)):
+        with store.transaction() as session:
+            account = session.scalar(select(User).where(User.id == user.id))
+            if account is None or account.is_blocked:
+                raise HTTPException(403, "Доступ ограничен")
+            account.language = data.language
+        return {"language": data.language}
+
+    @app.get("/api/v1/studio/preview")
+    def studio_preview(_user: User = Depends(current_user)):
+        return {"allowed": True, "ui_version": 3}
+
+    @app.get("/api/v1/capabilities")
+    def capabilities(_user: User = Depends(current_user)):
+        return {"platform": "max", "generation": False, "payments": False,
+                "feed_publication": False, "notifications": False}
+
+    @app.get("/api/v1/models/{kind}")
+    def models(kind: Literal["image", "video", "music"], _user: User = Depends(current_user)):
+        # Catalog configuration is isolated; generation remains disabled until provider and ledger exist.
+        return store.catalog(kind)
+
+    @app.get("/api/v1/history")
+    @app.get("/api/v1/feed")
+    @app.get("/api/v1/trends")
+    @app.get("/api/v1/plans")
+    @app.get("/api/v1/payment-methods")
+    def empty_catalog(_user: User = Depends(current_user)):
+        # New product starts empty. No APIX user records or payment methods copied.
+        return []
+
+    @app.get("/api/v1/payment-options")
+    def payment_options(_user: User = Depends(current_user)):
+        return {"methods": [], "lava_plan_keys": [], "enabled": False}
+
+    @app.post("/api/max/webhook")
+    async def webhook(request: Request, x_max_bot_api_secret: str = Header(default="", alias="X-Max-Bot-Api-Secret")):
+        if not hmac.compare_digest(x_max_bot_api_secret.encode(), settings.webhook_secret.encode()):
+            raise HTTPException(401, "Invalid webhook secret")
+        # Bound actual request bytes even if Content-Length is missing or misleading.
+        raw = bytearray()
+        async for part in request.stream():
+            raw.extend(part)
+            if len(raw) > 256 * 1024:
+                raise HTTPException(413, "Update too large")
+        try:
+            data = json.loads(raw)
+        except (ValueError, UnicodeError):
+            raise HTTPException(400, "Invalid update") from None
+        if not isinstance(data, dict):
+            raise HTTPException(400, "Invalid update")
+        command = parse_command(data)
+        if command is None:
+            return {"ok": True, "queued": False}
+        with store.transaction() as session:
+            user = store.get_or_create(session, command.identity)
+            if user.is_blocked:
+                return {"ok": True, "queued": False}
+            queued = store.queue_reply(session, command.event_key, user,
+                                       reply_payload(command.name, settings.bot_username, user.credits_minor))
+        return {"ok": True, "queued": queued}
+
+    # Only the separately-built MAX app is served. Never point at Telegram production.
+    dist = Path(__file__).resolve().parents[2] / "artflow" / "webapp" / "dist"
+    if dist.is_dir():
+        app.mount("/app", StaticFiles(directory=dist, html=True), name="miniapp")
+    return app

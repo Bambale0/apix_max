@@ -3,7 +3,7 @@ import { BookOpen, CheckCircle2, Clock, CreditCard, RefreshCw, Wallet } from "lu
 import { Button } from "@/components/ui/button";
 import { MiniAppApi } from "@/lib/api";
 import { formatCredits, formatRelativeDate, safeExternalUrl } from "@/lib/utils";
-import { openExternalUrl } from "@/lib/telegram";
+import { openExternalUrl } from "@/lib/max";
 import type { AppTab, UserProfile } from "@/lib/types";
 
 export function LilacHelp({ api, onNavigate }: { api: MiniAppApi; onNavigate: (tab: AppTab) => void }) {

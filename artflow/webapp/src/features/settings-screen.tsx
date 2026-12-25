@@ -110,7 +110,7 @@ function SettingsScreen({ user, busy, onLanguageChange, onResetApp, previewEnabl
         </CardHeader>
         <CardContent className="grid gap-2 text-xs text-muted-foreground">
           <div className="grid grid-cols-2 gap-1.5">
-            <InfoPill label={copy.settings.user} value={user.username ? `@${user.username}` : String(user.tg_id || user.id)} />
+            <InfoPill label={copy.settings.user} value={user.username ? `@${user.username}` : String(user.max_user_id || user.id)} />
             <InfoPill label={copy.settings.language} value={currentLanguage.toUpperCase()} />
             <InfoPill label={copy.settings.scheme} value={color.current.label} />
             <InfoPill label={copy.settings.balance} value={formatKisses(user.credits)} />

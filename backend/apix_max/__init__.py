@@ -1,0 +1,1 @@
+"""Standalone APIX MAX application."""

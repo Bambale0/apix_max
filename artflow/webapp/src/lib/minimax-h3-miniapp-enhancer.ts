@@ -1,3 +1,4 @@
+import { readMaxInitData } from "@/lib/max";
 const H3_MODEL = "minimax-h3/text-to-video";
 const GENERATE_VIDEO_PATH = "/api/v1/generate/video";
 const UPLOAD_PATH = "/api/web/h3/upload-reference";
@@ -219,7 +220,7 @@ function enhance(): void {
 }
 
 function initData(): string {
-  return window.Telegram?.WebApp?.initData || "";
+  return readMaxInitData();
 }
 
 async function uploadFile(originalFetch: typeof window.fetch, file: File): Promise<string> {
@@ -228,7 +229,7 @@ async function uploadFile(originalFetch: typeof window.fetch, file: File): Promi
   const response = await originalFetch(UPLOAD_PATH, {
     method: "POST",
     body: form,
-    headers: { "X-Telegram-Init-Data": initData() },
+    headers: { "X-Max-Init-Data": initData() },
   });
   const payload = await response.json().catch(() => ({})) as Record<string, unknown>;
   if (!response.ok) {

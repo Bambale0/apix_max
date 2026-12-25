@@ -24,7 +24,7 @@ import { Button } from "@/components/ui/button";
 import { t } from "@/lib/i18n";
 import type { AppTab, UserProfile } from "@/lib/types";
 import { cn, formatKisses } from "@/lib/utils";
-import { haptic } from "@/lib/telegram";
+import { haptic } from "@/lib/max";
 import { editorParent, primaryTab } from "@/lib/ux2";
 import { lilacParent, lilacPrimaryTab } from "@/lib/lilac";
 
