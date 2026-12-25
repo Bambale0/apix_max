@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, LargeBinary, String, UniqueConstraint, create_engine, event, select
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, LargeBinary, String, Index, UniqueConstraint, create_engine, event, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -115,6 +115,7 @@ class GenerationJob(Base):
     __tablename__ = "max_generation_jobs"
     __table_args__ = (
         UniqueConstraint("user_id", "request_key", name="uq_generation_request"),
+        Index("uq_max_generation_jobs_provider_client_id", "provider_client_id", unique=True),
         CheckConstraint("cost_minor > 0", name="ck_generation_cost"),
         CheckConstraint("status IN ('pending','submitting','processing','unknown','done','failed')", name="ck_generation_status"),
     )
@@ -129,6 +130,7 @@ class GenerationJob(Base):
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
     provider_task_id: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    provider_client_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

@@ -1,0 +1,13 @@
+# Neironych transport: MAX-only, disabled by default
+
+Source: official public SDK/OpenAPI and machine-readable model catalog (`neuronych/api-integrations`, d27b65889075fec36cf87f657bd9e6fa2710378f). The current APIX MAX product uses its own credentials, unique durable provider-operation UUID and explicitly versioned route mapping. Never reuse Telegram APIX keys or upstream results. No real credentials or paid requests have been used.
+
+## Offline-tested endpoints
+- Image prompt: `POST /v1/images/generations`, `response_format=b64_json`, exact original bytes; image types recognized without transcoding. Editing: `POST /v1/images/edits`, repeated multipart `image[]` from owned media bytes, never fetch a user URL. Only if the exact route allows it.
+- Video text: `POST /v1/videos/generations`, save authenticated response `request_id`, then GET `/v1/videos/{id}` and same-origin `/content`; preserve bytes. Video/image/audio reference upload tickets and omnimodal model-specific options are separate work, not silently discarded. No arbitrary signed media URL fetch. Local bounded byte store cannot serve large production videos.
+- Text: `/v1/chat/completions` and `/v1/responses` are distinct route contracts with separate bounded output controls. Token-based costing and multimodal analysis authorization still require the model-specific quote/settlement contract. No generic music endpoint is documented by this SDK, so music transport stays unimplemented.
+
+## Failure policy
+One POST at most per durable provider UUID. Send both `Idempotency-Key` and `X-Client-Request-Id`. Do not automatically retry timeout, redirect, 429, 5xx, invalid response, or lookup 404. Recovery is a read-only `GET /api/v1/generations/by-client-request-id/{UUID}`; exact operation and model/receipt identity must match. Refund only with explicit failed/cancelled, `billing_status=not_chargeable` and no charge, or definitive local pre-dispatch validation. The currently inspected public generation read schema may not expose billing_status: missing proof remains held/unknown, not assumed free. Accepted video IDs recover through GET status. No auto-refund or double debit. Deadlines, object-storage quotas, per-model prices/reconciliation, and billing finality need review before any real activation.
+
+Example model contracts documented by the official catalog include Muse Image 2 (1K/2K), Nano Banana 2.1, HappyWan (2–45 s, 480/720/1080, exact input video seconds matter), Seedance 2.5 (4–30 s), Qwen4-Max (Chat Completions) and GPT-6.2 Sol (Responses). Their presence is **not** an entitlement or release-ready MAX pricing contract. No routes are registered by default; all existing catalog entries remain disabled.
