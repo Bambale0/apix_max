@@ -300,13 +300,18 @@ class Store:
                 spec=row.contract.get('generation')
                 if not isinstance(spec,dict) or spec.get('verified') is not True:continue
                 # Never expose private provider mapping details to the client.
-                value={k:v for k,v in row.contract.items() if k not in ('generation','provider','routes')}
+                value={k:v for k,v in row.contract.items() if k not in ('generation','provider','routes','candidate_evidence')}
                 value.update(key=row.key,native_generation=True,available_in_studio=True,
                     modes=spec.get('modes',[]),counts=spec.get('counts',[]),max_refs=spec.get('max_refs',0),
                     aspect_ratios=spec.get('aspect_ratio',[]),duration_options=spec.get('duration',[]),
-                    resolution_options=spec.get('resolution',[]),quality_options=[{'value':x} for x in spec.get('quality',[])],
+                    resolution_options=spec.get('resolution',[]),quality_options=[{'value':x,**({'credits':spec['quality_price_minor'][x]/100} if x in spec.get('quality_price_minor',{}) else {})} for x in spec.get('quality',[])],
                     is_per_second=spec.get('pricing')=='per_second',price_per_output=spec.get('pricing')=='fixed')
-                if value['is_per_second']:value['credits_per_sec']=value.get('credits')
+                if spec.get('quality_price_minor'):value['quality_prices']={k:v/100 for k,v in spec['quality_price_minor'].items()}
+                if value['is_per_second']:
+                    value['credits_per_sec']=value.get('credits')
+                    if spec.get('resolution_price_minor'):
+                        value['resolution_credits_per_sec']={k:v/100 for k,v in spec['resolution_price_minor'].items()}
+                        value['price_table']={k:{str(d):v*d/100 for d in spec.get('duration',[])} for k,v in spec['resolution_price_minor'].items()}
                 public.append(value)
             return public
 

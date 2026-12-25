@@ -84,6 +84,7 @@ export interface ModelInfo {
   has_quality?: boolean;
   is_per_second?: boolean;
   credits_per_sec?: number | null;
+  resolution_credits_per_sec?:Record<string,number>;
   supports_video_input?: boolean;
   requires_video_input?: boolean;
   requires_reference_images?: boolean;

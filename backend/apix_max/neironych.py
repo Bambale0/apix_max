@@ -29,6 +29,7 @@ class Route:
     max_output_tokens:int|None=None
     chat_token_field:Literal['max_tokens','max_completion_tokens']='max_completion_tokens'
     version:str='v1'
+    quality_as_resolution:bool=False
 
     def __post_init__(self):
         if not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',self.version):raise ValueError('Invalid route version')
@@ -38,6 +39,7 @@ class Route:
         if not set(self.allowed_options)<=legal[self.endpoint]:raise ValueError('Invalid route options')
         if self.endpoint in ('chat','responses') and (type(self.max_output_tokens) is not int or not 1<=self.max_output_tokens<=8192):raise ValueError('Explicit text output limit required')
         if self.image_edits and self.endpoint!='image':raise ValueError('Invalid edit route')
+        if self.quality_as_resolution and (self.endpoint!='image' or 'quality' not in self.allowed_options or 'resolution' in self.allowed_options):raise ValueError('Invalid resolution mapping')
 
 
 def uuid_string(value):
@@ -102,7 +104,8 @@ class NeironychAdapter:
             value=payload.get(field)
             if value is not None:
                 if field not in route.allowed_options:raise ValueError('Unverified option')
-                body[field]=value
+                if field=='quality' and route.quality_as_resolution:body['resolution']=value.lower()
+                else:body[field]=value
         if route.fixed_resolution is not None:
             if body.get('resolution',route.fixed_resolution).lower()!=route.fixed_resolution.lower():raise ValueError('Wrong resolution tariff')
             body['resolution']=route.fixed_resolution

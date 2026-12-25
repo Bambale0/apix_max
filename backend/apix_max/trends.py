@@ -29,7 +29,7 @@ class TrendDraft(BaseModel):
     aspect_ratio:str|None=Field(default=None,max_length=24)
     quality:str|None=Field(default=None,max_length=32)
     resolution:str|None=Field(default=None,max_length=32)
-    reference_slots:list[str]=Field(default_factory=list,max_length=12)
+    reference_slots:list[str]=Field(default_factory=list,max_length=50)
     cover_id:str|None=Field(default=None,max_length=36)
 
 class TrendChange(TrendDraft):

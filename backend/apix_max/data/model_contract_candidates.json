@@ -1,0 +1,701 @@
+{
+  "schema_version": 1,
+  "sdk_commit": "d27b65889075fec36cf87f657bd9e6fa2710378f",
+  "source_catalog_commit": "c310c499d9a5717c71b58d4edd941d07503c667f",
+  "status": "offline_candidates_only",
+  "models": [
+    {
+      "key": "muse-image-2",
+      "upstream_model": "muse-image-2",
+      "kind": "image",
+      "endpoint": "image",
+      "version": "sdk-d27b658-matched-v1:muse-image-2",
+      "status": "offline_candidate",
+      "evidence": {
+        "1K": {
+          "source_key": "muse-image-2",
+          "source_credits_minor": 100,
+          "upstream_public_rub": "1.50"
+        },
+        "2K": {
+          "source_key": "muse-image-2__quality=2K",
+          "source_credits_minor": 100,
+          "upstream_public_rub": "1.50"
+        }
+      },
+      "notes": "Exact documented options; provider billing finality and account entitlement pending.",
+      "generation": {
+        "verified": true,
+        "modes": [
+          "text",
+          "image"
+        ],
+        "counts": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "max_prompt": 4000,
+        "max_refs": 10,
+        "reference_kinds": [
+          "image"
+        ],
+        "pricing": "fixed",
+        "quality": [
+          "1K",
+          "2K"
+        ],
+        "quality_price_minor": {
+          "1K": 100,
+          "2K": 100
+        },
+        "aspect_ratio": [
+          "1:1",
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "3:2",
+          "2:3",
+          "21:9",
+          "2:1",
+          "1:2",
+          "9:21"
+        ],
+        "max_reference_bytes": 50331648
+      },
+      "route": {
+        "allowed_options": [
+          "quality",
+          "aspect_ratio"
+        ],
+        "image_edits": true,
+        "quality_as_resolution": true
+      }
+    },
+    {
+      "key": "nano-banana-3",
+      "upstream_model": "nano-banana-3",
+      "kind": "image",
+      "endpoint": "image",
+      "version": "sdk-d27b658-matched-v1:nano-banana-3",
+      "status": "offline_candidate",
+      "evidence": {
+        "1K": {
+          "source_key": "nano-banana-3",
+          "source_credits_minor": 100,
+          "upstream_public_rub": "2.42"
+        },
+        "2K": {
+          "source_key": "nano-banana-3__quality=2K",
+          "source_credits_minor": 150,
+          "upstream_public_rub": "2.42"
+        },
+        "4K": {
+          "source_key": "nano-banana-3__quality=4K",
+          "source_credits_minor": 200,
+          "upstream_public_rub": "3.02"
+        }
+      },
+      "notes": "8K documented upstream but no matching APIX source retail rate; not staged.",
+      "generation": {
+        "verified": true,
+        "modes": [
+          "text",
+          "image"
+        ],
+        "counts": [
+          1,
+          2,
+          3,
+          4
+        ],
+        "max_prompt": 4000,
+        "max_refs": 14,
+        "reference_kinds": [
+          "image"
+        ],
+        "pricing": "fixed",
+        "quality": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "quality_price_minor": {
+          "1K": 100,
+          "2K": 150,
+          "4K": 200
+        },
+        "aspect_ratio": [
+          "1:1",
+          "16:9",
+          "9:16",
+          "4:3",
+          "3:4",
+          "3:2",
+          "2:3",
+          "5:4",
+          "4:5",
+          "21:9",
+          "1:4",
+          "4:1",
+          "1:8",
+          "8:1"
+        ],
+        "max_reference_bytes": 50331648
+      },
+      "route": {
+        "allowed_options": [
+          "quality",
+          "aspect_ratio"
+        ],
+        "image_edits": true,
+        "quality_as_resolution": true
+      }
+    },
+    {
+      "key": "nano-banana-2",
+      "upstream_model": "nano-banana-2",
+      "kind": "image",
+      "endpoint": "image",
+      "version": "sdk-d27b658-matched-v1:nano-banana-2",
+      "status": "offline_candidate",
+      "evidence": {
+        "1K": {
+          "source_key": "nano-banana-2",
+          "source_credits_minor": 100,
+          "upstream_public_rub": "2.50"
+        },
+        "2K": {
+          "source_key": "nano-banana-2__quality=2K",
+          "source_credits_minor": 100,
+          "upstream_public_rub": "2.50"
+        },
+        "4K": {
+          "source_key": "nano-banana-2__quality=4K",
+          "source_credits_minor": 150,
+          "upstream_public_rub": "2.50"
+        }
+      },
+      "notes": "Text-only conservative documented request; edit-specific constraints and complete aspect/count contract pending.",
+      "generation": {
+        "verified": true,
+        "modes": [
+          "text"
+        ],
+        "counts": [
+          1
+        ],
+        "max_prompt": 4000,
+        "max_refs": 0,
+        "reference_kinds": [],
+        "pricing": "fixed",
+        "quality": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "quality_price_minor": {
+          "1K": 100,
+          "2K": 100,
+          "4K": 150
+        },
+        "aspect_ratio": []
+      },
+      "route": {
+        "allowed_options": [
+          "quality"
+        ],
+        "image_edits": false,
+        "quality_as_resolution": true
+      }
+    },
+    {
+      "key": "nano-banana-2.1",
+      "upstream_model": "nano-banana-2.1",
+      "kind": "image",
+      "endpoint": "image",
+      "version": "sdk-d27b658-matched-v1:nano-banana-2.1",
+      "status": "offline_candidate",
+      "evidence": {
+        "1K": {
+          "source_key": "nano-banana-2.1",
+          "source_credits_minor": 100,
+          "upstream_public_rub": "2.00"
+        },
+        "2K": {
+          "source_key": "nano-banana-2.1__quality=2K",
+          "source_credits_minor": 100,
+          "upstream_public_rub": "2.00"
+        },
+        "4K": {
+          "source_key": "nano-banana-2.1__quality=4K",
+          "source_credits_minor": 150,
+          "upstream_public_rub": "2.50"
+        }
+      },
+      "notes": "Text-only conservative documented request; edit-specific constraints and complete aspect/count contract pending.",
+      "generation": {
+        "verified": true,
+        "modes": [
+          "text"
+        ],
+        "counts": [
+          1
+        ],
+        "max_prompt": 4000,
+        "max_refs": 0,
+        "reference_kinds": [],
+        "pricing": "fixed",
+        "quality": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "quality_price_minor": {
+          "1K": 100,
+          "2K": 100,
+          "4K": 150
+        },
+        "aspect_ratio": []
+      },
+      "route": {
+        "allowed_options": [
+          "quality"
+        ],
+        "image_edits": false,
+        "quality_as_resolution": true
+      }
+    },
+    {
+      "key": "nano-banana-pro",
+      "upstream_model": "nano-banana-pro",
+      "kind": "image",
+      "endpoint": "image",
+      "version": "sdk-d27b658-matched-v1:nano-banana-pro",
+      "status": "offline_candidate",
+      "evidence": {
+        "1K": {
+          "source_key": "nano-banana-pro",
+          "source_credits_minor": 150,
+          "upstream_public_rub": "3.65"
+        },
+        "2K": {
+          "source_key": "nano-banana-pro__quality=2K",
+          "source_credits_minor": 150,
+          "upstream_public_rub": "3.65"
+        },
+        "4K": {
+          "source_key": "nano-banana-pro__quality=4K",
+          "source_credits_minor": 200,
+          "upstream_public_rub": "3.65"
+        }
+      },
+      "notes": "Text-only conservative documented request; edit-specific constraints and complete aspect/count contract pending.",
+      "generation": {
+        "verified": true,
+        "modes": [
+          "text"
+        ],
+        "counts": [
+          1
+        ],
+        "max_prompt": 4000,
+        "max_refs": 0,
+        "reference_kinds": [],
+        "pricing": "fixed",
+        "quality": [
+          "1K",
+          "2K",
+          "4K"
+        ],
+        "quality_price_minor": {
+          "1K": 150,
+          "2K": 150,
+          "4K": 200
+        },
+        "aspect_ratio": []
+      },
+      "route": {
+        "allowed_options": [
+          "quality"
+        ],
+        "image_edits": false,
+        "quality_as_resolution": true
+      }
+    },
+    {
+      "key": "nano-banana-2-lite",
+      "upstream_model": "nano-banana-2-lite",
+      "kind": "image",
+      "endpoint": "image",
+      "version": "sdk-d27b658-matched-v1:nano-banana-2-lite",
+      "status": "offline_candidate",
+      "evidence": {
+        "1K": {
+          "source_key": "nano-banana-2-lite",
+          "source_credits_minor": 100,
+          "upstream_public_rub": "1.30"
+        }
+      },
+      "notes": "Text-only 1K candidate; edit-specific parameters pending.",
+      "generation": {
+        "verified": true,
+        "modes": [
+          "text"
+        ],
+        "counts": [
+          1
+        ],
+        "max_prompt": 4000,
+        "max_refs": 0,
+        "reference_kinds": [],
+        "pricing": "fixed",
+        "quality": [
+          "1K"
+        ],
+        "quality_price_minor": {
+          "1K": 100
+        },
+        "aspect_ratio": []
+      },
+      "route": {
+        "allowed_options": [
+          "quality"
+        ],
+        "image_edits": false,
+        "quality_as_resolution": true
+      }
+    },
+    {
+      "key": "happywan",
+      "upstream_model": "happywan",
+      "kind": "video",
+      "endpoint": "video",
+      "version": "sdk-d27b658-matched-v1:happywan",
+      "status": "offline_candidate",
+      "evidence": {
+        "480p": {
+          "source_key": "happywan__resolution=480p",
+          "source_credits_minor": 200,
+          "upstream_public_rub": "3.063125"
+        },
+        "720p": {
+          "source_key": "happywan__resolution=720p",
+          "source_credits_minor": 400,
+          "upstream_public_rub": "6.126250"
+        },
+        "1080p": {
+          "source_key": "happywan__resolution=1080p",
+          "source_credits_minor": 600,
+          "upstream_public_rub": "12.252500"
+        }
+      },
+      "notes": "Text-only candidate; video-reference seconds, audio and edit pricing/transport and legacy-special frontend not activated. Existing APIX source supports 20,000 characters; actual MAX provider entitlement remains unverified.",
+      "generation": {
+        "verified": true,
+        "modes": [
+          "text"
+        ],
+        "counts": [
+          1
+        ],
+        "max_prompt": 20000,
+        "max_refs": 0,
+        "reference_kinds": [],
+        "pricing": "per_second",
+        "resolution": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "resolution_price_minor": {
+          "480p": 200,
+          "720p": 400,
+          "1080p": 600
+        },
+        "duration": [
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45
+        ],
+        "aspect_ratio": [
+          "9:16"
+        ]
+      },
+      "route": {
+        "allowed_options": [
+          "duration",
+          "resolution",
+          "aspect_ratio"
+        ]
+      }
+    },
+    {
+      "key": "bytedance/seedance-2",
+      "upstream_model": "seedance-2.0",
+      "kind": "video",
+      "endpoint": "video",
+      "version": "sdk-d27b658-matched-v1:seedance-2.0",
+      "status": "offline_candidate",
+      "evidence": {
+        "480p": {
+          "source_key": "bytedance/seedance-2__resolution=480p",
+          "source_credits_minor": 400,
+          "upstream_public_rub": "8.80"
+        },
+        "720p": {
+          "source_key": "bytedance/seedance-2__resolution=720p",
+          "source_credits_minor": 500,
+          "upstream_public_rub": "16.11"
+        },
+        "1080p": {
+          "source_key": "bytedance/seedance-2__resolution=1080p",
+          "source_credits_minor": 900,
+          "upstream_public_rub": "37.90"
+        }
+      },
+      "notes": "Explicit source and public tariff match; 4K no rate, refs and exact aspect options pending.",
+      "generation": {
+        "verified": true,
+        "modes": [
+          "text"
+        ],
+        "counts": [
+          1
+        ],
+        "max_prompt": 4000,
+        "max_refs": 0,
+        "reference_kinds": [],
+        "pricing": "per_second",
+        "resolution": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "resolution_price_minor": {
+          "480p": 400,
+          "720p": 500,
+          "1080p": 900
+        },
+        "duration": [
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "aspect_ratio": []
+      },
+      "route": {
+        "allowed_options": [
+          "duration",
+          "resolution"
+        ]
+      }
+    },
+    {
+      "key": "bytedance/seedance-2-5",
+      "upstream_model": "seedance-2.5",
+      "kind": "video",
+      "endpoint": "video",
+      "version": "sdk-d27b658-matched-v1:seedance-2.5",
+      "status": "offline_candidate",
+      "evidence": {
+        "480p": {
+          "source_key": "bytedance/seedance-2-5__resolution=480p",
+          "source_credits_minor": 400,
+          "upstream_public_rub": "12.00"
+        },
+        "720p": {
+          "source_key": "bytedance/seedance-2-5__resolution=720p",
+          "source_credits_minor": 700,
+          "upstream_public_rub": "23.80"
+        },
+        "1080p": {
+          "source_key": "bytedance/seedance-2-5__resolution=1080p",
+          "source_credits_minor": 1300,
+          "upstream_public_rub": "57.13"
+        }
+      },
+      "notes": "Text-only, edit/extend/draft and omni upload tickets pending.",
+      "generation": {
+        "verified": true,
+        "modes": [
+          "text"
+        ],
+        "counts": [
+          1
+        ],
+        "max_prompt": 4000,
+        "max_refs": 0,
+        "reference_kinds": [],
+        "pricing": "per_second",
+        "resolution": [
+          "480p",
+          "720p",
+          "1080p"
+        ],
+        "resolution_price_minor": {
+          "480p": 400,
+          "720p": 700,
+          "1080p": 1300
+        },
+        "duration": [
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30
+        ],
+        "aspect_ratio": [
+          "9:16"
+        ]
+      },
+      "route": {
+        "allowed_options": [
+          "duration",
+          "resolution",
+          "aspect_ratio"
+        ]
+      }
+    },
+    {
+      "key": "grok-imagine-video-1-5-preview",
+      "upstream_model": "grok-imagine-video-1.5",
+      "kind": "video",
+      "endpoint": "video",
+      "version": "sdk-d27b658-matched-v1:grok-imagine-video-1.5",
+      "status": "offline_candidate",
+      "evidence": {
+        "480p": {
+          "source_key": "grok-imagine-video-1-5-preview__resolution=480p",
+          "source_credits_minor": 60,
+          "upstream_public_rub": "8.21"
+        },
+        "720p": {
+          "source_key": "grok-imagine-video-1-5-preview__resolution=720p",
+          "source_credits_minor": 100,
+          "upstream_public_rub": "14.36"
+        }
+      },
+      "notes": "1080p has upstream tariff but no explicit source variant; reference support pending.",
+      "generation": {
+        "verified": true,
+        "modes": [
+          "text"
+        ],
+        "counts": [
+          1
+        ],
+        "max_prompt": 4000,
+        "max_refs": 0,
+        "reference_kinds": [],
+        "pricing": "per_second",
+        "resolution": [
+          "480p",
+          "720p"
+        ],
+        "resolution_price_minor": {
+          "480p": 60,
+          "720p": 100
+        },
+        "duration": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "aspect_ratio": []
+      },
+      "route": {
+        "allowed_options": [
+          "duration",
+          "resolution"
+        ]
+      }
+    }
+  ]
+}

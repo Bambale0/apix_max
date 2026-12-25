@@ -57,7 +57,7 @@ test("Telegram launch data is not accepted by MAX entry point", async ({page}) =
 
 test("native image studio uses a server-confirmed intent, not the legacy submission", async ({page}) => {
   const submitted: any[]=[];
-  const model={key:"synthetic-image",display_name:"Synthetic QA",credits:1,native_generation:true,available_in_studio:true,modes:["text","image"],counts:[1],max_refs:2,price_per_output:true};
+  const model={key:"synthetic-image",display_name:"Synthetic QA",credits:1,native_generation:true,available_in_studio:true,modes:["text","image"],counts:[1],max_refs:2,price_per_output:true,quality_options:[{value:"1K",credits:1},{value:"4K",credits:2}],quality_prices:{"1K":1,"4K":2}};
   await page.route("https://st.max.ru/js/max-web-app.js", r=>r.fulfill({body:"",contentType:"application/javascript"}));
   await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
   await page.route("**/api/v1/**", async route=>{
@@ -70,7 +70,7 @@ test("native image studio uses a server-confirmed intent, not the legacy submiss
     if(path==="/api/v1/models/image")return route.fulfill({json:[model]});
     if(path==="/api/v1/catalog")return route.fulfill({json:{cards:{image:["Synthetic QA"],video:[],music:[]},variants:[],generation_enabled:true}});
     if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
-    if(path==="/api/v1/generate/image/quote")return route.fulfill({json:{quote_revision:1,cost_minor:100,cost_credits:1,balance_credits:10,can_run:true}});
+    if(path==="/api/v1/generate/image/quote")return route.fulfill({json:{quote_revision:1,cost_minor:200,cost_credits:2,balance_credits:10,can_run:true}});
     if(path==="/api/v1/generate/image"&&route.request().method()==="POST"){
       const body=route.request().postDataJSON();submitted.push(body);
       return route.fulfill({status:202,json:{id:101,model:model.key,gen_type:"image",status:"pending",native_generation:true,publication_allowed:false,prompt:body.prompt}});
@@ -81,9 +81,10 @@ test("native image studio uses a server-confirmed intent, not the legacy submiss
   await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
   await page.getByRole("button",{name:"Создать фото — главный сценарий"}).click();
   await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Synthetic QA prompt");
+  await page.getByRole("button",{name:"4K",exact:true}).click();
   await page.getByRole("complementary").getByRole("button",{name:"Создать",exact:true}).click();
   await expect.poll(()=>submitted.length).toBe(1);
-  expect(submitted[0]).toMatchObject({model:model.key,prompt:"Synthetic QA prompt",quoted_minor:100,quote_revision:1,mode:"text",reference_ids:[]});
+  expect(submitted[0]).toMatchObject({model:model.key,prompt:"Synthetic QA prompt",quoted_minor:200,quote_revision:1,quality:"4K",mode:"text",reference_ids:[]});
   expect(submitted[0].request_key).toMatch(/^[a-f0-9-]{36}$/);
 });
 

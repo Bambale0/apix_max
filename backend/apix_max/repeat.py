@@ -16,7 +16,7 @@ from .wallet import validate_key
 class RepeatInput(BaseModel):
     model_config=ConfigDict(extra='forbid')
     recipe_key: str = Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
-    reference_ids: list[str] = Field(default_factory=list,max_length=12)
+    reference_ids: list[str] = Field(default_factory=list,max_length=50)
 
 
 class RepeatSubmit(RepeatInput):
