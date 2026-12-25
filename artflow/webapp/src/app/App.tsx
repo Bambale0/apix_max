@@ -9,7 +9,7 @@ import { BookOpenText, CircleHelp, CreditCard, LoaderCircle, Settings, ShieldChe
 import { Toaster, toast } from "sonner";
 
 import { AppShell } from "@/components/app-shell";
-import { BalanceSheet } from "@/components/balance-sheet";
+import { NativeBalanceSheet } from "@/components/native-balance-sheet";
 import { LockedScreen } from "@/components/locked-screen";
 import { TaskDetailSheet } from "@/components/task-detail-sheet";
 import { FeedScreen } from "@/features/feed-screen";
@@ -39,21 +39,18 @@ import { LilacAccountEditor } from "@/features/lilac/account-editor";
 import { LilacImageSeries } from "@/features/lilac/image-series";
 import { lilacRequested } from "@/lib/lilac";
 import { publishStudioActor, publishStudioBalance, publishStudioTopup } from "@/lib/studio-balance";
-import { clearPendingTopup, readPendingTopup, savePendingTopup, sameTopupAttempt, revokePaymentAccess, subscribePaymentAccessRevoked } from "@/lib/topup-recovery";
+import { revokePaymentAccess, subscribePaymentAccessRevoked } from "@/lib/topup-recovery";
 import { isInsufficientCreditError } from "@/lib/credit-recovery";
 import { creditErrorToast } from "@/lib/credit-error-toast";
-import { canReopenPayment, paymentFromResponse, paymentResolution, type RepeatPayment } from "@/features/feed-repeat-payment";
 import { SettingsScreen } from "@/features/settings-screen";
 import { TrendsScreen } from "@/features/trends-screen";
 import { openTrendRunner } from "@/features/trend-runner";
-import { supportsPlan, checkoutPrice } from "@/lib/billing-methods";
 import { ApiError, FEED_PAGE_SIZE, MAX_HISTORY_ITEMS, MiniAppApi } from "@/lib/api";
 import {
   configureMaxWebApp,
   configureStudioChrome,
   haptic,
   notifyHaptic,
-  openExternalUrl,
   parseStartTarget,
   readStartParam,
   waitForMaxInitData,
@@ -68,7 +65,6 @@ import type {
   GenerationDraft,
   GenerationTask,
   ModelInfo,
-  PaymentPlan,
   PhotoPromptResult,
   PreparedTrend,
   ReferralStats,
@@ -264,35 +260,6 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       onOpen: () => { if (latestActor.current === actorId) setBalanceOpen(true); } });
     return () => publishStudioBalance(null);
   }, [mode, lilac, data?.user.id, data?.user.credits, data?.user.language, data?.user.miniapp_ux2_available, balanceOpen]);
-  const [paymentBusy, setPaymentBusy] = useState(false);
-  const paymentRequest = useRef(false);
-  const [paymentError, setPaymentError] = useState("");
-  const [pendingTopup, setPendingTopup] = useState<RepeatPayment | null>(null);
-  const pendingTopupRef = useRef<RepeatPayment | null>(null);
-  const [topupChecking, setTopupChecking] = useState(false);
-  const [topupChecked, setTopupChecked] = useState<RepeatPayment | null>(null);
-  const topupAbort = useRef<AbortController | null>(null);
-  const topupCheckAbort = useRef<AbortController | null>(null);
-  const topupStorage = () => { try { return window.sessionStorage; } catch { return null; } };
-  useLayoutEffect(() => {
-    const saved = data?.user.id ? readPendingTopup(topupStorage(), data.user.id) : null;
-    pendingTopupRef.current = saved; setPendingTopup(saved); setTopupChecked(null); setTopupChecking(false); setPaymentError("");
-    return () => { topupAbort.current?.abort(); topupCheckAbort.current?.abort(); };
-  }, [data?.user.id]);
-  useLayoutEffect(() => {
-    if (mode !== "live") {
-      topupAbort.current?.abort(); topupCheckAbort.current?.abort();
-      setTopupChecked(null);
-    }
-  }, [mode]);
-  useLayoutEffect(() => {
-    if (balanceOpen && data?.user.id) {
-      const saved = readPendingTopup(topupStorage(), data.user.id);
-      const previous = pendingTopupRef.current;
-      const current = saved && previous && sameTopupAttempt(saved, previous) ? previous : saved;
-      pendingTopupRef.current = current; setPendingTopup(current); setTopupChecked(null);
-    }
-  }, [balanceOpen, data?.user.id]);
   const [submitting, setSubmitting] = useState(false);
   const [videoConfirmation, setVideoConfirmation] = useState<VideoConfirmation | null>(null);
   const [videoQuoteRefreshing, setVideoQuoteRefreshing] = useState(false);
@@ -340,8 +307,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   useLayoutEffect(() => subscribePaymentAccessRevoked(actorId => {
     if (latestActor.current !== actorId) return;
     latestActor.current = null;
-    topupAbort.current?.abort(); topupCheckAbort.current?.abort(); refreshAbortRef.current?.abort();
-    pendingTopupRef.current = null; setPendingTopup(null); setTopupChecked(null);
+    refreshAbortRef.current?.abort();
     setLilac(false); setUx2(false); setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false); setNativeRepeat(null); setNativeTrend(null);
     setData(null); setApi(null);
     publishStudioBalance(null);
@@ -1228,97 +1194,6 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     }
   }, [api, videoPromptBusy]);
 
-  const pay = useCallback(async (provider: "tbank" | "crypto" | "tribute" | "lava", plan: PaymentPlan) => {
-    if (!api || !data || latestActor.current !== data.user.id || paymentRequest.current) return;
-    const owner = data.user.id;
-    if (pendingTopupRef.current || readPendingTopup(topupStorage(), owner)) return;
-    paymentRequest.current = true; setPaymentBusy(true); setPaymentError("");
-    const controller = new AbortController(); topupAbort.current = controller;
-    const timeout = window.setTimeout(() => controller.abort(), 20_000);
-    try {
-      const [plans, providers, options] = await Promise.all([api.request<PaymentPlan[]>("/plans", {}, controller.signal), api.request<string[]>("/payment-methods", {}, controller.signal), api.request<{ lava_plan_keys?: string[] }>("/payment-options", {}, controller.signal)]);
-      if (latestActor.current !== owner || controller.signal.aborted) return;
-      if (!Array.isArray(plans) || !Array.isArray(providers)) throw new Error("Не удалось проверить условия оплаты. Обновите баланс.");
-      const keys = Array.isArray(options.lava_plan_keys) ? options.lava_plan_keys : [];
-      const fresh = plans.find(row => row.key === plan.key);
-      setData(current => current?.user.id === owner ? { ...current, paymentPlans: plans, paymentMethods: providers, lavaPlanKeys: keys } : current);
-      if (!fresh || !providers.includes(provider) || !supportsPlan(provider, fresh, keys)) throw new Error("Этот способ оплаты больше не доступен для пакета. Выберите другой.");
-      if (fresh.credits !== plan.credits || checkoutPrice(provider, fresh) !== checkoutPrice(provider, plan)) throw new Error("Условия пакета изменились. Проверьте новую цену и количество кредитов перед оплатой.");
-      // Another entry can create an invoice while this cabinet awaits preflight.
-      // Adopt it; checking and claiming below must have no asynchronous gap.
-      const existing = readPendingTopup(topupStorage(), owner);
-      if (existing) {
-        pendingTopupRef.current = existing; setPendingTopup(existing); setTopupChecked(null);
-        return;
-      }
-      const pending: RepeatPayment = { startedAt: Date.now(), provider, planKey: plan.key, transactionId: null, checkoutUrl: null };
-      if (!savePendingTopup(topupStorage(), owner, pending)) throw new Error("Не удалось сохранить защиту оплаты. Разрешите хранилище браузера и повторите попытку.");
-      pendingTopupRef.current = pending; setPendingTopup(pending); setTopupChecked(null);
-      let result: Record<string, unknown>;
-      try { result = await api.createPayment(provider, plan.key, controller.signal); }
-      catch (error) {
-        if (error instanceof ApiError && [401, 403].includes(error.status)) throw error;
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 408) {
-          if (clearPendingTopup(topupStorage(), owner, pending) && latestActor.current === owner) { pendingTopupRef.current = null; setPendingTopup(null); }
-        }
-        throw error;
-      }
-      if (latestActor.current !== owner || controller.signal.aborted) return;
-      const identified = paymentFromResponse(pending, result);
-      if (!savePendingTopup(topupStorage(), owner, identified)) throw new Error("Не удалось сохранить номер оплаты. Проверьте её статус перед новой попыткой.");
-      pendingTopupRef.current = identified; setPendingTopup(identified);
-      const url = identified.checkoutUrl;
-      if (!url) throw new Error("Платёжная ссылка не получена");
-      openExternalUrl(url);
-    } catch (error) {
-      if (latestActor.current === owner && error instanceof ApiError && [401, 403].includes(error.status)) {
-        revokePaymentAccess(owner); return;
-      }
-      if (latestActor.current === owner) setPaymentError(controller.signal.aborted ? "Время ожидания истекло. Если счёт уже отправлен, проверьте оплату перед новой попыткой." : error instanceof Error ? error.message : "Не удалось создать платёж. Проверьте историю платежей перед повтором.");
-    } finally {
-      window.clearTimeout(timeout);
-      if (topupAbort.current === controller) topupAbort.current = null;
-      paymentRequest.current = false; setPaymentBusy(false);
-    }
-  }, [api, data]);
-
-  const checkTopup = async () => {
-    const pending = pendingTopupRef.current, owner = latestActor.current;
-    if (!api || !pending || !owner || topupChecking) return;
-    setTopupChecking(true); setTopupChecked(null);
-    const controller = new AbortController(); topupCheckAbort.current = controller;
-    const timeout = window.setTimeout(() => controller.abort(), 15_000);
-    try {
-      const history = await api.requestWeb<{ transactions: unknown[] }>("/billing/transactions?limit=100", {}, controller.signal);
-      if (latestActor.current !== owner || pendingTopupRef.current !== pending || controller.signal.aborted) return;
-      if (!Array.isArray(history.transactions)) throw new Error("История оплаты недоступна. Повторите проверку позже.");
-      const resolution = paymentResolution(pending, history.transactions);
-      if (resolution === "pending") {
-        setTopupChecked(pending);
-        setPaymentError("Платёж пока не подтверждён. Отсутствие записи в последних операциях не означает отмену платежа.");
-      } else {
-        if (!clearPendingTopup(topupStorage(), owner, pending)) throw new Error("Текущая оплата изменилась. Закройте и откройте кабинет для новой проверки.");
-        pendingTopupRef.current = null; setPendingTopup(null);
-        setPaymentError(resolution === "paid" ? "Оплата подтверждена. Закройте окно, проверьте новую стоимость и подтвердите запуск."
-          : resolution === "failed" ? "Платёж завершился ошибкой. Можно выбрать новое пополнение." : "Платёж возвращён. Можно выбрать новое пополнение.");
-        void refreshCore();
-      }
-    } catch (error) {
-      if (latestActor.current === owner && error instanceof ApiError && [401, 403].includes(error.status)) {
-        revokePaymentAccess(owner); return;
-      }
-      if (latestActor.current === owner && pendingTopupRef.current === pending) setPaymentError(error instanceof Error ? error.message : "Не удалось проверить оплату");
-    } finally { window.clearTimeout(timeout); if (topupCheckAbort.current === controller) topupCheckAbort.current = null; if (latestActor.current === owner) setTopupChecking(false); }
-  };
-
-  const acknowledgeTopup = () => {
-    const pending = pendingTopupRef.current, owner = latestActor.current;
-    if (!owner || !pending || pending !== topupChecked || pending.transactionId || topupChecking) return;
-    if (!clearPendingTopup(topupStorage(), owner, pending)) { setPaymentError("Текущая оплата изменилась. Откройте кабинет ещё раз."); return; }
-    pendingTopupRef.current = null; setPendingTopup(null); setTopupChecked(null);
-    setPaymentError("Статус прошлой оплаты остаётся неизвестным. Новый счёт создаётся только по вашему нажатию.");
-  };
-
   const changeLanguage = useCallback(async (language: AppLanguage) => {
     if (!api || !data || languageBusy) return;
     setLanguageBusy(true);
@@ -1709,10 +1584,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         patchDraft(kind, current => ({ ...current, prompt: task.prompt!, promptId: null, sourceTitle: "" }));
         setTaskOpen(false); setActiveTab(kind === "image" ? "photo" : "video"); toast.info("Задание скопировано. Проверьте модель и исходные материалы перед запуском.");
       } : undefined} />
-      <BalanceSheet open={balanceOpen} user={data.user} plans={data.paymentPlans} availableProviders={data.paymentMethods} lavaPlanKeys={data.lavaPlanKeys} busy={paymentBusy} error={paymentError} onOpenChange={setBalanceOpen} onPay={(provider, plan) => void pay(provider, plan)}
-        pending={Boolean(pendingTopup)} checking={topupChecking} onCheck={() => void checkTopup()}
-        onReopen={pendingTopup && canReopenPayment(pendingTopup) ? () => { if (pendingTopupRef.current === pendingTopup) openExternalUrl(pendingTopup.checkoutUrl!); } : undefined}
-        onAcknowledge={pendingTopup && !pendingTopup.transactionId && topupChecked === pendingTopup ? acknowledgeTopup : undefined} />
+      {api&&<NativeBalanceSheet key={data.user.id} open={balanceOpen} user={data.user} api={api} onOpenChange={setBalanceOpen} onPaid={()=>void refreshCore()}/>}
       <Sheet balanceUnavailableReason={submitting ? "Дождитесь проверки стоимости." : undefined} open={Boolean(videoConfirmation)} title="Стоимость видео" description="Проверьте стоимость перед запуском" onOpenChange={(open) => { if (!open) setVideoConfirmation(null); }} footer={
         <Button className="w-full" disabled={submitting || videoQuoteRefreshing || !videoConfirmation?.quote.can_run || videoConfirmation.quote.balance_credits < videoConfirmation.quote.cost_credits * videoConfirmation.count} onClick={() => { if (videoConfirmation) void submitGeneration(videoConfirmation.kind, videoConfirmation); }}>
           {submitting ? "Проверяем цену…" : `Запустить за ${(videoConfirmation?.quote.cost_credits || 0) * (videoConfirmation?.count || 1)} 💋`}

@@ -1,0 +1,97 @@
+import {useEffect,useRef,useState} from "react";
+import {Sheet} from "@/components/ui/sheet";
+import {Button} from "@/components/ui/button";
+import {ApiError,type MiniAppApi} from "@/lib/api";
+import {openExternalUrl,readMaxInitData} from "@/lib/max";
+import {revokePaymentAccess} from "@/lib/topup-recovery";
+import {readStudioActor} from "@/lib/studio-balance";
+import {checkoutLink,claimIntent,clearIntent,exactMoney,readIntent,readInvoice,readQuote,type PaymentInvoice,type PaymentQuote} from "@/lib/max-payments";
+import type {UserProfile} from "@/lib/types";
+const labels:Record<PaymentInvoice["status"],string>={pending_create:"Счёт в очереди на создание",creating:"Создаём счёт",awaiting_payment:"Ожидает оплаты",unknown_create:"Создание счёта проверяется. Не оплачивайте повторно.",unknown_payment:"Статус платежа проверяется. Не оплачивайте повторно.",paid:"Оплата подтверждена",failed:"Оплата не прошла",cancelled:"Счёт отменён",expired:"Неотправленный счёт просрочен"};
+type Props={open:boolean;user:UserProfile;api:MiniAppApi;onOpenChange:(open:boolean)=>void;onPaid:()=>void};
+export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid}:Props){
+  const actor=user.id;
+  const [plans,setPlans]=useState<PaymentQuote[]>([]),[invoice,setInvoice]=useState<PaymentInvoice|null>(null);
+  const [quote,setQuote]=useState<PaymentQuote|null>(null),[email,setEmail]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
+  const alive=useRef(false),lock=useRef(false),controller=useRef<AbortController|null>(null),paid=useRef("");
+  const auth=useRef("");const invoiceRef=useRef<PaymentInvoice|null>(null);
+  const safe=()=>alive.current&&readStudioActor()===actor&&!!auth.current&&readMaxInitData()===auth.current;
+  const adopt=(value:PaymentInvoice)=>{if(!safe())return;invoiceRef.current=value;setInvoice(value);setQuote(null);setEmail("");if(value.status==="paid"&&paid.current!==value.id){paid.current=value.id;onPaid();}};
+  const request=async<T,>(path:string,method="GET",body?:unknown,signal?:AbortSignal)=>{
+    if(!safe())throw Error("Сессия MAX изменилась.");
+    const result=await api.request<T>(path,{method,redirect:"error",cache:"no-store",...(body===undefined?{}:{body:JSON.stringify(body)})},signal);
+    if(!safe())throw Error("Сессия MAX изменилась.");
+    return result;
+  };
+  const lookup=async(key:string,signal:AbortSignal)=>{
+    try{return readInvoice(await request("/payments/intents/"+encodeURIComponent(key),"GET",undefined,signal));}
+    catch(e){if(e instanceof ApiError&&e.status===404)return null;throw e;}
+  };
+  const refresh=async(signal:AbortSignal)=>{
+    const storage=window.localStorage; const key=readIntent(storage,actor);
+    const active=await request<unknown>("/payments/active","GET",undefined,signal);
+    if(active!==null){adopt(readInvoice(active));return;}
+    if(key){
+      const known=await lookup(key,signal);
+      if(known){adopt(known);if(!known.active)clearIntent(storage,actor,key);return;}
+      // A missing lookup is NOT proof that the original POST did not reach the server.
+      // Keep the key and reuse only on an explicit confirmation.
+      setError("Предыдущая попытка не найдена. При подтверждении будет использован тот же номер счёта.");
+    }
+    const current=invoiceRef.current;
+    if(current?.active)adopt(readInvoice(await request("/payments/invoices/"+current.id,"GET",undefined,signal)));
+  };
+  const operation=async(fn:(signal:AbortSignal)=>Promise<void>,quiet=false)=>{
+    if(!safe()||lock.current)return;
+    lock.current=true;if(!quiet)setBusy(true);
+    const c=new AbortController();controller.current=c;const timer=window.setTimeout(()=>c.abort(),15000);
+    try{await fn(c.signal);}
+    catch(e){if(safe()){if(e instanceof ApiError&&[401,403].includes(e.status)){revokePaymentAccess(actor);return;}setError(e instanceof Error&&e.name!=="AbortError"?e.message:"Не удалось проверить счёт. Повторите проверку, не оплату.");}}
+    finally{window.clearTimeout(timer);if(controller.current===c){controller.current=null;lock.current=false;if(safe())setBusy(false);}}
+  };
+  useEffect(()=>{
+    if(!open)return;
+    alive.current=true;auth.current=readMaxInitData();setReady(false);setError("");setQuote(null);setEmail("");setBusy(false);
+    void operation(async signal=>{
+      const list=await request<unknown>("/plans","GET",undefined,signal);
+      if(!Array.isArray(list))throw Error("Пакеты недоступны.");
+      setPlans(list.map(readQuote));await refresh(signal);if(safe())setReady(true);
+    });
+    const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void operation(refresh,true);},5000);
+    return()=>{alive.current=false;controller.current?.abort();controller.current=null;lock.current=false;window.clearInterval(timer);};
+  },[open,actor,api]);
+  const check=()=>void operation(async signal=>{setError("");await refresh(signal);const list=await request<unknown>("/plans","GET",undefined,signal);if(!Array.isArray(list))throw Error("Пакеты недоступны.");setPlans(list.map(readQuote));setReady(true);});
+  const selectPlan=(p:PaymentQuote)=>void operation(async signal=>{
+    setError("");const fresh=readQuote(await request("/payments/quote","POST",{plan_key:p.plan_key,provider:p.provider},signal));
+    if(fresh.quote!==p.quote){setPlans(rows=>rows.map(row=>row.plan_key===p.plan_key?fresh:row));setError("Условия изменились. Проверьте обновлённую цену.");}
+    setQuote(fresh);
+  });
+  const confirm=()=>void operation(async signal=>{
+    if(!quote||invoiceRef.current?.active)return;
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())||email.length>254){setError("Укажите корректный email.");return;}
+    setError("");const storage=window.localStorage,key=claimIntent(storage,actor);
+    try{
+      const data=readInvoice(await request("/payments/invoices","POST",{plan_key:quote.plan_key,provider:quote.provider,quote:quote.quote,price_rub_minor:quote.price_rub_minor,credits_minor:quote.credits_minor,email:email.trim(),request_key:key},signal));
+      adopt(data);if(!data.active)clearIntent(storage,actor,key);
+    }catch(e){
+      if(safe()){await refresh(signal);if(invoiceRef.current?.active)return;}
+      throw e;
+    }
+  });
+  const cancel=()=>void operation(async signal=>{const current=invoiceRef.current;if(!current?.can_cancel)return;const next=readInvoice(await request("/payments/invoices/"+current.id+"/cancel","POST",undefined,signal));adopt(next);const key=readIntent(localStorage,actor);if(key&&!next.active&& (await lookup(key,signal))?.id===next.id)clearIntent(localStorage,actor,key);});
+  const link=invoice?checkoutLink(invoice):null;
+  return <Sheet balanceSheet title="Баланс" description={exactMoney(Math.round(user.credits*100))+" 💋"} open={open} onOpenChange={onOpenChange}>
+    <div className="grid gap-3">
+      {invoice&&<section className="rounded-xl border p-3 grid gap-2" role="status"><h3 className="font-semibold">{labels[invoice.status]}</h3><p>{exactMoney(invoice.credits_minor)} 💋 · {exactMoney(invoice.price_rub_minor)} ₽</p><p className="text-xs break-all">Счёт: {invoice.id}</p>
+      {link&&<Button disabled={busy} onClick={()=>{if(safe()&&invoiceRef.current){const verified=checkoutLink(invoiceRef.current);if(verified)openExternalUrl(verified);}}}>Перейти к оплате</Button>}
+      {invoice.can_cancel&&<Button variant="outline" disabled={busy} onClick={cancel}>Отменить неотправленный счёт</Button>}
+      {invoice.active&&!link&&invoice.status!=="pending_create"&&<p className="text-xs">Новый счёт недоступен до подтверждения текущего.</p>}
+      </section>}
+      {(!invoice?.active)&&<><h3 className="font-semibold">Пополнить баланс</h3>{!ready?<p>Проверяем доступность пополнения…</p>:plans.length===0?<p>Пополнение пока недоступно.</p>:<div className="grid gap-2 min-[430px]:grid-cols-2">{plans.map(p=><button type="button" className="rounded-xl border p-3 text-left" key={p.plan_key} disabled={busy} onClick={()=>selectPlan(p)}><b>{exactMoney(p.credits_minor)} 💋</b><br/>{exactMoney(p.price_rub_minor)} ₽</button>)}</div>}
+      {quote&&<section className="rounded-xl border p-3 grid gap-2"><h3 className="font-semibold">Подтвердите пополнение</h3><p>{exactMoney(quote.credits_minor)} 💋 за {exactMoney(quote.price_rub_minor)} ₽ · Карта / СБП</p><label htmlFor="max-payment-email">Email для чека</label><input id="max-payment-email" className="rounded-lg border bg-background p-2 text-base" type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} maxLength={254} disabled={busy}/><Button disabled={busy||!ready||!email.trim()} onClick={confirm}>Создать счёт на {exactMoney(quote.price_rub_minor)} ₽</Button><p className="text-xs text-muted-foreground">Оплата откроется только после отдельного нажатия. Баланс изменится после сверки платежа.</p></section>}
+      </>}
+      <Button variant="outline" disabled={busy} onClick={check}>Проверить оплату</Button>
+      {error&&<p role="alert" className="text-sm break-words">{error}</p>}
+    </div>
+  </Sheet>;
+}

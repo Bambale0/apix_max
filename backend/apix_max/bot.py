@@ -48,7 +48,7 @@ def parse_command(data: dict, *, native=False) -> Command | None:
             command = command_text.strip().split(maxsplit=1)[0].lower() if command_text.strip() else ""
             if command not in {"/start", "/menu", "/help", "/balance"}:
                 if not native:return None
-                if command.startswith("/") and command not in {"/photo","/video","/assistant","/analysis","/models","/works","/status","/cancel","/resume","/quote","/prompt"}:return None
+                if command.startswith("/") and command not in {"/photo","/video","/assistant","/analysis","/models","/works","/status","/cancel","/resume","/quote","/prompt","/topup"}:return None
                 if not command.startswith("/"):command="text"
             value=command_text.strip() if command=="text" else command_text.strip().partition(" ")[2].strip()
             if native and body.get("attachments"):

@@ -60,7 +60,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     wallet = Wallet(store)
     payments = PaymentService(store,enabled=payments_enabled,merchant_ref=payment_merchant_ref)
     generations = GenerationService(store, enabled=generation_enabled)
-    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled)
+    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments)
     media = MediaStore(store)
     feed = FeedService(store,enabled=publication_enabled,repeat_enabled=repeat_enabled and generation_enabled)
     repeats = RepeatService(store,generations,enabled=repeat_enabled and publication_enabled)
