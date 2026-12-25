@@ -1,3 +1,4 @@
+import { NativeTrendManager } from "@/features/lilac/native-trend-manager";
 import { NativeRepeatSheet } from "@/components/native-repeat-sheet";
 import { nativeInput } from "@/lib/max-generation";
 import { HappyWanPermissions } from "@/features/happywan-permissions";
@@ -298,7 +299,13 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const previousBalanceOpen = useRef(false);
   const [remixingId, setRemixingId] = useState<number | null>(null);
   const [libraryTarget,setLibraryTarget]=useState<number|null>(null);
+  const [nativeTrend,setNativeTrend]=useState<TrendItem|null>(null);
   const [nativeRepeat,setNativeRepeat]=useState<FeedItem|null>(null);
+  useEffect(()=>{
+    const onNative=(event:Event)=>{const trend=(event as CustomEvent<TrendItem>).detail;if(trend?.native_trend&&Number.isSafeInteger(trend.id)){setNativeRepeat(null);setNativeTrend(trend);}};
+    window.addEventListener("apix:max-native-trend",onNative);
+    return()=>window.removeEventListener("apix:max-native-trend",onNative);
+  },[]);
   const [feedSource, setFeedSource] = useState<FeedSource>("recent");
   const [homeFeedSelection, setHomeFeedSelection] = useState<{ owner: number; item: FeedItem } | null>(null);
   const [feedLimit, setFeedLimit] = useState(FEED_PAGE_SIZE);
@@ -335,7 +342,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     latestActor.current = null;
     topupAbort.current?.abort(); topupCheckAbort.current?.abort(); refreshAbortRef.current?.abort();
     pendingTopupRef.current = null; setPendingTopup(null); setTopupChecked(null);
-    setLilac(false); setUx2(false); setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false); setNativeRepeat(null);
+    setLilac(false); setUx2(false); setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false); setNativeRepeat(null); setNativeTrend(null);
     setData(null); setApi(null);
     publishStudioBalance(null);
     publishStudioActor(null);
@@ -548,7 +555,10 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       }
       if (target.kind === "trend") {
         const id = Number(target.value);
-        if (Number.isInteger(id)) applyPreparedTrend(await client.prepareTrend(id));
+        if (Number.isInteger(id)) {
+          if(bootstrap.user.native_trends_enabled){const trend=await client.request<TrendItem>(`/trends/${id}`);if(trend.native_trend){setNativeTrend(trend);return;}}
+          applyPreparedTrend(await client.prepareTrend(id));
+        }
         return;
       }
       if (target.kind === "task") {
@@ -1153,6 +1163,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
 
   const prepareTrend = useCallback(async (trend: TrendItem) => {
     if (!api || preparingTrendId) return;
+    if(trend.native_trend){setNativeTrend(trend);return;}
     setPreparingTrendId(trend.id);
     try {
       applyPreparedTrend(await api.prepareTrend(trend.id));
@@ -1422,7 +1433,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         setActiveTab("feed");
       }} />;
       if (activeTab === "create") return <LilacCreate onNavigate={navigateStudio} />;
-      if (activeTab === "ideas") return <LilacIdeas onNavigate={setActiveTab} />;
+      if (activeTab === "ideas") return <><LilacIdeas onNavigate={setActiveTab} />{data.user.trend_manager&&<NativeTrendManager api={api} imageModels={data.imageModels} videoModels={data.videoModels} onChanged={()=>void loadTrends()}/>}</>;
       if (activeTab === "assistant") return <LilacAssistant messages={assistantMessages} busy={assistantBusy} onSend={message => void sendAssistant(message)} />;
       if (activeTab === "music") return <div className="lilac-page"><header className="lilac-title"><p>Музыка и собственные голоса</p><h1>Создать музыку</h1><span>Выберите модель, опишите звучание и проверьте стоимость.</span></header><MusicSunoPanel key={data.user.id} balanceCredits={data.user.credits} audioToolsApi={api} initialModel={musicModel} initialPrompt={musicPrompt} onInitialPromptConsumed={consumeMusicPrompt} onBalanceOpen={() => { if (latestActor.current === data.user.id) setBalanceOpen(true); }} onCreated={task => { if (latestActor.current !== data.user.id) return; setData(current => current ? { ...current, recentTasks: [task, ...current.recentTasks.filter(row => row.id !== task.id)] } : current); openTask(task); void refreshCore(); }} /></div>;
       if (activeTab === "models") return <LilacModels api={api} imageModels={data.imageModels} videoModels={data.videoModels} onSelect={(model, kind) => {
@@ -1554,6 +1565,11 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         {ux2 && draftStorageUnavailable && <div className="ux2-inline-notice" role="status">{data.user.language === "en" ? "Browser storage is unavailable. Keep this tab open to retain your draft." : "Хранилище браузера недоступно. Не закрывайте вкладку, чтобы не потерять черновик."}</div>}
         {screen}
       </AppShell>
+      {api&&nativeTrend&&<NativeRepeatSheet key={`trend:${data.user.id}:${nativeTrend.id}`} scenario="trend" api={api} actor={data.user.id} item={nativeTrend} onClose={()=>setNativeTrend(null)} onTask={task=>{
+        setNativeTrend(null);if(latestActor.current!==data.user.id)return;
+        setData(current=>current?{...current,recentTasks:[task,...current.recentTasks.filter(entry=>entry.id!==task.id)]}:current);
+        openTask(task);void refreshCore();
+      }}/>}
       {api&&nativeRepeat&&<NativeRepeatSheet key={`${data.user.id}:${nativeRepeat.id}`} api={api} actor={data.user.id} item={nativeRepeat} onClose={()=>setNativeRepeat(null)} onTask={task=>{
         setNativeRepeat(null);
         if(latestActor.current!==data.user.id)return;

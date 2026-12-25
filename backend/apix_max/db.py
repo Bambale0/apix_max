@@ -111,6 +111,31 @@ class CatalogChange(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
+class TrendManager(Base):
+    __tablename__="max_trend_managers"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+
+
+class CuratedTrend(Base):
+    __tablename__="max_curated_trends"
+    __table_args__=(CheckConstraint("status IN ('draft','published','archived')",name="ck_curated_trend_status"),)
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    owner_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False)
+    model_key:Mapped[str]=mapped_column(ForeignKey("max_catalog_models.key"),nullable=False)
+    kind:Mapped[str]=mapped_column(String(16),nullable=False)
+    title:Mapped[str]=mapped_column(String(120),nullable=False)
+    description:Mapped[str]=mapped_column(String(500),nullable=False)
+    category:Mapped[str]=mapped_column(String(80),nullable=False)
+    recipe:Mapped[dict]=mapped_column(JSON,nullable=False)
+    reference_slots:Mapped[list]=mapped_column(JSON,nullable=False)
+    cover_id:Mapped[str|None]=mapped_column(ForeignKey("max_media_objects.id"),nullable=True)
+    status:Mapped[str]=mapped_column(String(16),nullable=False,index=True)
+    revision:Mapped[int]=mapped_column(Integer,nullable=False,default=1)
+    public_key:Mapped[str]=mapped_column(String(36),nullable=False,unique=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False,default=lambda:datetime.now(timezone.utc))
+    published_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+
+
 class GenerationJob(Base):
     __tablename__ = "max_generation_jobs"
     __table_args__ = (
@@ -129,6 +154,7 @@ class GenerationJob(Base):
     cost_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
+    trend_source_id: Mapped[int | None] = mapped_column(ForeignKey("max_curated_trends.id"),nullable=True,index=True)
     repeat_source_id: Mapped[int | None] = mapped_column(ForeignKey("max_generation_jobs.id"),nullable=True,index=True)
     root_source_id: Mapped[int | None] = mapped_column(ForeignKey("max_generation_jobs.id"),nullable=True,index=True)
     root_author_id: Mapped[int | None] = mapped_column(ForeignKey("max_users.id"),nullable=True)

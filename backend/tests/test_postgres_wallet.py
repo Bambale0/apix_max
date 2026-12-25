@@ -126,4 +126,23 @@ def test_pg_generation_atomic_claim_and_settlement(monkeypatch):
         assert [r['likes'] for r in pool.map(lambda _:library.react(viewer,prompt_id,'like'),range(8))]==[1]*8
         assert [r['uses_count'] for r in pool.map(lambda _:library.react(viewer,prompt_id,'use'),range(8))]==[1]*8
     assert library.deactivate(uid,prompt_id)['status']=='deactivated'
+    from apix_max.trends import TrendService,TrendDraft
+    from apix_max.db import TrendManager
+    with store.transaction() as s:s.add(TrendManager(user_id=reviewer))
+    trends=TrendService(store,svc,enabled=True)
+    trend=trends.create(reviewer,TrendDraft(title='Synthetic trend',category='QA',kind='image',model=key,prompt='Private template'))
+    trend=trends.transition(reviewer,trend['id'],trend['revision'],'publish')
+    assert w.credit(viewer,'trend-seed',100)==100
+    plan=trends.plan(trend['id'])
+    params=RepeatInput(recipe_key=plan['recipe_key'])
+    priced=trends.quote(viewer,trend['id'],params)
+    submitted=RepeatSubmit(**params.model_dump(),request_key='trend-unique',quote_revision=priced.revision,quoted_minor=priced.cost_minor)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        ids=list(pool.map(lambda _:trends.submit(viewer,trend['id'],submitted)['id'],range(8)))
+    assert len(set(ids))==1 and w.balance(viewer)==0
+    assert svc.run_once(Mock())
+    with store.transaction() as s:
+        record=s.get(GenerationJob,ids[0])
+        assert record.trend_source_id==trend['id'] and record.root_author_id==reviewer
+    assert trends.item(trend['id'])['uses_count']==1
     store.engine.dispose()

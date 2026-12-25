@@ -150,6 +150,7 @@ function parseTrendStartParam(): number | null {
 }
 
 function openTrendRunner(trend: TrendPublic): void {
+  if(trend.native_trend){window.dispatchEvent(new CustomEvent("apix:max-native-trend",{detail:trend}));return;}
   ensureTrendRunnerPortal();
   window.dispatchEvent(new CustomEvent<TrendRunnerEventDetail>(TREND_RUNNER_EVENT, { detail: { trend } }));
 }
@@ -526,12 +527,7 @@ function TrendRunnerPortal() {
     }
   }, [checkout?.recommended_plan, paymentBusy, paymentMethods]);
 
-  useEffect(() => {
-    const trendId = parseTrendStartParam();
-    if (!trendId || processedStart.current === trendId) return;
-    processedStart.current = trendId;
-    void loadTrend(trendId);
-  }, [loadTrend]);
+  // MAX owns deep-link preparation in App after authenticated bootstrap.
 
   useEffect(() => () => {
     paymentAbort.current?.abort();

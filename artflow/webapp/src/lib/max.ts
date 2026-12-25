@@ -67,7 +67,7 @@ export function parseStartTarget(rawValue: string): StartTarget | null {
   if (separator < 1) return null;
   const kind = value.slice(0, separator) as StartTarget["kind"];
   const targetValue = value.slice(separator + 1);
-  if (!/^[A-Za-z0-9_-]{1,120}$/.test(targetValue) || !["ref", "profile", "feed", "remix", "prompt", "task"].includes(kind)) return null;
+  if (!/^[A-Za-z0-9_-]{1,120}$/.test(targetValue) || !["ref", "profile", "feed", "remix", "prompt", "task", "trend"].includes(kind)) return null;
   return { kind, value: targetValue };
 }
 
