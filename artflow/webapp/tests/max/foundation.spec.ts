@@ -549,3 +549,36 @@ test("MAX referral exchange requires exact quote and explicit confirmation",asyn
   expect(posts).toHaveLength(1);
   expect(posts[0]).toMatchObject({kind:"exchange",amount_minor:10000,quoted_credits_minor:1000,expected_revision:1});
 });
+
+test("MAX original author reward history and separately gated admin policy",async({page})=>{
+  const code="abcdefghijklmnop",updates:any[]=[];
+  const policy={revision:1,enabled:false,l1_bps:4000,l2_bps:700,l3_bps:300,first_bonus_minor:300,withdraw_min_minor:100000,exchange_min_minor:10000,exchange_rate_minor:1000};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false,native_referrals_enabled:true,referral_admin:true}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/referrals/native")return route.fulfill({json:{enabled:true,commissions_enabled:false,code,bot_link:null,miniapp_link:null,counts:{l1:0,l2:0,l3:0},policy:null,balance_minor:500,earned_minor:500,feed_earned_minor:500,commission_earned_minor:0,feed_reward_history:[{root_id:42,amount_minor:500,created_at:"2026-12-25T10:00:00Z"}],ledger:[]}});
+    if(path==="/api/v1/max-admin/referrals")return route.fulfill({json:{activation_allowed:false,policy}});
+    if(path==="/api/v1/max-admin/feed-rewards"){
+      expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+      if(route.request().method()==="PATCH"){updates.push(route.request().postDataJSON());return route.fulfill({json:{revision:2,enabled:false,reward_minor:600}});}
+      return route.fulfill({json:{activation_allowed:false,policy:{revision:1,enabled:false,reward_minor:500}}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/");const nav=page.getByRole("navigation",{name:"Основная навигация"});
+  await expect(nav).toBeVisible({timeout:15000});
+  await nav.getByRole("tab",{name:"Профиль"}).click();
+  await page.getByRole("button",{name:"Партнёрский кабинет"}).click();
+  await expect(page.getByText("Повтор вашей работы #42",{exact:false})).toBeVisible();
+  await expect(page.getByRole("checkbox",{name:"Включить для новых повторов"})).toBeDisabled();
+  await page.getByLabel("Фиксированная награда за завершённый повтор, ₽").fill("6");
+  expect(updates).toHaveLength(0);
+  await page.getByRole("button",{name:"Сохранить награду"}).click();
+  await expect(page.getByText("Награда сохранена. Уже принятые повторы не изменятся.")).toBeVisible();
+  expect(updates).toEqual([{expected_revision:1,enabled:false,reward_minor:600}]);
+});

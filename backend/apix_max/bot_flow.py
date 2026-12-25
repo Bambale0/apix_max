@@ -337,6 +337,8 @@ class BotFlow:
             rates=data['policy'];text+=f"\nКомиссии: {rates['l1_bps']/100:g}% / {rates['l2_bps']/100:g}% / {rates['l3_bps']/100:g}%"
         else:text+="\nНачисления пока отключены."
         text+=f"\nРеферальный баланс: {data['balance_minor']//100}.{data['balance_minor']%100:02d} ₽"
+        reward=data.get("feed_earned_minor",0)
+        text+=f"\nНаграды за повторы: {reward//100}.{reward%100:02d} ₽"
         if data.get("refund_review_hold"):text+="\nОбмен и вывод временно недоступны: проверяется возврат партнёрского платежа."
         rows=[[button('Обновить','apix:menu:referrals')]]
         if self.cashouts and self.cashouts.enabled and not data.get('refund_review_hold'):rows.append([button('Обмен','apix:menu:referral_exchange'),button('Вывод','apix:menu:referral_withdraw')])

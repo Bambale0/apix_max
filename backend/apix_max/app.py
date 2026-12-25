@@ -23,6 +23,7 @@ from .payment_admin import PaymentAdmin, PaymentConfig, PaymentDenied
 from .payment_runtime import PaymentRuntime, TbankRuntime
 from .lava_refunds import LavaRefundInbox,NoticeError,MAX_BODY
 from .referrals import ReferralService, PolicyChange, ReferralDenied, ReferralConflict, ReferralError
+from .feed_rewards import FeedRewardService,RewardPolicyChange
 from .referral_cashout import CashoutService, CashoutQuote, CashoutSubmit, CashoutReview
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
 from .repeat import RepeatService, RepeatInput, RepeatSubmit, RepeatMissing
@@ -58,7 +59,7 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
@@ -92,7 +93,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts)
     media = MediaStore(store)
     feed = FeedService(store,enabled=publication_enabled,repeat_enabled=repeat_enabled and generation_enabled)
-    repeats = RepeatService(store,generations,enabled=repeat_enabled and publication_enabled)
+    # Real reward admission stays closed until funding and anti-fraud review.
+    reward_service=FeedRewardService(store,admission_enabled=feed_reward_admission_enabled,admin_enabled=referral_admin_enabled)
+    repeats = RepeatService(store,generations,enabled=repeat_enabled and publication_enabled,reward_admission_enabled=feed_reward_admission_enabled)
     library = LibraryService(store,enabled=library_enabled)
     trends = TrendService(store,generations,enabled=trends_enabled)
     app = FastAPI(title="APIX MAX", docs_url=None, redoc_url=None, openapi_url=None)
@@ -532,6 +535,18 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     @app.get("/api/v1/max-admin/referrals/audit")
     def native_referral_audit(user:User=Depends(current_user)):
         return referral_call(referrals.audit,user.id)
+
+    @app.get("/api/v1/max-admin/feed-rewards")
+    def feed_reward_admin(user:User=Depends(current_user)):
+        return referral_call(reward_service.admin_view,user.id)
+
+    @app.patch("/api/v1/max-admin/feed-rewards")
+    def feed_reward_change(data:RewardPolicyChange,user:User=Depends(current_user)):
+        return referral_call(reward_service.change,user.id,data)
+
+    @app.get("/api/v1/max-admin/feed-rewards/audit")
+    def feed_reward_audit(user:User=Depends(current_user)):
+        return referral_call(reward_service.audit,user.id)
 
     @app.get("/api/v1/referrals/operations/history")
     def referral_operation_history(user:User=Depends(current_user)):
