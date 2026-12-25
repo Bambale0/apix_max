@@ -84,11 +84,14 @@ class Wallet:
         return balance
 
     def credit(self, user_id: int, key: str, amount: int) -> int:
-        validate_key(key); validate_amount(amount)
         with self.store.transaction() as s:
-            if s.get(User,user_id) is None:
-                raise WalletConflict("Account not found")
-            return self._apply(s,user_id,"credit",key,amount)
+            return self.credit_in(s,user_id,key,amount)
+
+    def credit_in(self,s,user_id,key,amount):
+        validate_key(key); validate_amount(amount)
+        if s.get(User,user_id) is None:
+            raise WalletConflict("Account not found")
+        return self._apply(s,user_id,"credit",key,amount)
 
     @staticmethod
     def _view(row):

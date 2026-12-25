@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, LargeBinary, String, Index, UniqueConstraint, create_engine, event, select
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, LargeBinary, String, Index, UniqueConstraint, text, create_engine, event, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -145,6 +145,52 @@ class CreditPlan(Base):
     price_rub_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class PaymentBinding(Base):
+    __tablename__ = "max_payment_bindings"
+    plan_key: Mapped[str] = mapped_column(ForeignKey("max_credit_plans.key"), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(24), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    merchant_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    offer_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    product_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    offer_name: Mapped[str] = mapped_column(String(256), nullable=False)
+
+
+class PaymentInvoice(Base):
+    __tablename__ = "max_payment_invoices"
+    __table_args__ = (
+        UniqueConstraint("user_id", "request_key", name="uq_payment_request"),
+        UniqueConstraint("provider", "merchant_ref", "external_id", name="uq_payment_external"),
+        Index("uq_payment_active_user", "user_id", unique=True,
+              postgresql_where=text("active"), sqlite_where=text("active")),
+        CheckConstraint("credits_minor > 0 AND price_rub_minor > 0", name="ck_payment_positive"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"), nullable=False)
+    request_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    plan_key: Mapped[str] = mapped_column(ForeignKey("max_credit_plans.key"), nullable=False)
+    label: Mapped[str] = mapped_column(String(64), nullable=False)
+    credits_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    price_rub_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    provider: Mapped[str] = mapped_column(String(24), nullable=False)
+    merchant_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    offer_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    product_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    offer_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    email: Mapped[str | None] = mapped_column(String(254), nullable=True)
+    email_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    checkout_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class CatalogAdmin(Base):
