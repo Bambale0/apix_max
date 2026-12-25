@@ -2,6 +2,7 @@
 No automatic messages, broadcasts, paid calls or unsafe retries."""
 import hashlib
 import re
+import time
 from dataclasses import dataclass
 from .auth import Identity, InvalidLaunch, positive_id, text
 
@@ -11,11 +12,17 @@ class Command:
     event_key: str
     identity: Identity
     name: str
+    value: str = ""
+    callback_id: str | None = None
+    timestamp: int = 0
 
 
-def parse_command(data: dict) -> Command | None:
+def parse_command(data: dict, *, native=False) -> Command | None:
     try:
         kind = data.get("update_type")
+        callback_id=None;value=""
+        stamp=positive_id(data["timestamp"])
+        if native and not int(time.time()*1000)-600000<=stamp<=int(time.time()*1000)+60000:return None
         if kind == "bot_started":
             user = data["user"]
             chat_id = data["chat_id"]
@@ -34,12 +41,24 @@ def parse_command(data: dict) -> Command | None:
             if not isinstance(mid, str) or not mid or len(mid) > 256:
                 return None
             command_text = body.get("text")
-            if not isinstance(command_text, str) or len(command_text) > 512:
+            if not isinstance(command_text, str) or len(command_text) > (4000 if native else 512):
                 return None
             command = command_text.strip().split(maxsplit=1)[0].lower() if command_text.strip() else ""
             if command not in {"/start", "/menu", "/help", "/balance"}:
-                return None
+                if not native:return None
+                if command.startswith("/") and command not in {"/photo","/video","/assistant","/models","/works","/status","/cancel","/resume","/quote","/prompt"}:return None
+                if not command.startswith("/"):command="text"
+            value=command_text.strip() if command=="text" else command_text.strip().partition(" ")[2].strip()
+            if native and body.get("attachments"):command="attachment"
             identity_key = f"message:{mid}"
+        elif native and kind=="message_callback":
+            callback=data["callback"];user=callback["user"]
+            callback_id=callback["callback_id"];value=callback.get("payload")
+            if not isinstance(callback_id,str) or not 1<=len(callback_id)<=256 or not isinstance(value,str) or not value.startswith("apix:") or len(value)>256:return None
+            message=data["message"];recipient=message["recipient"];sender=message["sender"]
+            if recipient.get("chat_type")!="dialog" or sender.get("is_bot") is not True:return None
+            if recipient.get("user_id") is not None and recipient["user_id"]!=user["user_id"]:return None
+            chat_id=recipient["chat_id"];identity_key=f"callback:{user['user_id']}:{callback_id}";command="callback"
         else:
             return None
         if user.get("is_bot") is not False:
@@ -49,7 +68,7 @@ def parse_command(data: dict) -> Command | None:
         actor = Identity(positive_id(user["user_id"]), text(user.get("first_name")),
                          text(user.get("last_name")), text(user.get("username")) or None,
                          "en" if data.get("user_locale") == "en" else "ru", chat_id)
-        return Command(hashlib.sha256(identity_key.encode()).hexdigest(), actor, command)
+        return Command(hashlib.sha256(identity_key.encode()).hexdigest(), actor, command,value,callback_id,stamp)
     except (KeyError, TypeError, AttributeError, InvalidLaunch):
         return None
 

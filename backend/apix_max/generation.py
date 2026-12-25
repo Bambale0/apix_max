@@ -198,13 +198,15 @@ class GenerationService:
                 'created_at':row.created_at.isoformat(),'completed_at':row.completed_at.isoformat() if row.completed_at else None}
 
     def submit(self,user_id,kind,params:SubmitInput):
+        with self.store.transaction() as s:return self.submit_in(s,user_id,kind,params)
+
+    def submit_in(self,s,user_id,kind,params:SubmitInput):
         validate_key(params.request_key)
         payload=GenerationInput.model_validate(params.model_dump(exclude={'request_key','quote_revision','quoted_minor'})).model_dump(mode='json')
         if payload.get('generate_audio') is None:payload.pop('generate_audio',None)
         if payload.get('conversation') is None:payload.pop('conversation',None)
         fingerprint=hashlib.sha256(json.dumps({'kind':kind,'payload':payload,'revision':params.quote_revision,'cost':params.quoted_minor},sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
-        with self.store.transaction() as s:
-            return self.admit_in(s,user_id,kind,params,payload,fingerprint)
+        return self.admit_in(s,user_id,kind,params,payload,fingerprint)
 
     def prior_in(self,s,user_id,key,fingerprint):
         prior=s.scalar(select(GenerationJob).where(GenerationJob.user_id==user_id,GenerationJob.request_key==key))
