@@ -6,8 +6,9 @@ const q={plan_key:"credits_15",provider:"lava",label:"15",credits_minor:1500,pri
 const valid={...q,id:key,status:"awaiting_payment",active:true,can_cancel:false,expires_at:"2027-01-01T00:00:00Z",checkout_url:"https://checkout.example.test/pay"};
 test("exact native quote, no legacy/invalid amounts",()=>{
  assert.equal(readQuote(q).price_rub_minor,15050);
+ assert.equal(readQuote({...q,provider:"tbank"}).provider,"tbank");
  assert.equal(exactMoney(15050),"150,50");
- for(const bad of [{...q,price_rub_minor:"15050"},{...q,currency:"USD"},{...q,provider:"tbank"},{...q,quote:"invalid"}])assert.throws(()=>readQuote(bad));
+ for(const bad of [{...q,price_rub_minor:"15050"},{...q,currency:"USD"},{...q,provider:"unknown"},{...q,quote:"invalid"}])assert.throws(()=>readQuote(bad));
 });
 test("checkout link requires active known status, valid HTTPS and fresh expiry",()=>{
  const now=Date.parse("2026-12-25T00:00:00Z");

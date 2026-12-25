@@ -6,7 +6,7 @@ const terminal=["paid","failed","cancelled","expired"];
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 function validAmount(x:unknown):x is number{return Number.isSafeInteger(x)&&Number(x)>0&&Number(x)<=1e12;}
 function object(x:unknown):Record<string,unknown>{return x&&typeof x==="object"&&!Array.isArray(x)?x as Record<string,unknown>:{};}
-function base(x:Record<string,unknown>){return typeof x.plan_key==="string"&&x.plan_key.length>0&&x.plan_key.length<=64&&typeof x.label==="string"&&x.provider==="lava"&&x.currency==="RUB"&&validAmount(x.credits_minor)&&validAmount(x.price_rub_minor);}
+function base(x:Record<string,unknown>){return typeof x.plan_key==="string"&&x.plan_key.length>0&&x.plan_key.length<=64&&typeof x.label==="string"&&(x.provider==="lava"||x.provider==="tbank")&&x.currency==="RUB"&&validAmount(x.credits_minor)&&validAmount(x.price_rub_minor);}
 export function readQuote(value:unknown):PaymentQuote {
   const x=object(value);if(!base(x)||typeof x.quote!=="string"||!/^[a-f0-9]{64}$/.test(x.quote))throw Error("Условия оплаты недоступны.");
   return x as PaymentQuote;

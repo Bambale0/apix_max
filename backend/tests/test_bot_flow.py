@@ -124,7 +124,7 @@ def test_native_topup_bot_and_miniapp_share_one_invoice(tmp_path):
     with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,bot_flows_enabled=True,payments_enabled=True,payment_merchant_ref='synthetic')) as c:
         env=(store,uid,c);plans=send(env,message('/topup'))
         assert 'Выберите пакет' in plans['text']
-        chosen=send(env,callback(choose(plans,'15.00 кр. · 150.50 ₽')))
+        chosen=send(env,callback(choose(plans,'15.00 кр. · 150.50 ₽ · Lava.TOP')))
         assert 'email' in chosen['text']
         assert 'корректный' in send(env,message('wrong email'))['text']
         confirmed=send(env,message('Buyer@example.test'))

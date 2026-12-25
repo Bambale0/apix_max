@@ -231,7 +231,7 @@ class BotFlow:
             elif row.status=='done':rows.insert(0,[button('Получить в MAX','apix:deliver:'+raw)])
         return body(content,rows,self.username)
     def _pay_amount(self,q):
-        return f"{balance(q['credits_minor'])} · {q['price_rub_minor']//100}.{q['price_rub_minor']%100:02d} ₽"
+        return f"{balance(q['credits_minor'])} · {q['price_rub_minor']//100}.{q['price_rub_minor']%100:02d} ₽"+(" · Т-Банк" if q.get("provider")=="tbank" else " · Lava.TOP")
 
     def _pay_begin(self,s,user,d,notice=''):
         resume=d.get('resume',{}) if d.get('step')=='payment' else d

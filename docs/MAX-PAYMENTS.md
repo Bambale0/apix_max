@@ -75,3 +75,45 @@ For privacy-only maintenance with all provider access disabled, explicitly set
 invoices are checked less frequently after expiry/one day rather than blindly
 retried. History uses owner-scoped /api/v1/payments/history, omits payment links,
 and Mini App exposes the separate role-gated configuration panel from Balance.
+
+## T-Bank (isolated candidate)
+Official public documentation reviewed 2026-12-26 Moscow:
+[Init](https://developer.tbank.ru/eacq/api/init),
+[GetState](https://developer.tbank.ru/eacq/api/get-state),
+[CheckOrder](https://developer.tbank.ru/eacq/api/check-order),
+[request signing](https://developer.tbank.ru/eacq/intro/developer/token),
+[status lifecycle](https://developer.tbank.ru/funding/intro/developer/operation-statuses),
+[specification overview](https://developer.tbank.ru/eacq/intro/developer/openapi).
+The downloadable full specification returned HTTP 503 in this environment.
+Provider response contract is deliberately conservative; verify real response
+schemas against the current OpenAPI and the dedicated merchant before activation.
+
+Existing source used v2/Init and GetState with a root-parameter SHA256 token.
+New adapter sends integer kopecks, one-stage O, stable 32-character OrderId,
+one reviewed receipt item (exact amount, quantity 1), real buyer email (max 64).
+Uses only reviewed HTTPS bank host; checks exact bound terminal hash/order/payment ID
+and integer amount. Acquiring runs in RUB per official overview; a returned
+currency, if present, must match RUB. No credit from Init, redirects, notifications,
+AUTHORIZED, partial/refunded status, or unmatched identifiers/amount.
+Only the authenticated GetState response with CONFIRMED and exact proof credits.
+Ambiguous POST is never retried. Read-only CheckOrder can adopt exactly one
+matched PaymentId, then independent GetState must settle it. Multiple matches
+or uncertain results keep the invoice active, including across Lava.TOP/T-Bank.
+
+Separate merchant, checkout hosts, terminal SHA-256 fingerprint, fiscal
+parameters and explicit review flags in .env.example; all disabled by default.
+Only the worker reads the actual terminal key/password (and optional bearer
+if the merchant contract requires it). Dedicated review must establish the
+terminal is RUB, the fiscal profile really is FFD 1.05/full payment and the
+classification/taxation/receipt delivery is correct. The implementation
+intentionally does not pretend a prepaid-credit product qualifies for full
+payment: if the accountant/merchant needs advance/prepayment/closing receipts,
+activation is blocked until that flow is implemented and reviewed. No real
+terminal, API request, payment, notification, refund or deployment performed.
+
+The native Mini App and text bot choose the method explicitly with a shared
+one-active-invoice constraint and receipt history. T-Bank configuration uses
+the same independent PaymentAdminRole and a separate /max-admin/tbank route;
+its offer UUID is a local binding identifier, not a bank product identifier.
+The common package price is shared by methods; editing either invalidates old
+quotes, but already accepted invoices retain their own terms and fiscal snapshot.

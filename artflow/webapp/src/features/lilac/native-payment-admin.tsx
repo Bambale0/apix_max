@@ -16,7 +16,8 @@ function minor(value:string) {
   if(!Number.isSafeInteger(n)||n<1||n>1e12)throw Error("Недопустимая сумма.");
   return n;
 }
-export function NativePaymentAdmin({api,actor}:{api:MiniAppApi;actor:number}){
+export function NativePaymentAdmin({api,actor,provider="lava"}:{api:MiniAppApi;actor:number;provider?:"lava"|"tbank"}){
+  const path=provider==="tbank"?"/max-admin/tbank":"/max-admin/payments";
   const [listing,setListing]=useState<Listing|null>(null),[selected,setSelected]=useState<Plan|null>(null),[draft,setDraft]=useState<Draft|null>(null);
   const [error,setError]=useState(""),[notice,setNotice]=useState(""),[busy,setBusy]=useState(false),[audit,setAudit]=useState<{revision:number;created_at:string}[]>([]);
   const lock=useRef(false),active=useRef(false),auth=useRef(""),controller=useRef<AbortController|null>(null);
@@ -32,27 +33,27 @@ export function NativePaymentAdmin({api,actor}:{api:MiniAppApi;actor:number}){
     try{await fn(c.signal);}catch(e){if(safe())setError(e instanceof Error?e.message:"Не удалось сохранить настройки.");}
     finally{window.clearTimeout(timer);if(controller.current===c){controller.current=null;lock.current=false;if(safe())setBusy(false);}}
   };
-  const load=()=>void run(async signal=>{const data=await request<Listing>("/max-admin/payments",signal);if(!Array.isArray(data.plans))throw Error("Настройки недоступны.");setListing(data);setSelected(null);setDraft(null);setAudit([]);});
-  useEffect(()=>{active.current=true;auth.current=readMaxInitData();load();return()=>{active.current=false;controller.current?.abort();controller.current=null;lock.current=false;};},[api,actor]);
+  const load=()=>void run(async signal=>{const data=await request<Listing>(path,signal);if(!Array.isArray(data.plans))throw Error("Настройки недоступны.");setListing(data);setSelected(null);setDraft(null);setAudit([]);});
+  useEffect(()=>{active.current=true;auth.current=readMaxInitData();load();return()=>{active.current=false;controller.current?.abort();controller.current=null;lock.current=false;};},[api,actor,provider]);
   const choose=(row:Plan)=>{setSelected(row);setDraft({credits:amount(row.credits_minor),rubles:amount(row.price_rub_minor),offer:row.offer_id||"",product:row.product_name||"",name:row.offer_name||"",enabled:row.plan_enabled&&row.binding_enabled});setAudit([]);setError("");setNotice("");};
   const save=()=>void run(async signal=>{
     if(!draft||!selected||!listing)return;
-    const updated=await request<Plan>("/max-admin/payments/"+encodeURIComponent(selected.plan_key),signal,{
+    const updated=await request<Plan>(path+"/"+encodeURIComponent(selected.plan_key),signal,{
       expected_plan_revision:selected.plan_revision,expected_binding_revision:selected.binding_revision,credits_minor:minor(draft.credits),price_rub_minor:minor(draft.rubles),
       offer_id:draft.offer.trim(),product_name:draft.product.trim(),offer_name:draft.name.trim(),enabled:draft.enabled,
     });
     setListing({...listing,plans:listing.plans.map(row=>row.plan_key===updated.plan_key?updated:row)});choose(updated);setNotice("Настройки сохранены. Уже созданные счета не изменены.");
   });
   const input=(key:keyof Omit<Draft,"enabled">,label:string)=>draft&&<label className="grid gap-1 text-sm">{label}<input className="rounded-lg border bg-background p-2 text-base" value={draft[key]} onChange={e=>setDraft({...draft,[key]:e.target.value})} disabled={busy}/></label>;
-  return <section className="lilac-panel grid gap-3"><h2>Настройки пополнений MAX</h2>
+  return <section className="lilac-panel grid gap-3"><h2>{provider==="tbank"?"Настройки Т-Банка":"Настройки пополнений MAX"}</h2>
     <p>Пакеты и привязка предложения. Ключи и данные покупателей здесь не отображаются.</p>
     {listing&&<><p>Мерчант: {listing.merchant_ref} · {listing.activation_allowed?"Активация разрешена конфигурацией":"Активация закрыта"}</p>
       <div className="grid gap-2 min-[430px]:grid-cols-2">{listing.plans.map(row=><Button variant="outline" key={row.plan_key} disabled={busy} onClick={()=>choose(row)} className="whitespace-normal h-auto">{row.label} · {exactMoney(row.price_rub_minor)} ₽ · {row.plan_enabled&&row.binding_enabled?"Вкл":"Выкл"}</Button>)}</div></>}
     {selected&&draft&&<div className="grid gap-2 border rounded-lg p-3"><h3 className="font-semibold">{selected.label}</h3>
-      {input("credits","Кредиты")}{input("rubles","Цена, ₽")}{input("offer","UUID предложения Lava.TOP")}{input("product","Название продукта")}{input("name","Название предложения")}
+      {input("credits","Кредиты")}{input("rubles","Цена, ₽")}{input("offer",provider==="tbank"?"Локальный UUID привязки":"UUID предложения Lava.TOP")}{input("product",provider==="tbank"?"Наименование в чеке":"Название продукта")}{input("name",provider==="tbank"?"Название пакета в привязке":"Название предложения")}
       <label className="flex items-center gap-2"><input type="checkbox" checked={draft.enabled} disabled={busy||(!listing?.activation_allowed&&!draft.enabled)} onChange={e=>setDraft({...draft,enabled:e.target.checked})}/> Разрешить эту оплату</label>
       <Button disabled={busy||!draft.offer||!draft.product||!draft.name||(draft.enabled&&!listing?.activation_allowed)} onClick={save}>Сохранить настройки</Button>
-      <Button variant="outline" disabled={busy} onClick={()=>void run(async signal=>{const rows=await request<{revision:number;created_at:string}[]>("/max-admin/payments/"+encodeURIComponent(selected.plan_key)+"/audit",signal);setAudit(rows);})}>История изменений</Button>
+      <Button variant="outline" disabled={busy} onClick={()=>void run(async signal=>{const rows=await request<{revision:number;created_at:string}[]>(path+"/"+encodeURIComponent(selected.plan_key)+"/audit",signal);setAudit(rows);})}>История изменений</Button>
       {audit.map(row=><p className="text-xs" key={row.revision}>Версия {row.revision} · {row.created_at}</p>)}
     </div>}
     <Button variant="outline" disabled={busy} onClick={load}>Обновить настройки</Button>

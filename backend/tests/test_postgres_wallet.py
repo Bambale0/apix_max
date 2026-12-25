@@ -319,3 +319,22 @@ def test_pg_payment_config_revision_and_scrub(monkeypatch):
     assert scrub_expired_bot_emails(store)>=1
     with store.transaction() as s:assert 'email' not in s.get(BotFlowState,uid).data
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_payment_two_methods_one_active(monkeypatch):
+    from test_tbank import setup_tbank
+    from apix_max.payments import PaymentConflict
+    parsed=urlparse(URL)
+    assert parsed.hostname in ('localhost','127.0.0.1') and parsed.path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    config=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    config.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(config,'head')
+    store=Store(URL);hub,bank,uid,lava,tbank=setup_tbank(store,'pg-cross-'+uuid.uuid4().hex)
+    def admit(i):
+        try:return hub.submit(uid,(lava if i%2 else tbank).model_copy(update={'request_key':str(i)}))
+        except PaymentConflict:return None
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results=[value for value in pool.map(admit,range(8)) if value]
+    assert len(results)==1 and hub.active(uid)['id']==results[0]['id']
+    store.engine.dispose()
