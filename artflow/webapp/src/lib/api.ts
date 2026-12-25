@@ -442,15 +442,17 @@ export class MiniAppApi {
     return { url: String(data.url || ""), kind: typeof data.kind === "string" ? data.kind : undefined };
   }
 
+  async uploadNativeMedia(file:File,signal?:AbortSignal):Promise<{url:string;kind?:string;content_type?:string;size?:number}>{
+    const response=await fetch("/api/v1/media/reference",{method:"PUT",signal,credentials:"same-origin",redirect:"error",cache:"no-store",body:file,
+      headers:{"X-Max-Init-Data":this.currentInitData(),"X-File-Name":encodeURIComponent(file.name),"Content-Type":file.type||"application/octet-stream"}});
+    if(!response.ok)throw await readApiError(response);
+    const result=await response.json();
+    if(typeof result.id!=="string"||!/^[0-9a-f-]{36}$/.test(result.id))throw new Error("Сервер не подтвердил загрузку.");
+    return {url:`/api/v1/media/${result.id}`,kind:result.kind,content_type:result.content_type,size:result.size};
+  }
+
   async uploadMedia(file: File, signal?: AbortSignal): Promise<{ url: string; kind?: string; content_type?: string; size?: number }> {
-    if (this.nativeMediaEnabled) {
-      const response=await fetch("/api/v1/media/reference",{method:"PUT",signal,credentials:"same-origin",redirect:"error",cache:"no-store",body:file,
-        headers:{"X-Max-Init-Data":this.currentInitData(),"X-File-Name":encodeURIComponent(file.name),"Content-Type":file.type||"application/octet-stream"}});
-      if(!response.ok)throw await readApiError(response);
-      const result=await response.json();
-      if(typeof result.id!=="string"||!/^[0-9a-f-]{36}$/.test(result.id))throw new Error("Сервер не подтвердил загрузку.");
-      return {url:`/api/v1/media/${result.id}`,kind:result.kind,content_type:result.content_type,size:result.size};
-    }
+    if (this.nativeMediaEnabled) return this.uploadNativeMedia(file,signal);
 
     const form = new FormData();
     form.append("file", file);

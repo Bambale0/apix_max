@@ -305,3 +305,70 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
   expect(quoteCalls).toBeGreaterThan(1);
   expect(submitted[0]).toMatchObject({model:"happywan",mode:"video",prompt:"Сцена @Image 1 @Video 1 @Audio 1",reference_ids:ids,generate_audio:false,duration:5,aspect_ratio:"9:16",quoted_minor:7250,quote_revision:4});
 });
+
+test("MAX assistant and video analysis explicitly confirm zero and paid quotes and recover own text",async({page})=>{
+  const submitted:any[]=[];const history:any[]=[];const legacy:string[]=[];
+  const models=[
+    {key:"max-assistant",display_name:"AI-помощник",native_generation:true,modes:["text"],credits:0},
+    {key:"max-video-prompt",display_name:"Видео → промпт",native_generation:true,modes:["video"],credits:3},
+    {key:"max-photo-prompt",display_name:"Фото → промпт",native_generation:true,modes:["image"],credits:0},
+  ];
+  const ref="00000000-0000-4000-8000-000000000077";
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:100,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/models/assistant")return route.fulfill({json:[models[0]]});
+    if(path==="/api/v1/models/analysis")return route.fulfill({json:models.slice(1)});
+    if(path==="/api/v1/history")return route.fulfill({json:history});
+    if(path==="/api/v1/catalog")return route.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:true}});
+    if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/media/reference"){expect(route.request().method()).toBe("PUT");return route.fulfill({status:201,json:{id:ref,kind:"video"}});}
+    if(path.endsWith("/quote")){
+      const body=route.request().postDataJSON();const price=body.model==="max-video-prompt"?300:0;
+      return route.fulfill({json:{quote_revision:1,cost_minor:price,cost_credits:price/100,balance_credits:100,can_run:true}});
+    }
+    if(path==="/api/v1/generate/assistant"||path==="/api/v1/generate/analysis"){
+      const body=route.request().postDataJSON();submitted.push(body);
+      const gen_type=path.endsWith("assistant")?"assistant":"analysis";
+      const task={id:100+submitted.length,gen_type,native_generation:true,status:"pending",model:body.model,prompt:body.prompt,created_at:new Date().toISOString()};
+      history.unshift(task);return route.fulfill({status:202,json:task});
+    }
+    if(path.startsWith("/api/v1/generations/")){
+      const task=history.find(row=>String(row.id)===path.split("/").at(-1));if(!task)return route.fulfill({status:404,json:{}});
+      Object.assign(task,{status:"done",result:{text:task.gen_type==="assistant"?"Синтетический ответ":"Промпт с кадров"}});
+      return route.fulfill({json:task});
+    }
+    if(path.startsWith("/api/v1/generation-intents/"))return route.fulfill({status:404,json:{}});
+    if(["/api/v1/assistant","/api/v1/photo-prompt","/api/v1/video-prompt"].includes(path))legacy.push(path);
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  const nav=page.getByRole("navigation",{name:"Основная навигация"});
+  await expect(nav).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:"AI-помощник",exact:true}).first().click();
+  await page.getByLabel("Сообщение помощнику").fill("Тестовая идея");
+  await page.getByRole("button",{name:"Проверить стоимость",exact:true}).click();
+  await expect(page.getByText("Бесплатно",{exact:true})).toBeVisible();
+  expect(submitted).toHaveLength(0);
+  await page.getByRole("button",{name:"Подтвердить бесплатный запуск"}).click();
+  await expect(page.getByRole("log")).toContainText("Синтетический ответ",{timeout:12000});
+  expect(submitted[0]).toMatchObject({model:"max-assistant",quoted_minor:0,prompt:"Тестовая идея",conversation:[]});
+  await nav.getByRole("tab").first().click();
+  await page.getByRole("button",{name:"Инструменты",exact:true}).first().click();
+  const panel=page.getByLabel("Видео → промпт",{exact:true});
+  await panel.getByLabel("Выбрать видео для анализа").setInputFiles({name:"test.mp4",mimeType:"video/mp4",buffer:Buffer.from("synthetic video")});
+  await expect(panel.getByText("test.mp4",{exact:false})).toBeVisible();
+  await panel.getByRole("button",{name:"Проверить стоимость"}).click();
+  await expect(panel.getByText("3 кр.",{exact:true})).toBeVisible();
+  expect(submitted).toHaveLength(1);
+  await panel.getByRole("button",{name:"Запустить за 3 кр."}).click();
+  await expect(panel.getByLabel("Готовый промпт")).toHaveValue("Промпт с кадров",{timeout:12000});
+  expect(submitted[1]).toMatchObject({model:"max-video-prompt",quoted_minor:300,mode:"video",reference_ids:[ref]});
+  expect(legacy).toEqual([]);
+});

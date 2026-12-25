@@ -2,12 +2,12 @@ import type { GenerationDraft, GenerationTask, ModelInfo } from "./types";
 import { decodeHappyWan, defaultHappyWan, happyWanPromptTooLong, type HappyWanOptions } from "./happywan.ts";
 
 export type NativeInput = { model:string; prompt:string; mode:"text"|"image"|"video"|"audio"; count:number;
-  duration?:number; aspect_ratio?:string; quality?:string; resolution?:string; generate_audio?:boolean; reference_ids:string[] };
+  duration?:number; aspect_ratio?:string; quality?:string; resolution?:string; generate_audio?:boolean; reference_ids:string[]; conversation?:{role:"user"|"assistant";content:string}[] };
 export type NativeQuote = { quote_revision:number; cost_minor:number; cost_credits:number; balance_credits:number; can_run:boolean; billable_duration_us?:number|null };
-export type NativeKind = "image" | "video";
+export type NativeKind = "image" | "video" | "assistant" | "analysis";
 export type IntentKind = NativeKind | "repeat" | "trend";
 export type NativeRepeatInput = { source_id:number;recipe_key:string;reference_ids:string[] };
-export type NativeRepeatPlan = { recipe_key:string;model:string;kind:NativeKind;reference_count:number;reference_slots?:string[];count:number;mode:"text"|"image";duration:number|null;aspect_ratio:string|null;quality:string|null;resolution:string|null };
+export type NativeRepeatPlan = { recipe_key:string;model:string;kind:"image"|"video";reference_count:number;reference_slots?:string[];count:number;mode:"text"|"image";duration:number|null;aspect_ratio:string|null;quality:string|null;resolution:string|null };
 
 export function privateMediaId(raw:string,origin=window.location.origin):string|null {
   try { const u=new URL(raw,origin); if(u.origin!==origin||u.username||u.password||u.search||u.hash)return null;
@@ -51,7 +51,7 @@ export function nativeVideoDisplayQuote(input:NativeInput,quote:NativeQuote,mode
 }
 
 /** Do not silently drop advanced controls or external media on native routes. */
-export function nativeInput(kind:NativeKind,draft:GenerationDraft,model:ModelInfo,origin=window.location.origin):NativeInput {
+export function nativeInput(kind:"image"|"video",draft:GenerationDraft,model:ModelInfo,origin=window.location.origin):NativeInput {
   if(!model.native_generation||draft.promptId!==null||draft.model!==model.key)throw new Error("Этот сценарий пока не подключён к MAX.");
   if(kind==="video"&&model.key==="happywan"){
     if(draft.taskCount>1)throw new Error("Пакетный запуск отдельных задач пока не подключён к MAX.");
@@ -85,14 +85,14 @@ function browserDeps():IntentDeps {
 function validTask(task:GenerationTask){return Number.isSafeInteger(task.id)&&task.id>0&&typeof task.status==="string";}
 /** Local write-ahead intent: never stores a raw prompt, file URL or credential. */
 export async function submitNativeIntent<T extends object>(actor:number,kind:IntentKind,input:T,quote:NativeQuote,transport:Transport<T>,deps:IntentDeps=browserDeps()):Promise<GenerationTask> {
-  if(!Number.isSafeInteger(actor)||actor<=0||!Number.isSafeInteger(quote.quote_revision)||!Number.isSafeInteger(quote.cost_minor)||quote.cost_minor<1 )throw new Error("Нельзя подтвердить стоимость запуска.");
+  if(!Number.isSafeInteger(actor)||actor<=0||!Number.isSafeInteger(quote.quote_revision)||!Number.isSafeInteger(quote.cost_minor)||quote.cost_minor<0||(quote.cost_minor===0&&kind!=="assistant"&&kind!=="analysis") )throw new Error("Нельзя подтвердить стоимость запуска.");
   const slot=`apix:max-intent:v1:${actor}:${kind}`;
   const hash=await deps.digest(JSON.stringify(input));
   return deps.lock(slot,async()=>{
     let pending:Intent|null=null;
     const raw=deps.storage.getItem(slot);
     if(raw){try{pending=JSON.parse(raw) as Intent;}catch{throw new Error("Не удалось прочитать сохранённый запуск. Не создавайте новую задачу.");}
-      if(!pending||!UUID.test(pending.key)||!/^[0-9a-f]{64}$/.test(pending.hash)||!Number.isSafeInteger(pending.revision)||!Number.isSafeInteger(pending.minor))throw new Error("Повреждён сохранённый запуск.");
+      if(!pending||!UUID.test(pending.key)||!/^[0-9a-f]{64}$/.test(pending.hash)||!Number.isSafeInteger(pending.revision)||!Number.isSafeInteger(pending.minor)||pending.minor<0||(pending.minor===0&&kind!=="assistant"&&kind!=="analysis"))throw new Error("Повреждён сохранённый запуск.");
       const existing=await transport.lookup(pending.key);
       if(existing){if(!validTask(existing))throw new Error("Сервер не подтвердил задачу.");deps.storage.removeItem(slot);return existing;}
       if(pending.hash!==hash||pending.revision!==quote.quote_revision||pending.minor!==quote.cost_minor)throw new Error("Предыдущий запуск не подтверждён. Восстановите его исходные параметры, чтобы не списать кредиты повторно.");
