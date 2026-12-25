@@ -62,8 +62,9 @@ class Wallet:
             return [{"id":r.id,"kind":r.kind,"amount_minor":r.amount_minor,"debt_after":r.debt_after,"created_at":r.created_at.isoformat()} for r in rows]
 
     def _apply(self, s, user_id, kind, key, delta):
-        # All wallet/debt effects serialize on the same account before ledger claims.
-        account=s.scalar(select(User).where(User.id==user_id).with_for_update().execution_options(populate_existing=True))
+        # FOR NO KEY UPDATE serializes monetary writes without conflicting with
+        # the KEY SHARE locks taken by concurrent reservation/job FK inserts.
+        account=s.scalar(select(User).where(User.id==user_id).with_for_update(key_share=True).execution_options(populate_existing=True))
         if not account:raise WalletConflict("Account not found")
         # Claim before mutation; the row and balance update commit or rollback together.
         claim = self.store.insert(WalletEntry).values(
@@ -104,7 +105,7 @@ class Wallet:
     def reverse_payment_in(self,s,user_id,key,amount):
         """Internal refund delta; caller holds its unique cumulative receipt and account lock."""
         validate_key(key);validate_amount(amount)
-        account=s.scalar(select(User).where(User.id==user_id).with_for_update().execution_options(populate_existing=True))
+        account=s.scalar(select(User).where(User.id==user_id).with_for_update(key_share=True).execution_options(populate_existing=True))
         if not account:raise WalletConflict("Account not found")
         actual=min(amount,account.credits_minor);owed=amount-actual
         if account.credit_debt_minor>MAX_BALANCE-owed:raise WalletConflict("Debt limit exceeded")

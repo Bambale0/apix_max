@@ -62,7 +62,7 @@ class RefundService:
             accruals=s.scalars(select(ReferralCommission).where(ReferralCommission.invoice_id==row.id,ReferralCommission.event=="accrual")
                 .order_by(ReferralCommission.recipient_id,ReferralCommission.id)).all()
             ids=sorted({row.user_id,*[a.recipient_id for a in accruals]})
-            list(s.scalars(select(User.id).where(User.id.in_(ids)).order_by(User.id).with_for_update()))
+            list(s.scalars(select(User.id).where(User.id.in_(ids)).order_by(User.id).with_for_update(key_share=True)))
             event=PaymentRefundEvent(invoice_id=row.id,cumulative_minor=target,refund_minor=target-previous,credits_minor=delta,
                 proof_kind=proof.proof_kind,proof_digest=proof.proof_digest,created_at=now())
             s.add(event);s.flush()

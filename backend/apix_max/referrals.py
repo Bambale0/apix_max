@@ -105,7 +105,7 @@ class ReferralService:
         snap=self._snapshot(s,invoice)
         if snap:
             ids=sorted({invoice.user_id,*[i for i in snap["recipients"] if i is not None]})
-            list(s.scalars(select(User.id).where(User.id.in_(ids)).order_by(User.id).with_for_update()))
+            list(s.scalars(select(User.id).where(User.id.in_(ids)).order_by(User.id).with_for_update(key_share=True)))
 
     def settle_in(self,s,invoice):
         if invoice.status!="paid" or not invoice.paid_at:raise ReferralConflict("Payment not verified")
