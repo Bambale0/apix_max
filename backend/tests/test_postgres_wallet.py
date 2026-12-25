@@ -433,3 +433,43 @@ def test_pg_cumulative_refund_exact_once_and_wallet_debt(monkeypatch):
         assert s.scalar(select(func.count(ReferralRefundEvent.id)).where(ReferralRefundEvent.refund_event_id==event.id))==3
     assert w.credit(d,'debt-pay',1100)==100 and w.credit(d,'debt-pay',1100)==100
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_lava_signed_notice_serializes_paid_confirmation(monkeypatch):
+    from test_lava_refunds import body_for,receive,run_worker,original,WHSEC
+    from test_referrals import chain,seed,active_policy,pay_input
+    from test_payments import Adapter,proof,due
+    from apix_max.payments import PaymentService
+    from apix_max.lava_refunds import LavaRefundInbox
+    from apix_max.db import LavaRefundNotice,PaymentRefundEvent
+    from sqlalchemy import select,func
+    parsed=urlparse(URL)
+    assert parsed.hostname in ('localhost','127.0.0.1') and parsed.path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    config=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    config.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(config,'head')
+    store=Store(URL);a,b,c,d=chain(store);refs=active_policy(store,a)
+    merchant='lava-refund-'+uuid.uuid4().hex;key=seed(store,'pg-lava-refund-'+uuid.uuid4().hex,merchant_ref=merchant)
+    svc=PaymentService(store,enabled=True,merchant_ref=merchant,referral_commissions_enabled=True)
+    invoice=svc.submit(d,pay_input(svc,key,'payment'))
+    adapter=Adapter();adapter.merchant_ref=merchant;assert svc.create_once(adapter)=='awaiting_payment'
+    adapter.result=proof(store,invoice['id'],adapter.external);due(store,invoice['id'])
+    inbox=LavaRefundInbox(store,merchant_ref=merchant,secret=WHSEC,enabled=True)
+    body=body_for(store,invoice['id'])
+    # Duplicate signed deliveries race with payment confirmation.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        future=[pool.submit(receive,inbox,body) for _ in range(7)]
+        paid=pool.submit(svc.reconcile_once,adapter)
+        results=[f.result() for f in future];status=paid.result()
+    assert results.count('queued')==1 and results.count('duplicate')==6
+    assert status in ('paid','unknown_payment')
+    with store.transaction() as s:
+        assert s.scalar(select(func.count(LavaRefundNotice.id)).where(LavaRefundNotice.merchant_ref==merchant))==1
+    if status=='paid':
+        assert refs.stats(c)['refund_review_hold']
+        assert run_worker(store,original(store,invoice['id']),merchant)[0]=='refunded'
+    else:
+        assert run_worker(store,original(store,invoice['id']),merchant)[0]=='prepaid_review'
+    assert Wallet(store).balance(d)==0
+    store.engine.dispose()

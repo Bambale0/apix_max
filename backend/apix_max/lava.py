@@ -10,6 +10,7 @@ BASE="https://gate.lava.top"
 
 
 class LavaAdapter:
+    provider="lava"
     def __init__(self,client,*,api_key,merchant_ref,checkout_hosts=(),enabled=False):
         self.client=client
         self.api_key=api_key
@@ -53,6 +54,10 @@ class LavaAdapter:
     def read(self,external_id):
         if not uuid_string(external_id):return None
         return self._request("GET","/api/v2/invoices/"+external_id,200)
+
+    def read_intent(self,external_id):
+        if not uuid_string(external_id):return None
+        return self._request("GET","/api/v1/payment-intents/"+external_id,200)
 
     def recover(self,row):
         if not self.enabled or row.merchant_ref!=self.merchant_ref or not row.email:return None
