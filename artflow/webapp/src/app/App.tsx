@@ -1,3 +1,4 @@
+import { NativeRepeatSheet } from "@/components/native-repeat-sheet";
 import { nativeInput } from "@/lib/max-generation";
 import { HappyWanPermissions } from "@/features/happywan-permissions";
 import { acceptsHappyWanPrice, decodeHappyWan, defaultHappyWan, HAPPYWAN, happyWanBody, singleHappyWanPhoto } from "@/lib/happywan";
@@ -296,6 +297,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const [videoQuoteRefreshing, setVideoQuoteRefreshing] = useState(false);
   const previousBalanceOpen = useRef(false);
   const [remixingId, setRemixingId] = useState<number | null>(null);
+  const [nativeRepeat,setNativeRepeat]=useState<FeedItem|null>(null);
   const [feedSource, setFeedSource] = useState<FeedSource>("recent");
   const [homeFeedSelection, setHomeFeedSelection] = useState<{ owner: number; item: FeedItem } | null>(null);
   const [feedLimit, setFeedLimit] = useState(FEED_PAGE_SIZE);
@@ -332,7 +334,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     latestActor.current = null;
     topupAbort.current?.abort(); topupCheckAbort.current?.abort(); refreshAbortRef.current?.abort();
     pendingTopupRef.current = null; setPendingTopup(null); setTopupChecked(null);
-    setLilac(false); setUx2(false); setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false);
+    setLilac(false); setUx2(false); setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false); setNativeRepeat(null);
     setData(null); setApi(null);
     publishStudioBalance(null);
     publishStudioActor(null);
@@ -529,6 +531,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
           toast.error("Работа из ссылки не найдена или больше не опубликована");
           return;
         }
+        if(source.native_generation){if(source.repeat_available)setNativeRepeat(source);return;}
         void client.remixFeedItem(source).then((task) => {
           setData((current) => current ? {
             ...current, recentTasks: [task, ...current.recentTasks.filter((entry) => entry.id !== task.id)],
@@ -1117,6 +1120,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
 
   const remixFeed = useCallback(async (item: FeedItem, sourceMediaUrl?: string) => {
     if (!api || remixingId) return;
+    if(item.native_generation){if(item.repeat_available)setNativeRepeat(item);return;}
     setRemixingId(item.id);
     try {
       const task = await api.remixFeedItem(item, sourceMediaUrl);
@@ -1537,6 +1541,12 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         {ux2 && draftStorageUnavailable && <div className="ux2-inline-notice" role="status">{data.user.language === "en" ? "Browser storage is unavailable. Keep this tab open to retain your draft." : "Хранилище браузера недоступно. Не закрывайте вкладку, чтобы не потерять черновик."}</div>}
         {screen}
       </AppShell>
+      {api&&nativeRepeat&&<NativeRepeatSheet key={`${data.user.id}:${nativeRepeat.id}`} api={api} actor={data.user.id} item={nativeRepeat} onClose={()=>setNativeRepeat(null)} onTask={task=>{
+        setNativeRepeat(null);
+        if(latestActor.current!==data.user.id)return;
+        setData(current=>current?{...current,recentTasks:[task,...current.recentTasks.filter(entry=>entry.id!==task.id)]}:current);
+        openTask(task);void refreshCore();
+      }}/>}
       <TaskDetailSheet feedPermissions={taskOpen && selectedTask?.model === HAPPYWAN && selectedTask.is_public_feed && !selectedTask.prompt_hidden && feedRequest
         ? <HappyWanPermissions key={selectedTask.id} id={selectedTask.id} request={feedRequest} /> : null} confirmPublicActions={lilac} task={selectedTask} open={taskOpen} busy={taskBusy} onOpenChange={setTaskOpen} onRefresh={(task) => void refreshTask(task)} onShare={(task) => void toggleTaskShare(task)} onToggleLibrary={(task) => void toggleTaskLibrary(task)}
       onDownload={api && (lilac || selectedTask?.gen_type === "video" || selectedTask?.native_generation) ? async (task, signal) => {

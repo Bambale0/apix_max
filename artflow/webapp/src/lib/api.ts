@@ -1,4 +1,4 @@
-import type { NativeInput, NativeKind, NativeQuote } from "@/lib/max-generation";
+import type { NativeInput, NativeKind, NativeQuote, NativeRepeatInput, NativeRepeatPlan } from "@/lib/max-generation";
 import { openFeedRemixRunner } from "@/features/feed-remix-runner";
 import type {
   AppLanguage,
@@ -180,6 +180,31 @@ export class MiniAppApi {
     return submitNativeIntent(actor,kind,input,quote,{
       lookup: key=>this.lookupNative(key,auth),
       submit: async body=>{const c=new AbortController();const timer=window.setTimeout(()=>c.abort(),20000);try{if(!auth||auth!==this.currentInitData())throw new Error("Сессия MAX изменилась.");return await this.request<GenerationTask>(`/generate/${kind}`, {method:"POST",body:JSON.stringify(body),redirect:"error",cache:"no-store"},c.signal);}finally{window.clearTimeout(timer);}},
+    });
+  }
+  repeatPlan(sourceId:number,signal?:AbortSignal):Promise<NativeRepeatPlan> {
+    return this.request(`/feed/${sourceId}/repeat-plan`,{redirect:"error",cache:"no-store"},signal);
+  }
+  quoteNativeRepeat(input:NativeRepeatInput,signal?:AbortSignal):Promise<NativeQuote> {
+    const {source_id,...body}=input;
+    return this.request(`/feed/${source_id}/repeat-quote`,{method:"POST",body:JSON.stringify(body),redirect:"error",cache:"no-store"},signal);
+  }
+  async recoverNativeRepeat(actor:number):Promise<GenerationTask|null>{
+    const auth=this.currentInitData();
+    const {recoverNativeIntent}=await import("@/lib/max-generation");
+    return recoverNativeIntent(actor,"repeat",key=>this.lookupNative(key,auth));
+  }
+  async submitNativeRepeat(actor:number,input:NativeRepeatInput,quote:NativeQuote):Promise<GenerationTask>{
+    const auth=this.currentInitData();
+    const {submitNativeIntent}=await import("@/lib/max-generation");
+    return submitNativeIntent(actor,"repeat",input,quote,{
+      lookup:key=>this.lookupNative(key,auth),
+      submit:async({source_id,...body})=>{
+        if(!auth||auth!==this.currentInitData())throw new Error("Сессия MAX изменилась.");
+        const c=new AbortController();const timer=window.setTimeout(()=>c.abort(),20000);
+        try{return await this.request<GenerationTask>(`/feed/${source_id}/repeat`,{method:"POST",body:JSON.stringify(body),redirect:"error",cache:"no-store"},c.signal);}
+        finally{window.clearTimeout(timer);}
+      }
     });
   }
   enableNativeMedia(models: ModelInfo[]):void { this.nativeMediaEnabled=models.some(model=>model.native_generation===true); }

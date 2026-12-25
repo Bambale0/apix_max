@@ -17,6 +17,7 @@ from .bot import parse_command, reply_payload
 from .catalog import Catalog, CatalogConflict, CatalogDenied, PriceChange
 from .wallet import Wallet, InsufficientCredits, WalletConflict
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
+from .repeat import RepeatService, RepeatInput, RepeatSubmit, RepeatMissing
 from .feed import FeedService, FeedError, FeedMissing, FeedDisabled
 from .media import MediaStore, MediaMissing, MediaError, Output
 from .db import Store, User, MediaObject, profile
@@ -47,14 +48,15 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
     wallet = Wallet(store)
     generations = GenerationService(store, enabled=generation_enabled)
     media = MediaStore(store)
-    feed = FeedService(store,enabled=publication_enabled)
+    feed = FeedService(store,enabled=publication_enabled,repeat_enabled=repeat_enabled and generation_enabled)
+    repeats = RepeatService(store,generations,enabled=repeat_enabled and publication_enabled)
     app = FastAPI(title="APIX MAX", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -262,6 +264,36 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     @app.post("/api/v1/feed/{job_id}/like")
     def like_feed(job_id:int,user:User=Depends(current_user)):
         return feed_call(feed.like,user.id,job_id)
+
+    @app.get("/api/v1/feed/{job_id}/repeat-plan")
+    def repeat_plan(job_id:int,_user:User=Depends(current_user)):
+        try:return repeats.plan(job_id)
+        except RepeatMissing as exc:raise HTTPException(404,str(exc)) from None
+        except GenerationDisabled as exc:raise HTTPException(503,str(exc)) from None
+
+    @app.post("/api/v1/feed/{job_id}/repeat-quote")
+    def repeat_quote(job_id:int,data:RepeatInput,user:User=Depends(current_user)):
+        try:
+            value=repeats.quote(user.id,job_id,data)
+            return {"quote_revision":value.revision,"cost_minor":value.cost_minor,
+                    "cost_credits":value.cost_minor/100,"balance_credits":value.balance_minor/100,
+                    "can_run":value.balance_minor>=value.cost_minor}
+        except RepeatMissing as exc:raise HTTPException(404,str(exc)) from None
+        except GenerationDisabled as exc:raise HTTPException(503,str(exc)) from None
+        except GenerationError as exc:raise HTTPException(422,str(exc)) from None
+
+    @app.post("/api/v1/feed/{job_id}/repeat",status_code=202)
+    def repeat_submit(job_id:int,data:RepeatSubmit,user:User=Depends(current_user)):
+        def not_admitted(status,code,message):
+            return JSONResponse(status_code=status,content={"error":{"code":code,"message":message,"details":{"admission":"not_admitted"}}})
+        try:return repeats.submit(user.id,job_id,data)
+        except RepeatMissing as exc:return not_admitted(404,"repeat_unavailable",str(exc))
+        except GenerationDisabled as exc:return not_admitted(503,"generation_disabled",str(exc))
+        except QuoteChanged as exc:return not_admitted(409,"quote_changed",str(exc))
+        except InsufficientCredits:return not_admitted(402,"insufficient_credits","Недостаточно кредитов")
+        except (GenerationConflict,WalletConflict):raise HTTPException(409,"Задача или цена изменилась") from None
+        except GenerationError as exc:return not_admitted(422,"invalid_repeat",str(exc))
+        except ValueError as exc:raise HTTPException(422,str(exc)) from None
 
     @app.get("/api/v1/feed-media/{key}/{index}")
     def public_output(key:str,index:int):

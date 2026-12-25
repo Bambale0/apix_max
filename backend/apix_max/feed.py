@@ -5,6 +5,7 @@ from uuid import uuid4
 from sqlalchemy import func, select
 from .db import FeedLike, FeedPublication, GenerationJob, MediaObject, Store, User
 from .media import MediaStore, MediaMissing
+from .repeat import source_eligible
 
 PUBLIC_TYPES = {
     'image': {'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'},
@@ -25,10 +26,11 @@ class FeedDisabled(FeedError):
 
 
 class FeedService:
-    def __init__(self, store: Store, *, enabled=False):
+    def __init__(self, store: Store, *, enabled=False, repeat_enabled=False):
         self.store = store
         self.media = MediaStore(store)
         self.enabled = enabled
+        self.repeat_enabled = repeat_enabled
 
     def _require(self):
         if not self.enabled:
@@ -94,12 +96,14 @@ class FeedService:
                 .join(User,User.id==GenerationJob.user_id)
                 .where(GenerationJob.status=='done',User.is_blocked.is_(False)))
 
-    def _view(self, publication, job, author, viewer, likes):
+    def _view(self, s, publication, job, author, viewer, likes):
         # Use a revocable public alias and slot, never internal private media IDs.
         urls=[f'/api/v1/feed-media/{publication.public_key}/{i}' for i,_ in enumerate(self._result_ids(job))]
         return {'id':job.id,'model':job.model_key,'gen_type':job.kind,'native_generation':True,
-                'repeat_available':False,'prompt_hidden':True,'result_url':urls[0] if urls else '',
+                'repeat_available':self.repeat_enabled and source_eligible(s,job),'prompt_hidden':True,'result_url':urls[0] if urls else '',
                 'result_urls':urls,'likes_count':likes,'is_mine':viewer==job.user_id,
+                'remixes':s.scalar(select(func.count(GenerationJob.id)).where(GenerationJob.status=='done',
+                    (GenerationJob.root_source_id==job.id if job.root_source_id is None else GenerationJob.repeat_source_id==job.id))),
                 'aspect_ratio':job.payload.get('aspect_ratio'), 'author':author.first_name or 'Автор'}
 
     def list(self, viewer, source='recent', limit=96, *, mine=False):
@@ -116,7 +120,7 @@ class FeedService:
                 query=query.order_by(votes.desc(),FeedPublication.created_at.desc(),FeedPublication.generation_id.desc())
             else:
                 query=query.order_by(FeedPublication.created_at.desc(),FeedPublication.generation_id.desc())
-            return [self._view(pub,job,author,viewer,likes) for pub,job,author,likes in s.execute(query.limit(limit))]
+            return [self._view(s,pub,job,author,viewer,likes) for pub,job,author,likes in s.execute(query.limit(limit))]
 
     def item(self, viewer, job_id):
         self._require()
@@ -125,7 +129,7 @@ class FeedService:
             if row is None:
                 raise FeedMissing('Публикация не найдена')
             votes=s.scalar(select(func.count(FeedLike.user_id)).where(FeedLike.generation_id==job_id))
-            return self._view(*row,viewer,votes)
+            return self._view(s,*row,viewer,votes)
 
     def like(self, actor, job_id):
         self._require()
