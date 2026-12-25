@@ -1,0 +1,26 @@
+/* Decorative layers only: no controls, no new layout or external requests. */
+.winter-scene-decor { position:absolute; inset:0; z-index:1; pointer-events:none; overflow:hidden; }
+.winter-bough { position:absolute; width:clamp(112px,36%,245px); height:auto; top:-5px; left:-6px; overflow:visible; filter:drop-shadow(0 0 6px #f17fd65c); }
+.winter-bauble { transform-box:view-box; transform-origin:38.2% 20%; }
+.winter-light { transform-box:fill-box; transform-origin:center; filter:drop-shadow(0 0 3px #ff8eea); }
+.winter-crystals { position:absolute; width:clamp(38px,16%,104px); height:auto; right:-3px; bottom:0; filter:drop-shadow(0 0 8px #f770f388); }
+.winter-crystal-shine { transform-origin:bottom center; }
+.winter-flake { position:absolute; display:block; aspect-ratio:1; color:#f6d8ff; opacity:.55; filter:drop-shadow(0 0 2px #f0a2ff); }
+.winter-flake svg { display:block; width:100%; height:100%; }
+[data-winter-home] .winter-primary-grid > button { position:relative; isolation:isolate; }
+.winter-card-frost { position:absolute; pointer-events:none; inset:0; border-radius:14px; overflow:hidden; z-index:-1; border:1px solid #e8a7f64d; background:radial-gradient(ellipse at 30% 0%,#a653b94a,transparent 65%),linear-gradient(145deg,#41204880,#25153266); box-shadow:inset 0 0 14px #f4a1f21f; }
+.winter-card-frost svg { width:100%; height:100%; display:block; filter:drop-shadow(0 0 2px #e58ef9); opacity:.65; }
+html[data-apix-season="winter"] .lilac-create-action { position:relative; }
+.winter-create-orbit { position:absolute; pointer-events:none; inset:-12px; }
+.winter-create-orbit svg { width:100%; height:100%; display:block; transform-origin:center; filter:drop-shadow(0 0 3px #ff89ed); }
+@media(prefers-reduced-motion:reduce) { .winter-flake { opacity:.28; } }
+
+@media (prefers-reduced-motion: reduce) { [data-winter-motion] { animation:none !important; transition:none !important; } }
+
+/* Full-scene winter decor; ornaments and particles never receive input. */
+.winter-bough { width:clamp(120px,35%,280px); top:-4px; left:-6px; }
+.winter-bough-right { left:auto; right:-6px; }
+.winter-snow-field { position:fixed; inset:0; z-index:12; overflow:hidden; pointer-events:none; opacity:.42; }
+.winter-snow-field .winter-flake { color:#fff1ff; }
+.winter-field-flake i { display:block; width:100%; height:100%; border-radius:50%; background:#fff4ff; box-shadow:0 0 5px #f7baff; }
+@media (prefers-reduced-motion: reduce) { .winter-snow-field { opacity:.15; } }

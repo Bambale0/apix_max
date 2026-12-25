@@ -1,0 +1,78 @@
+/* User-selectable accent schemes for the Telegram Mini App.
+   The base light/dark surface still follows Telegram/browser theme state;
+   these schemes only remap accent tokens and brand glow colors. */
+
+:root[data-apix-scheme="violet"] {
+  --primary: oklch(0.71 0.22 298);
+  --ring: oklch(0.72 0.2 298);
+  --accent: oklch(0.25 0.055 298);
+  --accent-foreground: oklch(0.93 0.035 298);
+  --apix-cyan: oklch(0.79 0.16 205);
+  --apix-pink: oklch(0.7 0.23 350);
+}
+
+:root[data-apix-scheme="kiss"] {
+  --primary: oklch(0.7 0.24 350);
+  --ring: oklch(0.72 0.22 350);
+  --accent: oklch(0.27 0.07 350);
+  --accent-foreground: oklch(0.95 0.045 350);
+  --apix-cyan: oklch(0.72 0.16 18);
+  --apix-pink: oklch(0.74 0.25 350);
+}
+
+:root[data-apix-scheme="ocean"] {
+  --primary: oklch(0.73 0.16 205);
+  --ring: oklch(0.74 0.15 205);
+  --accent: oklch(0.24 0.052 210);
+  --accent-foreground: oklch(0.93 0.04 205);
+  --apix-cyan: oklch(0.8 0.15 195);
+  --apix-pink: oklch(0.68 0.16 235);
+}
+
+:root[data-apix-scheme="banana"] {
+  --primary: oklch(0.82 0.17 86);
+  --ring: oklch(0.8 0.16 86);
+  --accent: oklch(0.27 0.06 86);
+  --accent-foreground: oklch(0.96 0.07 86);
+  --apix-cyan: oklch(0.78 0.14 128);
+  --apix-pink: oklch(0.78 0.16 75);
+}
+
+.apix-balance-button {
+  gap: 0.38rem;
+}
+
+.apix-scheme-preview {
+  background: linear-gradient(90deg, var(--scheme-primary, var(--primary)), var(--scheme-pink, var(--apix-pink)), var(--scheme-cyan, var(--apix-cyan)));
+  box-shadow: 0 0 18px color-mix(in oklab, var(--scheme-primary, var(--primary)) 28%, transparent);
+}
+
+[data-apix-preview-scheme="violet"] {
+  --scheme-primary: oklch(0.71 0.22 298);
+  --scheme-pink: oklch(0.7 0.23 350);
+  --scheme-cyan: oklch(0.79 0.16 205);
+}
+
+[data-apix-preview-scheme="kiss"] {
+  --scheme-primary: oklch(0.7 0.24 350);
+  --scheme-pink: oklch(0.74 0.25 350);
+  --scheme-cyan: oklch(0.72 0.16 18);
+}
+
+[data-apix-preview-scheme="ocean"] {
+  --scheme-primary: oklch(0.73 0.16 205);
+  --scheme-pink: oklch(0.68 0.16 235);
+  --scheme-cyan: oklch(0.8 0.15 195);
+}
+
+[data-apix-preview-scheme="banana"] {
+  --scheme-primary: oklch(0.82 0.17 86);
+  --scheme-pink: oklch(0.78 0.16 75);
+  --scheme-cyan: oklch(0.78 0.14 128);
+}
+
+@media (max-width: 430px) {
+  .apix-balance-button {
+    padding-inline: 0.55rem !important;
+  }
+}

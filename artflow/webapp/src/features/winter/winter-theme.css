@@ -1,0 +1,113 @@
+/* Seasonal layer for the admitted Studio preview only. Shared tokens reach portals. */
+html[data-apix-studio="lilac"][data-apix-season="winter"] {
+  --background:#160e24; --foreground:#fff2ff; --card:#30203e; --card-foreground:#fff2ff;
+  --popover:#281a36; --popover-foreground:#fff2ff; --primary:#ff81df; --primary-foreground:#2d1030;
+  --secondary:#40254c; --secondary-foreground:#fff2ff; --muted:#36233f; --muted-foreground:#dfcae8;
+  --accent:#512c60; --accent-foreground:#fff2ff; --border:#d49ce17a; --input:#be86ca; --ring:#ffc7f4;
+  --studio-violet:#ee9cf8; --studio-violet-bright:#ffe3ff; --studio-panel:#21152e;
+  --studio-line:#be87d1; --studio-glow:#fa5dd755; --apix-pink:#ff81df; --apix-cyan:#ee9cf8;
+  --winter-glass:linear-gradient(150deg,#6a3b7a99,#332341e8 50%,#512b5caa);
+  --winter-glow:0 0 16px #fa5dd733,inset 0 0 18px #ffa6f11c;
+  background:var(--background);
+}
+html[data-apix-season="winter"] body { background-color:var(--background); background-image:radial-gradient(ellipse at 82% 0%,#8f37794d,transparent 58%),radial-gradient(ellipse at 0% 76%,#713e8c38,transparent 45%); }
+html[data-apix-season="winter"] :is(h1,h2) { color:var(--foreground); text-shadow:none; }
+html[data-apix-season="winter"] .apix-shell[data-ui-version="3"] { gap:8px; padding-inline:clamp(10px,2.7vw,24px); }
+html[data-apix-season="winter"] .apix-shell[data-ui-version="3"] .apix-app-header { grid-template-columns:minmax(0,1fr) auto auto; gap:8px; padding:2px 0; align-items:center; }
+html[data-apix-season="winter"] .winter-wordmark { display:flex; align-items:center; justify-self:start; min-width:0; width:clamp(106px,35vw,166px); min-height:44px; padding:0; }
+.winter-wordmark img { display:block; width:100%; height:auto; }
+html[data-apix-season="winter"] .apix-shell .apix-balance-button { flex-wrap:nowrap; border-radius:999px; gap:8px; max-width:175px; min-height:42px; padding:4px 6px 4px 12px; background:var(--winter-glass); box-shadow:var(--winter-glow); }
+.winter-topup-mark { display:grid; place-items:center; flex:0 0 29px; width:29px; height:29px; border-radius:50%; color:#fff; background:radial-gradient(circle at 35% 20%,#ffa8f1,#e536b9); box-shadow:0 0 10px #ff5ec7; }
+.winter-profile-button { width:44px; min-width:44px; height:44px; display:grid; place-items:center; border-radius:50%; color:#ffe5ff; background:var(--winter-glass); border:1px solid var(--border); }
+html[data-apix-season="winter"] .studio-language-button { grid-column:1; justify-self:start; }
+html[data-apix-season="winter"] .lilac-preview-caption { grid-column:2/-1; }
+html[data-apix-season="winter"] .apix-shell > main { padding-top:0 !important; }
+[data-winter-home] { width:100%; max-width:980px; gap:12px; }
+.winter-hero { position:relative; isolation:isolate; overflow:hidden; width:100%; aspect-ratio:1.13; min-height:250px; max-height:560px; border-radius:24px 24px 10px 10px; background:radial-gradient(ellipse at 74% 44%,#a32a9a60,transparent 55%),linear-gradient(160deg,#160d2b,#392044 72%,#2b1938); }
+.winter-hero-art,.winter-hero-shade { position:absolute; inset:0; pointer-events:none; }
+.winter-hero-art :is(img,video) { width:auto; max-width:100%; height:100%; aspect-ratio:3/4; object-fit:contain; object-position:right center; position:absolute; top:0; right:0; -webkit-mask-image:linear-gradient(90deg,transparent 0%,#000 15%); mask-image:linear-gradient(90deg,transparent 0%,#000 15%); }
+.winter-hero-video { opacity:0; transition:opacity .25s ease; }
+.winter-hero-video[data-ready="true"] { opacity:1; }
+.winter-hero-shade { z-index:1; background:linear-gradient(90deg,#120b25a0,transparent 54%),linear-gradient(0deg,#24162d,transparent 16%); }
+.winter-hero-copy { position:absolute; z-index:2; left:clamp(13px,4%,32px); top:41%; width:36%; display:grid; gap:7px; pointer-events:none; }
+html[data-apix-season="winter"] .winter-hero-copy h1 { font-size:clamp(22px,5.6vw,48px); line-height:1.08; letter-spacing:-.035em; margin:0; text-wrap:balance; text-shadow:0 2px 8px #170824b0; }
+.winter-hero-copy p { margin:0; font-size:clamp(11px,2.9vw,19px); line-height:1.35; color:#f1d8f6; }
+html[data-apix-season="winter"] .winter-primary-grid { width:100%; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; padding:0; }
+html[data-apix-season="winter"] .winter-primary-grid > button { position:relative; isolation:isolate; min-width:0; min-height:91px; padding:10px 4px 8px; gap:3px; border-radius:18px; border:1px solid #e8a7f6a0; background:var(--winter-glass); box-shadow:var(--winter-glow); display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; font-size:14px; }
+.winter-primary-grid .winter-card-frost { border-radius:inherit; }
+.winter-primary-grid .winter-action-icon { width:34px; height:31px; color:#ffd2f7; filter:drop-shadow(0 0 5px #ff64dc); }
+.winter-primary-grid small { font-size:clamp(9px,2.4vw,12px); font-weight:400; color:var(--muted-foreground); line-height:1.25; }
+[data-winter-home] .lilac-section-title { margin-bottom:7px; }
+[data-winter-home] .lilac-section-title h2 { display:flex; align-items:center; gap:7px; font-size:20px; font-weight:700; }
+[data-winter-home] .lilac-section-title h2 svg { color:var(--primary); }
+[data-winter-home] .lilac-preview-rail { gap:8px; }
+[data-winter-home] .lilac-preview-rail > button { flex-basis:28%; width:28%; min-width:104px; border-radius:14px; }
+[data-winter-home] .winter-secondary-grid { width:100%; gap:8px; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); }
+.winter-secondary-grid > button { display:flex; min-height:52px; gap:6px; align-items:center; justify-content:center; flex-wrap:wrap; padding:8px 4px; border:1px solid var(--border); border-radius:12px; color:var(--foreground); background:var(--card); font-size:11px; }
+.winter-secondary-grid svg { width:18px; }
+html[data-apix-season="winter"] .apix-shell[data-ui-version="3"] .apix-bottom-nav { width:min(calc(100vw - 20px),680px) !important; overflow:visible; border-radius:23px; border-color:#e9a3ea99; background:var(--winter-glass); box-shadow:0 -1px 18px #f151d34d,inset 0 1px 8px #ffc5f540; }
+html[data-apix-season="winter"] .apix-shell .apix-nav-item[aria-selected="true"] { color:#ffe0ff; background:#e947c91a; box-shadow:none; }
+html[data-apix-season="winter"] .apix-shell .apix-nav-item[aria-selected="true"] .lilac-nav-glyph { color:#ffb6ed; filter:drop-shadow(0 0 6px #ff42ce); }
+html[data-apix-season="winter"] .apix-shell .lilac-create-action { width:54px; height:54px; border:1px solid #ffc8f4; background:radial-gradient(circle at 35% 23%,#ffc3f3,#f34fce 46%,#ac218a); box-shadow:0 0 20px #ff45d4a0,inset 0 0 8px #ffe2ff99; }
+.winter-create-plus { width:27px; height:27px; color:#fff; filter:drop-shadow(0 0 3px #fff9); }
+html[data-apix-season="winter"] :is(.lilac-row,.lilac-create-card,.lilac-model-card,.lilac-prompt-card,.lilac-panel,.lilac-search,.lilac-chat-composer,.lilac-two-links button,.lilac-preview-rail > button,.studio-profile-hero,.studio-profile-quick-card,.studio-profile-stat,.studio-profile-sections button,.studio-profile-quick-actions button,.apix-generation-card,.ux2-work-tile,.trend-folder-grid button,.trend-live-rail button) {
+  border-color:var(--border); background-color:var(--card); background-image:linear-gradient(145deg,#70357820,transparent 72%); border-radius:18px; box-shadow:var(--winter-glow);
+}
+html[data-apix-season="winter"] .studio-profile-hero::after { display:none; }
+html[data-apix-season="winter"] :is(.lilac-primary,.studio-profile-topup,.lilac-segments button[aria-pressed="true"]) { background:#ff9de7; color:#321132; border-color:#ffc6f4; }
+html[data-apix-season="winter"] :is(.lilac-balance-card,.studio-profile-balance) { border-color:var(--border); background:var(--winter-glass); }
+html[data-apix-season="winter"] .apix-safe-sheet { background:var(--popover); border-color:var(--border); box-shadow:0 0 34px #ee63dc36; }
+html[data-apix-season="winter"] :is(button,input,textarea,select,a):focus-visible { outline:2px solid var(--ring); outline-offset:3px; }
+@media(min-width:700px) { [data-winter-home] { max-width:900px; } .winter-hero { aspect-ratio:1.65; } .winter-hero-art :is(img,video) { object-fit:contain; object-position:right center; } .winter-primary-grid > button { min-height:118px !important; } }
+@media(max-width:350px) { html[data-apix-season="winter"] .apix-shell[data-ui-version="3"] .apix-app-header { gap:4px; } .winter-primary-grid { gap:5px !important; } .winter-primary-grid > button { font-size:12px !important; } }
+@media(prefers-reduced-motion:reduce) { .winter-hero-video { transition:none; } }
+
+/* One continuous full-height scene, with greeting and real launch buttons layered over it. */
+html[data-apix-season="winter"] [data-winter-home] { width:100%; max-width:none; min-width:0; }
+html[data-apix-season="winter"] .winter-hero {
+  width:100%; aspect-ratio:auto; min-height:440px; height:calc(100vh - 142px);
+  height:calc(100svh - 142px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
+  max-height:940px; border-radius:26px; background:#24152f;
+}
+.winter-hero .winter-hero-art { overflow:hidden; }
+.winter-hero .winter-hero-art :is(img,video) {
+  position:absolute; inset:0; width:100%; height:100%; max-width:none;
+  aspect-ratio:auto; object-fit:contain; object-position:50% 50%;
+  -webkit-mask-image:none; mask-image:none;
+}
+.winter-hero .winter-hero-shade {
+  background:linear-gradient(180deg,#10091b70 0%,transparent 24%,transparent 62%,#21132fb8 85%,#21132f 100%);
+}
+.winter-hero .winter-hero-copy {
+  inset:clamp(24px,4.7vh,54px) 12% auto; width:auto; text-align:center;
+  justify-items:center; gap:5px; max-width:540px; margin-inline:auto;
+}
+html[data-apix-season="winter"] .winter-hero-copy h1 { font-size:clamp(24px,4.6vw,48px); text-shadow:0 2px 12px #160927,0 0 22px #ef73d980; }
+.winter-hero .winter-hero-copy p { font-size:clamp(12px,2.4vw,16px); text-shadow:0 2px 8px #170824; }
+.winter-hero-actions { position:absolute; z-index:3; inset:auto clamp(9px,3vw,26px) clamp(10px,2vh,22px); max-width:760px; margin-inline:auto; }
+html[data-apix-season="winter"] .winter-hero-actions .winter-primary-grid > button {
+  min-height:94px; background:linear-gradient(150deg,#6a3b7ab8,#301d40ec 65%,#592e64df);
+  backdrop-filter:blur(10px); box-shadow:0 0 18px #f05bd344,inset 0 0 14px #f6a4ef24;
+}
+html[data-apix-season="winter"] [data-winter-home] .lilac-preview-rail { scrollbar-width:none; min-width:0; overscroll-behavior-x:contain; }
+html[data-apix-season="winter"] [data-winter-home] .lilac-preview-rail::-webkit-scrollbar { display:none; }
+html[data-apix-season="winter"] [data-winter-home] .lilac-preview-rail > button { flex:0 0 clamp(126px,32vw,212px); width:clamp(126px,32vw,212px); }
+@media(max-width:600px) {
+  html[data-apix-season="winter"] .winter-hero { border-radius:20px; }
+  .winter-hero-actions { inset-inline:7px; }
+  .winter-hero .winter-hero-copy { inset-inline:15%; }
+}
+@media(max-width:699.98px) {
+  html[data-apix-season="winter"] .winter-hero {
+    aspect-ratio:3/4; height:auto; min-height:0; max-height:none;
+  }
+}
+@media(min-width:700px) {
+  html[data-apix-season="winter"] .winter-hero { min-height:460px; }
+  .winter-hero .winter-hero-art :is(.winter-hero-video,.winter-hero-poster) {
+    inset:0 auto 0 50%; width:auto; height:100%; max-width:100%;
+    aspect-ratio:3/4; transform:translateX(-50%);
+    -webkit-mask-image:linear-gradient(90deg,transparent 0%,#000 15%,#000 85%,transparent 100%);
+    mask-image:linear-gradient(90deg,transparent 0%,#000 15%,#000 85%,transparent 100%);
+  }
+}
