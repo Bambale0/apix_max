@@ -288,3 +288,34 @@ def test_pg_payment_single_active_and_exact_credit(monkeypatch):
     with ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(lambda _:svc.reconcile_once(adapter),range(8)))
     assert Wallet(store).balance(uid)==1500 and len(Wallet(store).entries(uid))==1
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_payment_config_revision_and_scrub(monkeypatch):
+    from datetime import timedelta
+    from test_payments import setup
+    from test_payment_admin import change
+    from apix_max.db import PaymentAdminRole,BotFlowState
+    from apix_max.payment_admin import PaymentAdmin
+    from apix_max.payments import PaymentConflict,now
+    from apix_max.payment_worker import scrub_expired_bot_emails
+    parsed=urlparse(URL)
+    assert parsed.hostname in ('localhost','127.0.0.1') and parsed.path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    config=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    config.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(config,'head')
+    store=Store(URL);svc,uid,p=setup(store,'pg-admin-'+uuid.uuid4().hex)
+    with store.transaction() as s:
+        s.add(PaymentAdminRole(user_id=uid))
+        s.add(BotFlowState(user_id=uid,data={'step':'payment','pay_step':'confirm','email':'synthetic@example.test','email_until':int(now().timestamp())-1,'nonce':'stale','resume':{}},updated_at=now()-timedelta(minutes=11)))
+    admin=PaymentAdmin(store,enabled=True,merchant_ref='synthetic',allow_activation=True)
+    row=next(row for row in admin.list(uid)['plans'] if row['plan_key']==p.plan_key)
+    def attempt(i):
+        try:return admin.change(uid,p.plan_key,change(row,price_rub_minor=16050+i))
+        except PaymentConflict:return None
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results=[value for value in pool.map(attempt,range(6)) if value]
+    assert len(results)==1 and len(admin.audit(uid,p.plan_key))==1
+    assert scrub_expired_bot_emails(store)>=1
+    with store.transaction() as s:assert 'email' not in s.get(BotFlowState,uid).data
+    store.engine.dispose()

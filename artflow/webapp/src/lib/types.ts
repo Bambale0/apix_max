@@ -27,6 +27,7 @@ export type GenerationStatus = "pending" | "processing" | "done" | "failed" | st
 export type AppLanguage = "ru" | "en";
 
 export interface UserProfile {
+  payment_admin?:boolean;
   trend_manager?:boolean;
   native_trends_enabled?:boolean;
   prompt_moderator?:boolean;

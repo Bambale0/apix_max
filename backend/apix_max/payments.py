@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from .db import CreditPlan, PaymentBinding, PaymentInvoice, User
 from .wallet import Wallet, validate_key, validate_amount
+from .payment_runtime import checkout_url
 
 PROVIDER = "lava"
 TTL = timedelta(minutes=30)
@@ -79,10 +80,11 @@ class PaymentSubmit(PaymentQuote):
 
 
 class PaymentService:
-    def __init__(self,store,*,enabled=False,merchant_ref=None):
+    def __init__(self,store,*,enabled=False,merchant_ref=None,checkout_hosts=None):
         self.store=store
         self.wallet=Wallet(store)
         self.merchant_ref=merchant_ref
+        self.checkout_hosts=checkout_hosts
         self.enabled=bool(enabled and merchant_ref and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",merchant_ref))
 
     def _quote(self,plan,binding):
@@ -93,7 +95,7 @@ class PaymentService:
         validate_amount(plan.credits_minor);validate_amount(plan.price_rub_minor)
         values={"plan_key":plan.key,"provider":binding.provider,"label":plan.label,"credits_minor":plan.credits_minor,
                 "price_rub_minor":plan.price_rub_minor,"currency":"RUB"}
-        signature=digest(json.dumps([values,binding.revision,binding.merchant_ref,binding.offer_id,binding.product_name,binding.offer_name],sort_keys=True,ensure_ascii=False))
+        signature=digest(json.dumps([values,plan.revision,binding.revision,binding.merchant_ref,binding.offer_id,binding.product_name,binding.offer_name],sort_keys=True,ensure_ascii=False))
         return {**values,"quote":signature}
 
     def plans(self):
@@ -117,12 +119,11 @@ class PaymentService:
         if data.provider!=PROVIDER:raise PaymentDisabled("Пополнение пока недоступно")
         return self._quote(s.get(CreditPlan,data.plan_key),s.get(PaymentBinding,(data.plan_key,data.provider)))
 
-    @staticmethod
-    def view(row):
+    def view(self,row):
         return {"id":row.id,"plan_key":row.plan_key,"label":row.label,"provider":row.provider,
                 "price_rub_minor":row.price_rub_minor,"credits_minor":row.credits_minor,"currency":"RUB",
-                "status":row.status,"active":row.active,"expires_at":utc(row.expires_at).isoformat(),
-                "checkout_url":row.checkout_url if row.status=="awaiting_payment" and row.active and utc(row.expires_at)>now() else None,
+                "status":row.status,"active":row.active,"created_at":utc(row.created_at).isoformat(),"expires_at":utc(row.expires_at).isoformat(),
+                "checkout_url":checkout_url(row.checkout_url,self.checkout_hosts) if row.status=="awaiting_payment" and row.active and utc(row.expires_at)>now() else None,
                 "can_cancel":row.status=="pending_create"}
 
     def get(self,user_id,invoice_id):
@@ -139,6 +140,12 @@ class PaymentService:
     def active_in(self,s,user_id):
         row=s.scalar(select(PaymentInvoice).where(PaymentInvoice.user_id==user_id,PaymentInvoice.active.is_(True)))
         return self.view(row) if row else None
+
+    def history(self,user_id,limit=100,offset=0):
+        with self.store.transaction() as s:
+            rows=s.scalars(select(PaymentInvoice).where(PaymentInvoice.user_id==user_id)
+                .order_by(PaymentInvoice.created_at.desc(),PaymentInvoice.id.desc()).offset(offset).limit(limit)).all()
+            return [{**self.view(row),"checkout_url":None} for row in rows]
 
     def by_request(self,user_id,key):
         validate_key(key)
@@ -226,8 +233,10 @@ class PaymentService:
                 PaymentInvoice.merchant_ref==self.merchant_ref,PaymentInvoice.next_at<=stamp,
                 PaymentInvoice.status.in_(("creating","unknown_create","awaiting_payment","unknown_payment"))).order_by(PaymentInvoice.next_at).limit(1))
             if not row:return "idle"
+            delay=POLL if utc(row.expires_at)>stamp else timedelta(minutes=5)
+            if stamp-utc(row.created_at)>timedelta(days=1):delay=timedelta(hours=1)
             changed=s.scalar(update(PaymentInvoice).where(PaymentInvoice.id==row.id,PaymentInvoice.next_at<=stamp,PaymentInvoice.active.is_(True))
-                .values(next_at=stamp+POLL).execution_options(synchronize_session=False).returning(PaymentInvoice.id))
+                .values(next_at=stamp+delay).execution_options(synchronize_session=False).returning(PaymentInvoice.id))
             if not changed:return "busy"
         # Reads may safely retry; successful receipts only are applied.
         if not row.external_id:

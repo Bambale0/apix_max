@@ -43,3 +43,35 @@ and expired confirmation is rejected and scrubbed on next bot activity.
 No real messages or payment links were sent during testing. The provider
 worker is still separately disabled. A periodic abandoned-draft email
 purge and actual provider/merchant/host verification remain before activation.
+
+## Operational switches and administration
+Default off; no deployment or live provider call was made.
+The web process reads `MAX_PAYMENT_MERCHANT_REF`, the exact reviewed
+`MAX_PAYMENT_LAVA_CHECKOUT_HOSTS`, and the four independent gates
+`MAX_PAYMENT_LAVA_REVIEWED`, `MAX_PAYMENT_WORKER_ENABLED`,
+`MAX_PAYMENT_CREATE_ENABLED`, `MAX_PAYMENT_ADMISSION_ENABLED`.
+All must be explicitly 1 with a valid merchant reference and host list before
+the HTTP app can admit real invoices. `MAX_PAYMENT_ADMIN_ENABLED` is separate;
+a distinct payment admin role is granted only by reviewed provisioning
+(local SQLite: `python -m apix_max.cli grant-local-payment-admin --max-user-id ...`).
+No secrets or buyer details are returned by config endpoints. Stage or modify
+one package through `GET/PATCH /api/v1/max-admin/payments[/plan_key]`;
+both expected revisions must match and every change writes before/after audit.
+An accepted invoice retains its original price/credits and binding.
+Activation is forbidden unless the explicit admission gate is open. An old
+merchant with outstanding invoices cannot be reassigned to a new one.
+
+Worker: `python -m apix_max.payment_worker` runs one bounded create and one
+read-only reconcile pass, not an automatic scheduler. Only the worker gets
+`MAX_PAYMENT_LAVA_API_KEY`; absent credentials means no provider call.
+Disabling creation/admission allows outstanding invoices to continue read-only
+reconciliation with the same merchant. The worker scrubs expired bot draft
+emails (without logging them) and invalidates their stale confirmation nonce.
+No live merchant or hosting setup has been performed. Real activation requires
+separate verified author, offer, host, recurring worker setup and a permitted
+end-to-end test.
+For privacy-only maintenance with all provider access disabled, explicitly set
+`MAX_PAYMENT_SCRUB_ENABLED=1` and run the same one-shot worker. Old uncertain
+invoices are checked less frequently after expiry/one day rather than blindly
+retried. History uses owner-scoped /api/v1/payments/history, omits payment links,
+and Mini App exposes the separate role-gated configuration panel from Balance.
