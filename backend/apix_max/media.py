@@ -9,6 +9,7 @@ import re
 import uuid
 from sqlalchemy import select
 from .db import MediaObject, Store
+from .media_probe import duration_us
 
 MAX_MEDIA_BYTES = 20 * 1024 * 1024
 
@@ -52,6 +53,7 @@ class MediaStore:
         kind=self.validate(output)
         row=MediaObject(id=str(uuid.uuid4()),user_id=user_id,purpose=purpose,kind=kind,
             filename=safe_filename(output.filename),content_type=output.content_type.lower(),size_bytes=len(output.data),
+            duration_us=duration_us(output.data,kind) if purpose=='reference' else None,
             sha256=hashlib.sha256(output.data).hexdigest(),data=output.data)
         s.add(row); s.flush(); return row
 
@@ -61,7 +63,7 @@ class MediaStore:
     @staticmethod
     def metadata(row):
         return {'id':row.id,'filename':row.filename,'content_type':row.content_type,'kind':row.kind,
-                'size':row.size_bytes,'sha256':row.sha256,'purpose':row.purpose}
+                'size':row.size_bytes,'duration_us':row.duration_us,'sha256':row.sha256,'purpose':row.purpose}
 
     def owned_in(self,s,user_id,media_id,purpose=None):
         if not isinstance(media_id,str) or len(media_id)!=36: raise MediaMissing('Файл не найден')
