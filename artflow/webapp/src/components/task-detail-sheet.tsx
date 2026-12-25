@@ -122,7 +122,7 @@ function TaskDetailSheet({
             className="w-full justify-center"
             size="sm"
             variant="outline"
-            disabled={busy || !promptVisible || task.publication_allowed===false}
+            disabled={busy || !promptVisible || task.native_generation || task.publication_allowed===false}
             onClick={() => confirmPublicActions && !task.is_prompt_library ? setPublicAction("library") : onToggleLibrary(task)}
           >
             {task.is_prompt_library ? <Trash2 /> : <Library />}
@@ -132,8 +132,8 @@ function TaskDetailSheet({
       }
     >
       <div className="grid gap-2.5">
-        {(onDownload || onCopyLink) && <div className="grid gap-2"><div className="flex flex-wrap gap-2">{onDownload && hasResult && (!isVideo || Boolean(original)) && <Button variant="outline" disabled={busy || resultBusy} onClick={() => void runResultAction(onDownload, isVideo ? "Запрос на скачивание открыт" : "Файл подготовлен к скачиванию")}>{resultBusy ? "Подготавливаем…" : isVideo ? "Скачать видео" : "Скачать файл"}</Button>}{onCopyLink && task.is_public_feed && <Button variant="outline" disabled={busy || resultBusy} onClick={() => void runResultAction(onCopyLink, "Ссылка скопирована")}>Скопировать ссылку на работу</Button>}</div></div>}
-        {task.is_public_feed && canPublish && !isAudio && ["image", "video"].includes(task.gen_type) && <ChannelShareButton generationId={task.id} className="min-h-12" />}
+        {(onDownload || onCopyLink) && <div className="grid gap-2"><div className="flex flex-wrap gap-2">{onDownload && hasResult && (!isVideo || Boolean(original)) && <Button variant="outline" disabled={busy || resultBusy} onClick={() => void runResultAction(onDownload, isVideo ? "Запрос на скачивание открыт" : "Файл подготовлен к скачиванию")}>{resultBusy ? "Подготавливаем…" : isVideo ? "Скачать видео" : "Скачать файл"}</Button>}{onCopyLink && !task.native_generation && task.is_public_feed && <Button variant="outline" disabled={busy || resultBusy} onClick={() => void runResultAction(onCopyLink, "Ссылка скопирована")}>Скопировать ссылку на работу</Button>}</div></div>}
+        {!task.native_generation && task.is_public_feed && canPublish && !isAudio && ["image", "video"].includes(task.gen_type) && <ChannelShareButton generationId={task.id} className="min-h-12" />}
         {confirmPublicActions && outputs.length > 1 && <div className="lilac-output-list"><p>Результатов: {outputs.length}. Открывайте оригиналы отдельно.</p>{outputs.map((url, index) => <Button key={url} variant="outline" onClick={() => task.native_generation ? void savePrivateMedia(url,index+1).catch(()=>toast.error("Не удалось скачать файл")) : openExternalUrl(url)}>Оригинал {index + 1}</Button>)}</div>}
         {playback ? (
           <div className="overflow-hidden rounded-xl border border-border bg-muted">

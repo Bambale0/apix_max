@@ -82,4 +82,17 @@ def test_pg_generation_atomic_claim_and_settlement(monkeypatch):
     with store.transaction() as s:
         assert s.scalar(select(func.count(GenerationJob.id)).where(GenerationJob.user_id==uid))==1
         assert s.scalar(select(WalletReservation.status).where(WalletReservation.user_id==uid))=='captured'
+        viewer=store.get_or_create(s,Identity(uuid.uuid4().int % (2**62)+1,'Viewer','',None,'ru')).id
+    from apix_max.feed import FeedService, FeedMissing
+    feed=FeedService(store,enabled=True)
+    job=ids[0]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert all(r['is_public_feed'] for r in pool.map(lambda _:feed.publish(uid,job),range(8)))
+    first=feed.item(viewer,job)['result_url']
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert [r['likes_count'] for r in pool.map(lambda _:feed.like(viewer,job),range(8))]==[1]*8
+        assert all(not r['is_public_feed'] for r in pool.map(lambda _:feed.remove(uid,job),range(8)))
+    with pytest.raises(FeedMissing):feed.item(viewer,job)
+    feed.publish(uid,job)
+    assert feed.item(viewer,job)['result_url']!=first and feed.item(viewer,job)['likes_count']==0
     store.engine.dispose()
