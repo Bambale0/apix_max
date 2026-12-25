@@ -16,6 +16,7 @@ from decimal import Decimal, InvalidOperation
 from .upload_tickets import UploadTicketTransport,UploadTicketError
 from .generation import ProviderOutcome
 from .media import MediaStore, MediaError, Output
+from .vision_frames import sampled_frames
 
 ORIGIN='https://api.xn--e1aikcel5c5a.online'
 MAX_JSON=96*1024*1024
@@ -35,6 +36,7 @@ class Route:
     omni_refs:bool=False
     require_billed_duration:bool=False
     generate_audio_option:bool=False
+    vision_mode:Literal['image','video_frames']|None=None
 
     def __post_init__(self):
         if not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',self.version):raise ValueError('Invalid route version')
@@ -46,6 +48,7 @@ class Route:
         if self.image_edits and self.endpoint!='image':raise ValueError('Invalid edit route')
         if self.quality_as_resolution and (self.endpoint!='image' or 'quality' not in self.allowed_options or 'resolution' in self.allowed_options):raise ValueError('Invalid resolution mapping')
         if (self.omni_refs or self.require_billed_duration or self.generate_audio_option) and self.endpoint!='video':raise ValueError('Invalid reference route')
+        if self.vision_mode is not None and (self.kind!='analysis' or self.endpoint!='chat'):raise ValueError('Invalid vision route')
 
 
 def uuid_string(value):
@@ -101,9 +104,9 @@ class NeironychAdapter:
 
     def _prepare(self,route,kind,payload,actor_id):
         if payload.get('provider_route_version')!=route.version:raise ValueError('Route version not confirmed')
-        if kind!=route.kind or payload.get('mode') not in (('text','image','video','audio') if route.omni_refs else ('text','image')):raise ValueError('Unsupported route')
+        if kind!=route.kind or payload.get('mode') not in (('text','image','video','audio') if route.omni_refs else ('image',) if route.vision_mode=='image' else ('video',) if route.vision_mode=='video_frames' else ('text','image')):raise ValueError('Unsupported route')
         refs=payload.get('reference_ids') or []
-        if refs and not (route.image_edits or route.omni_refs):raise ValueError('Reference route pending')
+        if refs and not (route.image_edits or route.omni_refs or route.vision_mode):raise ValueError('Reference route pending')
         if not refs and payload.get('mode')!='text':raise ValueError('Missing reference')
         body={'model':route.upstream_model,'prompt':payload['prompt']}
         for field in ('aspect_ratio','quality','resolution','duration'):
@@ -148,8 +151,33 @@ class NeironychAdapter:
                     body.setdefault(field,[]).append({'url':url})
             return '/v1/videos/generations',body,None,None
         if route.endpoint=='chat':
-            return '/v1/chat/completions',{'model':route.upstream_model,'messages':[{'role':'user','content':payload['prompt']}],
+            messages=[]
+            if route.vision_mode:
+                if len(refs)!=1:raise ValueError('Exactly one private source required')
+                obj=self.media.get(actor_id,refs[0],'reference')
+                content=[{'type':'text','text':payload['prompt']}]
+                def image_part(data,mime):
+                    return {'type':'image_url','image_url':{'url':f'data:{mime};base64,'+base64.b64encode(data).decode('ascii')}}
+                if route.vision_mode=='image':
+                    fmt=image_type(obj.data)
+                    if obj.kind!='image' or not fmt or fmt[0] not in ('image/png','image/jpeg','image/webp','image/gif') or fmt[0]!=obj.content_type or obj.size_bytes>20*1024*1024:
+                        raise ValueError('Invalid photo source')
+                    content.append(image_part(obj.data,fmt[0]))
+                    messages.append({'role':'system','content':'Describe visible composition, lighting, subject, style and details as a reusable creative prompt. Do not invent identity or unseen details.'})
+                else:
+                    if obj.kind!='video' or obj.duration_us is None:raise ValueError('Invalid video source')
+                    messages.append({'role':'system','content':'Create a reusable video prompt from timestamped sampled visual frames only. Describe observed shots, movement, lighting and visual style. Audio is not provided; do not infer dialogue or soundtrack.'})
+                    for ts,data in sampled_frames(obj.data,obj.duration_us):
+                        content.extend([{'type':'text','text':f'Frame timestamp {ts/1000000:.6f} seconds'},image_part(data,'image/jpeg')])
+                messages.append({'role':'user','content':content})
+            else:
+                history=payload.get('conversation') or []
+                if history and (route.kind!='assistant' or len(history)>10 or any(t.get('role') not in ('user','assistant') or not isinstance(t.get('content'),str) or not 0<len(t['content'])<=4000 for t in history) or sum(len(t['content']) for t in history)+len(payload['prompt'])>20000):raise ValueError('Invalid dialogue')
+                messages.extend(history)
+                messages.append({'role':'user','content':payload['prompt']})
+            return '/v1/chat/completions',{'model':route.upstream_model,'messages':messages,
                 'stream':False,route.chat_token_field:route.max_output_tokens},None,None
+        if payload.get('conversation'):raise ValueError('Conversation transport not verified')
         return '/v1/responses',{'model':route.upstream_model,'input':payload['prompt'],'stream':False,
                   'max_output_tokens':route.max_output_tokens},None,None
 
@@ -170,7 +198,10 @@ class NeironychAdapter:
 
     def _text_result(self,body,endpoint):
         try:
-            if endpoint=='chat':text=body['choices'][0]['message']['content']
+            if endpoint=='chat':
+                choice=body['choices'][0];message=choice['message']
+                if choice.get('finish_reason') in ('content_filter','tool_calls') or message.get('refusal'):return ProviderOutcome('unknown')
+                text=message['content']
             else:
                 if body.get('status') not in (None,'completed'):return ProviderOutcome('unknown')
                 parts=[c['text'] for item in body['output'] if item.get('type')=='message' for c in item.get('content',[]) if c.get('type')=='output_text']

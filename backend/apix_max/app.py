@@ -149,7 +149,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             raise HTTPException(409, "Каталог изменился. Обновите данные") from None
 
     @app.get("/api/v1/models/{kind}")
-    def models(kind: Literal["image", "video", "music"], _user: User = Depends(current_user)):
+    def models(kind: Literal["image", "video", "music", "analysis", "assistant"], _user: User = Depends(current_user)):
         # Catalog configuration is isolated; generation remains disabled until provider and ledger exist.
         return store.catalog(kind) if generation_enabled else []
 

@@ -146,3 +146,29 @@ def test_pg_generation_atomic_claim_and_settlement(monkeypatch):
         assert record.trend_source_id==trend['id'] and record.root_author_id==reviewer
     assert trends.item(trend['id'])['uses_count']==1
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_sponsored_quota_serializes_all_users(monkeypatch):
+    from apix_max.db import CatalogModel,WalletReservation
+    from apix_max.generation import GenerationService,SubmitInput,GenerationDisabled
+    from apix_max.text_candidates import text_candidates
+    from sqlalchemy import select,func
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(cfg,'head')
+    store=Store(URL);key='qa-sponsored-'+uuid.uuid4().hex;svc=GenerationService(store,enabled=True)
+    spec=text_candidates(actor_limit=2,global_limit=3)['max-assistant'][3]
+    with store.transaction() as s:
+        users=[store.get_or_create(s,Identity(uuid.uuid4().int % (2**62)+1,'QA','',None,'ru')).id for _ in range(2)]
+        s.add(CatalogModel(key=key,kind='assistant',enabled=True,revision=1,contract={'display_name':'QA','credits':0,'credits_minor':0,'generation':spec.model_dump()}))
+    def attempt(i):
+        actor=users[i%2];params=SubmitInput(model=key,prompt='synthetic',request_key='qa-'+str(i),quote_revision=1,quoted_minor=0)
+        try:return actor,svc.submit(actor,'assistant',params)['id']
+        except GenerationDisabled:return actor,None
+    with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(attempt,range(12)))
+    assert sum(job is not None for _,job in results)==3
+    assert all(sum(a==u and job is not None for a,job in results)<=2 for u in users)
+    with store.transaction() as s:assert s.scalar(select(func.count(WalletReservation.id)).where(WalletReservation.user_id.in_(users)))==0
+    store.engine.dispose()

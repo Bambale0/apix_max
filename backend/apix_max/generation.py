@@ -10,7 +10,7 @@ import json
 import uuid
 from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator, StrictInt
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from .db import CatalogModel, GenerationJob, MediaObject, Store, User
 from .wallet import Wallet, validate_key, validate_amount, WalletConflict
 from .media import MediaStore, MediaError, MediaMissing, Output
@@ -37,6 +37,8 @@ class VerifiedModel(BaseModel):
     max_refs: int = Field(ge=0,le=50,strict=True)
     reference_kinds: list[Literal['image','video','audio','file']]
     generate_audio_option: bool = False
+    sponsored_actor_limit: int = Field(default=0,ge=0,le=100,strict=True)
+    sponsored_global_limit: int = Field(default=0,ge=0,le=10000,strict=True)
     reference_limits: dict[str,StrictInt] = Field(default_factory=dict)
     max_reference_bytes: int | None = Field(default=None,ge=1,le=256*1024*1024,strict=True)
     pricing: Literal['fixed','per_second','per_second_with_video_refs']
@@ -50,6 +52,7 @@ class VerifiedModel(BaseModel):
 
     @model_validator(mode='after')
     def tier_contract(self):
+        if bool(self.sponsored_actor_limit)!=bool(self.sponsored_global_limit) or self.sponsored_actor_limit>self.sponsored_global_limit:raise ValueError('Invalid sponsored quota')
         if any(k not in self.reference_kinds or not 1<=v<=self.max_refs for k,v in self.reference_limits.items()):raise ValueError('Invalid reference limits')
         if self.pricing=='per_second_with_video_refs' and ('video' not in self.reference_kinds or not self.duration):raise ValueError('Video duration contract required')
         if self.quality_price_minor and self.resolution_price_minor:
@@ -58,6 +61,11 @@ class VerifiedModel(BaseModel):
             if prices and (set(prices)!=set(options) or any(type(v) is not int or not 1<=v<=10**12 for v in prices.values())):
                 raise ValueError('Incomplete tier prices')
         return self
+
+class ConversationTurn(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    role: Literal['user','assistant']
+    content: str=Field(min_length=1,max_length=4000)
 
 class GenerationInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -72,11 +80,12 @@ class GenerationInput(BaseModel):
     # Owner-owned opaque references only. The separate upload slice will bind them.
     reference_ids: list[str] = Field(default_factory=list, max_length=50)
     generate_audio: bool | None = Field(default=None,strict=True)
+    conversation: list[ConversationTurn] | None = Field(default=None,max_length=10)
 
 class SubmitInput(GenerationInput):
     request_key: str = Field(min_length=1,max_length=128)
     quote_revision: int = Field(ge=1,strict=True)
-    quoted_minor: int = Field(ge=1,le=10**12,strict=True)
+    quoted_minor: int = Field(ge=0,le=10**12,strict=True)
 
 @dataclass(frozen=True)
 class Quote:
@@ -106,7 +115,7 @@ class GenerationService:
 
     def _quote_in(self,s,user_id,kind,params,*,lock=False):
         if not self.enabled: raise GenerationDisabled('Генерация пока недоступна')
-        model=s.scalar(select(CatalogModel).where(CatalogModel.key==params.model).with_for_update(read=True) if lock else select(CatalogModel).where(CatalogModel.key==params.model))
+        model=s.scalar(select(CatalogModel).where(CatalogModel.key==params.model).with_for_update(read=getattr(params,"quoted_minor",1)>0) if lock else select(CatalogModel).where(CatalogModel.key==params.model))
         if model is None or model.kind!=kind or not model.enabled:
             raise GenerationDisabled('Модель пока недоступна')
         try: config=VerifiedModel.model_validate(model.contract.get('generation')).model_dump()
@@ -114,6 +123,7 @@ class GenerationService:
         if params.mode not in config.get('modes',[]) or params.count not in config.get('counts',[]):
             raise GenerationError('Неподдерживаемые параметры')
         if not params.prompt.strip(): raise GenerationError('Введите промпт')
+        if params.conversation is not None and (kind!='assistant' or len(params.prompt)+sum(len(t.content) for t in params.conversation)>20000):raise GenerationError('Недопустимый контекст диалога')
         if len(params.prompt)>config.get('max_prompt',0): raise GenerationError('Промпт слишком длинный')
         if params.generate_audio is not None and not config['generate_audio_option']:raise GenerationError('Управление звуком не поддерживается')
         for name,value in [('aspect_ratio',params.aspect_ratio),('quality',params.quality),('resolution',params.resolution),('duration',params.duration)]:
@@ -145,8 +155,17 @@ class GenerationService:
         unit=model.contract.get('credits_minor')
         if config['quality_price_minor']:unit=config['quality_price_minor'].get(params.quality)
         if config['resolution_price_minor']:unit=config['resolution_price_minor'].get(params.resolution)
-        try: validate_amount(unit)
-        except ValueError as exc: raise GenerationDisabled('Стоимость неизвестна') from exc
+        sponsored=type(unit) is int and unit==0 and kind in ('assistant','analysis') and config['pricing']=='fixed' and params.count==1 and config['sponsored_actor_limit']>0
+        if sponsored:
+            # Admission holds the model write lock; count all jobs, including
+            # failures and ambiguous outcomes, to cap sponsored spend.
+            today=datetime.now(timezone.utc).replace(hour=0,minute=0,second=0,microsecond=0)
+            q=select(func.count(GenerationJob.id)).where(GenerationJob.model_key==model.key,GenerationJob.cost_minor==0,GenerationJob.created_at>=today)
+            if s.scalar(q)>=config['sponsored_global_limit'] or s.scalar(q.where(GenerationJob.user_id==user_id))>=config['sponsored_actor_limit']:
+                raise GenerationDisabled('Бесплатный лимит исчерпан. Попробуйте завтра.')
+        else:
+            try: validate_amount(unit)
+            except ValueError as exc: raise GenerationDisabled('Стоимость неизвестна') from exc
         billable_us=None
         if config.get('pricing')=='fixed': cost=unit*params.count
         elif config.get('pricing')=='per_second' and params.duration: cost=unit*params.duration*params.count
@@ -154,8 +173,9 @@ class GenerationService:
             billable_us=params.duration*1_000_000+extra_us
             cost=(unit*billable_us*params.count+999999)//1000000
         else: raise GenerationDisabled('Стоимость неизвестна')
-        try: validate_amount(cost)
-        except ValueError as exc: raise GenerationError('Стоимость вне диапазона') from exc
+        if not sponsored:
+            try: validate_amount(cost)
+            except ValueError as exc: raise GenerationError('Стоимость вне диапазона') from exc
         user=s.get(User,user_id)
         if not user or user.is_blocked: raise GenerationDisabled('Аккаунт недоступен')
         return Quote(model.revision,cost,user.credits_minor,config.get('provider_route_version'),billable_us)
@@ -181,6 +201,7 @@ class GenerationService:
         validate_key(params.request_key)
         payload=GenerationInput.model_validate(params.model_dump(exclude={'request_key','quote_revision','quoted_minor'})).model_dump(mode='json')
         if payload.get('generate_audio') is None:payload.pop('generate_audio',None)
+        if payload.get('conversation') is None:payload.pop('conversation',None)
         fingerprint=hashlib.sha256(json.dumps({'kind':kind,'payload':payload,'revision':params.quote_revision,'cost':params.quoted_minor},sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
         with self.store.transaction() as s:
             return self.admit_in(s,user_id,kind,params,payload,fingerprint)
@@ -196,6 +217,11 @@ class GenerationService:
         prior=self.prior_in(s,user_id,params.request_key,fingerprint)
         if prior is not None:
             return self._view(prior)
+        # Serialize sponsored admission before the second idempotency lookup.
+        if params.quoted_minor==0:
+            s.execute(update(CatalogModel).where(CatalogModel.key==params.model).values(revision=CatalogModel.revision))
+            prior=self.prior_in(s,user_id,params.request_key,fingerprint)
+            if prior is not None:return self._view(prior)
         quote=self._quote_in(s,user_id,kind,params,lock=True)
         if quote.revision!=params.quote_revision or quote.cost_minor!=params.quoted_minor:
             raise QuoteChanged('Цена изменилась. Подтвердите новый расчёт')
@@ -208,7 +234,7 @@ class GenerationService:
         inserted=s.scalar(claim.returning(GenerationJob.id)) is not None
         row=self.prior_in(s,user_id,params.request_key,fingerprint)
         if row is None: raise GenerationConflict('Задача не подтверждена')
-        if inserted:
+        if inserted and quote.cost_minor>0:
             self.wallet.reserve_in(s,user_id,f'generation:{row.id}',quote.cost_minor)
         return self._view(row)
 
@@ -261,7 +287,7 @@ class GenerationService:
             if changed is None:return False
             if status=='done' and row.kind in ('image','video','music'):
                 row.result={'media_ids':[self.media.create_in(s,row.user_id,'result',x).id for x in outcome.media]}
-            if status in ('done','failed'):
+            if status in ('done','failed') and row.cost_minor>0:
                 self.wallet.transition_in(s,row.user_id,f'generation:{job_id}','captured' if status=='done' else 'refunded')
             return True
 
