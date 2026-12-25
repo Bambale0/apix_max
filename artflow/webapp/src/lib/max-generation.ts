@@ -4,9 +4,9 @@ export type NativeInput = { model:string; prompt:string; mode:"text"|"image"|"vi
   duration?:number; aspect_ratio?:string; quality?:string; resolution?:string; reference_ids:string[] };
 export type NativeQuote = { quote_revision:number; cost_minor:number; cost_credits:number; balance_credits:number; can_run:boolean };
 export type NativeKind = "image" | "video";
-export type IntentKind = NativeKind | "repeat";
+export type IntentKind = NativeKind | "repeat" | "trend";
 export type NativeRepeatInput = { source_id:number;recipe_key:string;reference_ids:string[] };
-export type NativeRepeatPlan = { recipe_key:string;model:string;kind:NativeKind;reference_count:number;count:number;mode:"text"|"image";duration:number|null;aspect_ratio:string|null;quality:string|null;resolution:string|null };
+export type NativeRepeatPlan = { recipe_key:string;model:string;kind:NativeKind;reference_count:number;reference_slots?:string[];count:number;mode:"text"|"image";duration:number|null;aspect_ratio:string|null;quality:string|null;resolution:string|null };
 
 export function privateMediaId(raw:string,origin=window.location.origin):string|null {
   try { const u=new URL(raw,origin); if(u.origin!==origin||u.username||u.password||u.search||u.hash)return null;

@@ -89,7 +89,7 @@ class LibraryService:
         with self.store.transaction() as s:
             job=s.scalar(select(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.user_id==actor).with_for_update())
             if job is None:raise LibraryMissing('Работа не найдена')
-            if job.repeat_source_id is not None or job.status!='done':raise LibraryError('Нельзя публиковать закрытый промпт')
+            if job.repeat_source_id is not None or job.trend_source_id is not None or job.status!='done':raise LibraryError('Нельзя публиковать закрытый промпт')
             self._model(s,job.model_key)
             text=job.payload.get('prompt')
             if not isinstance(text,str) or not text.strip():raise LibraryError('Промпт недоступен')

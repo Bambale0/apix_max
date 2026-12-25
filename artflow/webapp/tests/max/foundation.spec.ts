@@ -195,3 +195,51 @@ test("approved native library prompt prepares an editable draft without launchin
   await expect(page.getByPlaceholder("Сцена, стиль, свет, движение, детали")).toBeEditable();
   expect(used).toBe(1);expect(submitted).toBe(0);
 });
+
+test("native trend deep link displays custom ordered slots and submits only after explicit quote",async({page})=>{
+  const submitted:any[]=[];
+  const recipe="00000000-0000-4000-8000-000000000003";
+  const refIds=["00000000-0000-4000-8000-000000000004","00000000-0000-4000-8000-000000000005"];
+  const model={key:"synthetic-image",display_name:"Synthetic QA",credits:1,native_generation:true,available_in_studio:true,modes:["image"],counts:[1],max_refs:2,price_per_output:true};
+  const item={id:101,model:model.key,kind:"image",title:"Synthetic trend",native_trend:true,reference_count:2};
+  let uploaded=0;
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false,native_trends_enabled:true}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/models/image")return route.fulfill({json:[model]});
+    if(path==="/api/v1/trends")return route.fulfill({json:[item]});
+    if(path==="/api/v1/trends/101")return route.fulfill({json:item});
+    if(path==="/api/v1/catalog")return route.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:true}});
+    if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/trends/101/native-plan")return route.fulfill({json:{recipe_key:recipe,model:item.model,kind:"image",reference_count:2,reference_slots:["Ваше лицо","Ваше лицо с макияжем"],count:1,mode:"image"}});
+    if(path==="/api/v1/media/reference"&&route.request().method()==="PUT")return route.fulfill({status:201,json:{id:refIds[uploaded++],kind:"image",content_type:"image/png"}});
+    if(path.startsWith("/api/v1/media/"))return route.fulfill({status:404});
+    if(path==="/api/v1/trends/101/native-quote")return route.fulfill({json:{quote_revision:1,cost_minor:100,cost_credits:1,balance_credits:10,can_run:true}});
+    if(path==="/api/v1/trends/101/native-run"){
+      const body=route.request().postDataJSON();submitted.push(body);
+      return route.fulfill({status:202,json:{id:201,model:item.model,gen_type:"image",status:"pending",native_generation:true,prompt_hidden:true,curated_trend_id:101}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/?startapp=trend_101");
+  const dialog=page.getByRole("dialog",{name:"Повторить тренд"});
+  await expect(dialog).toBeVisible({timeout:15000});
+  expect(submitted).toEqual([]);
+  const file={name:"synthetic.png",mimeType:"image/png",buffer:Buffer.from("synthetic bytes")};
+  await dialog.getByLabel("Ваше лицо",{exact:true}).setInputFiles(file);
+  await expect.poll(()=>uploaded).toBe(1);
+  await dialog.getByLabel("Ваше лицо с макияжем",{exact:true}).setInputFiles(file);
+  await expect.poll(()=>uploaded).toBe(2);
+  await dialog.getByRole("button",{name:"Проверить стоимость",exact:true}).click();
+  expect(submitted).toEqual([]);
+  await dialog.getByRole("button",{name:"Подтвердить повтор",exact:true}).click();
+  await expect.poll(()=>submitted.length).toBe(1);
+  expect(submitted[0]).toMatchObject({recipe_key:recipe,reference_ids:refIds,quote_revision:1,quoted_minor:100});
+  expect(submitted[0]).not.toHaveProperty("prompt");
+});

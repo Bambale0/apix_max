@@ -19,6 +19,7 @@ from .wallet import Wallet, InsufficientCredits, WalletConflict
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
 from .repeat import RepeatService, RepeatInput, RepeatSubmit, RepeatMissing
 from .feed import FeedService, FeedError, FeedMissing, FeedDisabled
+from .trends import TrendService,TrendDraft,TrendChange,TrendRevision,TrendMissing,TrendDenied,TrendConflict
 from .library import LibraryService,PromptSubmission,Review,LibraryError,LibraryDenied,LibraryMissing,LibraryDisabled,LibraryConflict
 from .media import MediaStore, MediaMissing, MediaError, Output
 from .db import Store, User, MediaObject, profile
@@ -49,7 +50,7 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
@@ -59,6 +60,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     feed = FeedService(store,enabled=publication_enabled,repeat_enabled=repeat_enabled and generation_enabled)
     repeats = RepeatService(store,generations,enabled=repeat_enabled and publication_enabled)
     library = LibraryService(store,enabled=library_enabled)
+    trends = TrendService(store,generations,enabled=trends_enabled)
     app = FastAPI(title="APIX MAX", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -96,7 +98,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/me")
     def me(user: User = Depends(current_user)):
-        return {**profile(user),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled}
+        return {**profile(user),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled}
 
     @app.put("/api/v1/settings/language")
     @app.post("/api/v1/settings/language")
@@ -115,7 +117,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     @app.get("/api/v1/capabilities")
     def capabilities(_user: User = Depends(current_user)):
         return {"platform": "max", "generation": generation_enabled, "payments": False,
-                "feed_publication": publication_enabled, "prompt_library":library_enabled, "notifications": False}
+                "feed_publication": publication_enabled, "prompt_library":library_enabled,"trends":trends_enabled, "notifications": False}
 
     @app.get("/api/v1/wallet/ledger")
     def user_ledger(limit: int = Query(default=100, ge=1, le=100), user: User = Depends(current_user)):
@@ -385,7 +387,79 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         row=library_call(library.cover,key)
         return Response(content=row.data,media_type=row.content_type,headers={"X-Content-Type-Options":"nosniff","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; sandbox","Referrer-Policy":"no-referrer"})
 
+    def trend_call(method,*args):
+        try:return method(*args)
+        except TrendMissing as exc:raise HTTPException(404,str(exc)) from None
+        except TrendDenied as exc:raise HTTPException(403,str(exc)) from None
+        except TrendConflict as exc:raise HTTPException(409,str(exc)) from None
+        except GenerationDisabled as exc:raise HTTPException(503,str(exc)) from None
+        except GenerationError as exc:raise HTTPException(422,str(exc)) from None
+
     @app.get("/api/v1/trends")
+    def list_trends(kind:Literal["image","video"]|None=None,limit:int=Query(default=96,ge=1,le=500),_user:User=Depends(current_user)):
+        return trends.list(kind,limit)
+
+    @app.get("/api/v1/trend-categories")
+    def trend_categories(cursor:int=Query(default=0,ge=0,le=100000),limit:int=Query(default=24,ge=1,le=100),_user:User=Depends(current_user)):
+        return trends.categories(cursor,limit)
+
+    @app.get("/api/v1/trend-categories/{key}/trends")
+    def trend_category_items(key:str,cursor:int=Query(default=0,ge=0,le=100000),limit:int=Query(default=48,ge=1,le=100),_user:User=Depends(current_user)):
+        return trend_call(trends.category_items,key,cursor,limit)
+
+    @app.get("/api/v1/trends/{trend_id}")
+    def read_trend(trend_id:int,_user:User=Depends(current_user)):
+        return trend_call(trends.item,trend_id)
+
+    @app.get("/api/v1/trends/{trend_id}/link")
+    def trend_link(trend_id:int,_user:User=Depends(current_user)):
+        trend_call(trends.item,trend_id)
+        return {"link":f"https://max.ru/{settings.bot_username}?startapp=trend_{trend_id}"}
+
+    @app.get("/api/v1/trends/{trend_id}/native-plan")
+    def trend_plan(trend_id:int,_user:User=Depends(current_user)):
+        return trend_call(trends.plan,trend_id)
+
+    @app.post("/api/v1/trends/{trend_id}/native-quote")
+    def trend_quote(trend_id:int,data:RepeatInput,user:User=Depends(current_user)):
+        value=trend_call(trends.quote,user.id,trend_id,data)
+        return {"quote_revision":value.revision,"cost_minor":value.cost_minor,"cost_credits":value.cost_minor/100,
+                "balance_credits":value.balance_minor/100,"can_run":value.balance_minor>=value.cost_minor}
+
+    @app.post("/api/v1/trends/{trend_id}/native-run",status_code=202)
+    def trend_run(trend_id:int,data:RepeatSubmit,user:User=Depends(current_user)):
+        def not_admitted(status,code,message):
+            return JSONResponse(status_code=status,content={"error":{"code":code,"message":message,"details":{"admission":"not_admitted"}}})
+        try:return trends.submit(user.id,trend_id,data)
+        except TrendMissing as exc:return not_admitted(404,"trend_unavailable",str(exc))
+        except GenerationDisabled as exc:return not_admitted(503,"generation_disabled",str(exc))
+        except QuoteChanged as exc:return not_admitted(409,"quote_changed",str(exc))
+        except InsufficientCredits:return not_admitted(402,"insufficient_credits","Недостаточно кредитов")
+        except (GenerationConflict,WalletConflict):raise HTTPException(409,"Задача или цена изменилась") from None
+        except GenerationError as exc:return not_admitted(422,"invalid_trend",str(exc))
+        except ValueError as exc:raise HTTPException(422,str(exc)) from None
+
+    @app.get("/api/v1/max-admin/trends")
+    def admin_list_trends(user:User=Depends(current_user)):
+        return trend_call(trends.admin_list,user.id)
+
+    @app.post("/api/v1/max-admin/trends",status_code=201)
+    def admin_create_trend(data:TrendDraft,user:User=Depends(current_user)):
+        return trend_call(trends.create,user.id,data)
+
+    @app.patch("/api/v1/max-admin/trends/{trend_id}")
+    def admin_edit_trend(trend_id:int,data:TrendChange,user:User=Depends(current_user)):
+        return trend_call(trends.edit,user.id,trend_id,data)
+
+    @app.post("/api/v1/max-admin/trends/{trend_id}/{action}")
+    def admin_transition_trend(trend_id:int,action:Literal["publish","archive"],data:TrendRevision,user:User=Depends(current_user)):
+        return trend_call(trends.transition,user.id,trend_id,data.expected_revision,action)
+
+    @app.get("/api/v1/trend-cover/{key}")
+    def trend_cover(key:str):
+        row=trend_call(trends.cover,key)
+        return Response(content=row.data,media_type=row.content_type,headers={"X-Content-Type-Options":"nosniff","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; sandbox","Referrer-Policy":"no-referrer"})
+
     @app.get("/api/v1/plans")
     @app.get("/api/v1/payment-methods")
     def empty_catalog(_user: User = Depends(current_user)):

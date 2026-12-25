@@ -27,6 +27,8 @@ export type GenerationStatus = "pending" | "processing" | "done" | "failed" | st
 export type AppLanguage = "ru" | "en";
 
 export interface UserProfile {
+  trend_manager?:boolean;
+  native_trends_enabled?:boolean;
   prompt_moderator?:boolean;
   native_library_enabled?:boolean;
   miniapp_ux2_available?: boolean;
@@ -168,6 +170,7 @@ export interface TrendUserField {
 }
 
 export interface TrendItem {
+  native_trend?:boolean;
   id: number;
   studio?: "happywan-curated";
   kind: "image" | "video";
