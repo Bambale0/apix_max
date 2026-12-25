@@ -488,3 +488,32 @@ test("MAX chooses T-Bank explicitly when the same package has two payment method
   expect(posts).toHaveLength(1);
   expect(posts[0]).toMatchObject({plan_key:tbank.plan_key,provider:"tbank",quote:tbank.quote,price_rub_minor:15000});
 });
+
+test("MAX partner cabinet uses native signed account links and does not promise inactive commission",async({page})=>{
+  const code="abcdefghijklmnop";
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  const partnerCalls:string[]=[];
+  await page.route("**/api/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    if(path.includes("referral"))partnerCalls.push(path);
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false,native_referrals_enabled:true,referral_admin:false}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/referrals/native"){
+      expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+      return route.fulfill({json:{enabled:true,commissions_enabled:false,code,bot_link:"https://max.ru/test_max_bot?start=ref_"+code,miniapp_link:"https://max.ru/test_max_bot?startapp=ref_"+code,counts:{l1:1,l2:2,l3:0},policy:null,balance_minor:0,earned_minor:0,ledger:[]}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/");const nav=page.getByRole("navigation",{name:"Основная навигация"});
+  await expect(nav).toBeVisible({timeout:15000});
+  await nav.getByRole("tab",{name:"Профиль"}).click();
+  await page.getByRole("button",{name:"Партнёрский кабинет"}).click();
+  await expect(page.getByText("Начисления пока отключены.",{exact:false})).toBeVisible();
+  await expect(page.getByLabel("Ссылка бота")).toHaveValue("https://max.ru/test_max_bot?start=ref_"+code);
+  await expect(page.getByLabel("Ссылка студии")).toHaveValue("https://max.ru/test_max_bot?startapp=ref_"+code);
+  await expect(page.getByText("Вывод и обмен пока закрыты.")).toBeVisible();
+  expect(partnerCalls).toEqual(["/api/v1/referrals/native"]);
+});

@@ -25,6 +25,7 @@ class Identity:
     username: str | None
     language: str
     chat_id: int | None = None
+    start_param: str | None = None
 
 
 def positive_id(value: object) -> int:
@@ -80,6 +81,7 @@ def verify_launch(raw: str, token: str, *, now: int | None = None) -> Identity:
             positive_id(user.get("id")), text(user.get("first_name")),
             text(user.get("last_name")), text(user.get("username")) or None,
             "en" if user.get("language_code") == "en" else "ru", chat_id,
+            fields.get("start_param") if re.fullmatch(r"[A-Za-z0-9_-]{1,128}",fields.get("start_param","")) else None,
         )
     except (KeyError, ValueError, UnicodeError, TypeError) as exc:
         raise InvalidLaunch("Invalid or expired MAX launch") from exc

@@ -25,12 +25,12 @@ def body(text,rows,username):
     return {'text':text[:4000],'attachments':[{'type':'inline_keyboard','payload':{'buttons':rows+[[{'type':'open_app','text':'Открыть студию','web_app':username}]]}}]}
 def menu(username,credits,notice=''):
     text=('APIX MAX · текстовый бот\nБаланс: '+balance(credits)+'\nВыберите раздел.'+('\n'+notice if notice else ''))
-    return body(text,[[button(label,'apix:menu:'+kind) for kind,label in MENU.items()],[button('Мои работы','apix:menu:works'),button('Баланс','apix:menu:balance')]],username)
+    return body(text,[[button(label,'apix:menu:'+kind) for kind,label in MENU.items()],[button('Мои работы','apix:menu:works'),button('Баланс','apix:menu:balance')],[button('Партнёрка','apix:menu:referrals')]],username)
 
 from .payments import PaymentQuote, PaymentSubmit, PaymentError, email_address, now
 
 class BotFlow:
-    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None):self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments
+    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None):self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments;self.referrals=referrals
     def _active(self,s,kind):
         if not self.generation.enabled:return []
         result=[]
@@ -321,6 +321,18 @@ class BotFlow:
             return state,self._pay_view(state,user,invoice)
         return d,self._render(d,user.credits_minor,'Кнопка устарела.')
 
+    def _referral_view(self,s,user):
+        if not self.referrals or not self.referrals.enabled:return body("Партнёрская программа пока недоступна.",[],self.username)
+        data=self.referrals.stats_in(s,user.id)
+        text="Партнёрская программа MAX\n"+"\n".join(f"L{i}: {data['counts'][f'l{i}']}" for i in (1,2,3))
+        if data['bot_link']:text+="\nСсылка бота: "+data['bot_link']
+        if data['miniapp_link']:text+="\nСсылка студии: "+data['miniapp_link']
+        if data['commissions_enabled']:
+            rates=data['policy'];text+=f"\nКомиссии: {rates['l1_bps']/100:g}% / {rates['l2_bps']/100:g}% / {rates['l3_bps']/100:g}%"
+        else:text+="\nНачисления пока отключены."
+        text+=f"\nРеферальный баланс: {data['balance_minor']//100}.{data['balance_minor']%100:02d} ₽"
+        return body(text,[[button('Обновить','apix:menu:referrals')],[button('Назад','apix:menu:home')]],self.username)
+
     def handle(self,s,user,event,d):
         if d and d.get('input_mode','text')!='text':d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
@@ -335,6 +347,7 @@ class BotFlow:
             return {},menu(self.username,credits,'Черновик отменён.')
         if name in ('/photo','/video','/assistant','/analysis','/models'):
             return self._start(s,{'/photo':'image','/video':'video','/assistant':'assistant','/analysis':'analysis','/models':'image'}[name],d,credits)
+        if name=='/referrals':return d,self._referral_view(s,user)
         if name=='/works':return d,self._works(s,user)
         if name=='/status':return d,self._status(s,user,value)
         if name=='attachment':
@@ -356,6 +369,7 @@ class BotFlow:
             if target in MENU:return self._start(s,target,d,credits)
             if target=='home':return d,self._render(d,credits)
             if target=='works':return d,self._works(s,user)
+            if target=='referrals':return d,self._referral_view(s,user)
             if target=='balance':return d,self._render(d,credits,'Баланс: '+balance(credits))
             return d,None
         if parts[1]=='status':return d,self._status(s,user,parts[2])

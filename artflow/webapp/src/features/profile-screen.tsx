@@ -12,6 +12,7 @@ import { firstMedia, formatCredits, formatRelativeDate, generationStatusLabel } 
 
 interface ProfileScreenProps {
   worksSection?: ReactNode;
+  nativeReferral?: ReactNode;
   quickActions?: ReactNode;
   user: UserProfile;
   tasks: GenerationTask[];
@@ -29,6 +30,7 @@ type ProfileSection = "works" | "partner" | "history";
 
 function ProfileScreen({
   worksSection,
+  nativeReferral,
   quickActions,
   user,
   tasks,
@@ -89,8 +91,8 @@ function ProfileScreen({
           <div className="studio-profile-stats">
             <Stat label="История" value={tasks.length} icon={History} />
             <Stat label="Выложено" value={publishedTasks.length} icon={Globe2} />
-            <Stat label="Приглашено" value={invited} icon={Users} />
-            <Stat label="К выводу" value={formatCredits(referrals?.balance?.available_to_withdraw || user.referral_balance)} icon={Gift} />
+            {!nativeReferral&&<><Stat label="Приглашено" value={invited} icon={Users} />
+            <Stat label="К выводу" value={formatCredits(referrals?.balance?.available_to_withdraw || user.referral_balance)} icon={Gift} /></>}
           </div>
         </CardContent>
       </Card>
@@ -110,7 +112,7 @@ function ProfileScreen({
         </section>
       ) : null}
 
-      {section === "partner" ? (
+      {section === "partner" ? (nativeReferral||
         <ReferralCabinet
           referrals={referrals}
           loading={referralsLoading}

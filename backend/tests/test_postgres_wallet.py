@@ -338,3 +338,42 @@ def test_pg_payment_two_methods_one_active(monkeypatch):
         results=[value for value in pool.map(admit,range(8)) if value]
     assert len(results)==1 and hub.active(uid)['id']==results[0]['id']
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_first_touch_and_atomic_referral_settlement(monkeypatch):
+    from test_referrals import make_user,code,seed,active_policy,pay_input
+    from test_payments import Adapter,proof,due
+    from apix_max.db import ReferralLineage,ReferralCommission,ReferralFirstReward
+    from apix_max.payments import PaymentService
+    from sqlalchemy import select,func,update
+    from sqlalchemy.exc import DBAPIError
+    parsed=urlparse(URL)
+    assert parsed.hostname in ('localhost','127.0.0.1') and parsed.path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    config=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    config.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(config,'head')
+    store=Store(URL);a=make_user(store);b=make_user(store);mid=uuid.uuid4().int%(2**62)+1
+    choices=["ref_"+code(store,a),"ref_"+code(store,b)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        ids=list(pool.map(lambda i:make_user(store,mid=mid,payload=choices[i%2]),range(8)))
+    assert len(set(ids))==1;payer=ids[0]
+    with store.transaction() as s:
+        winner=s.get(ReferralLineage,payer).l1_id
+    assert winner in (a,b)
+    with pytest.raises(DBAPIError):
+        with store.transaction() as s:s.execute(update(ReferralLineage).where(ReferralLineage.user_id==payer).values(l1_id=b if winner==a else a))
+    merchant='ref-'+uuid.uuid4().hex
+    key=seed(store,'pg-ref-'+uuid.uuid4().hex,merchant_ref=merchant)
+    refs=active_policy(store,a)
+    svc=PaymentService(store,enabled=True,merchant_ref=merchant,referral_commissions_enabled=True)
+    invoice=svc.submit(payer,pay_input(svc,key,'pg-ref-invoice'))
+    adapter=Adapter();adapter.merchant_ref=merchant;assert svc.create_once(adapter)=='awaiting_payment'
+    adapter.result=proof(store,invoice['id'],adapter.external);due(store,invoice['id'])
+    with ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(lambda _:svc.reconcile_once(adapter),range(8)))
+    assert Wallet(store).balance(payer)==1500 and Wallet(store).balance(winner)==300
+    assert refs.stats(winner)['balance_minor']==6020
+    with store.transaction() as s:
+        assert s.scalar(select(func.count(ReferralCommission.id)).where(ReferralCommission.invoice_id==invoice['id']))==1
+        assert s.scalar(select(func.count(ReferralFirstReward.payer_id)).where(ReferralFirstReward.payer_id==payer))==1
+    store.engine.dispose()

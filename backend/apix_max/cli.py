@@ -8,12 +8,13 @@ from .trends import TrendService
 from .generation import GenerationService
 from .model_registry import ModelRegistry
 from .payment_admin import PaymentAdmin
+from .referrals import ReferralService
 from .text_candidates import stage_local as stage_text_local
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-text-contracts", "grant-local-payment-admin"])
+    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-text-contracts", "grant-local-payment-admin", "stage-local-referral-policy", "grant-local-referral-admin"])
     parser.add_argument("--max-user-id", type=int)
     parser.add_argument("--sponsored-actor-limit",type=int)
     parser.add_argument("--sponsored-global-limit",type=int)
@@ -41,6 +42,13 @@ def main():
             parser.error("Provide an existing synthetic MAX user ID")
         TrendService(store,GenerationService(store)).grant_local_manager(args.max_user_id)
         print("Local trend manager granted")
+    elif args.command == "stage-local-referral-policy":
+        ReferralService(store).seed_local()
+        print("Local referral policy staged; accrual disabled")
+    elif args.command == "grant-local-referral-admin":
+        if args.max_user_id is None:parser.error("Provide an existing synthetic MAX user ID")
+        ReferralService(store).grant_local(args.max_user_id)
+        print("Local referral admin granted")
     elif args.command == "grant-local-payment-admin":
         if args.max_user_id is None:parser.error("Provide an existing synthetic MAX user ID")
         PaymentAdmin(store).grant_local(args.max_user_id)

@@ -26,6 +26,7 @@ import { photoUploading } from "@/lib/photo-upload";
 import { appendReferenceUrls, applyDraftPatch, modelSnapshotKey, selectGenerationInputs, referenceMaterials } from "@/lib/reference-selection";
 import { GenerationScreen } from "@/features/generation-screen";
 import { ProfileScreen } from "@/features/profile-screen";
+import {NativeReferrals} from "@/features/native-referrals";
 import { ServicesScreen } from "@/features/services-screen";
 import { MusicSunoPanel } from "@/features/services-screen";
 import { LilacHome, LilacCreate, LilacIdeas } from "@/features/lilac/home-screen";
@@ -746,11 +747,6 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     return () => window.clearInterval(timer);
   }, [api, selectedTask, taskOpen]);
 
-  useEffect(() => {
-    if (activeTab !== "profile" || referrals || referralsLoading) return;
-    void refreshReferrals();
-  }, [activeTab, referrals, referralsLoading, refreshReferrals]);
-
   const openTask = useCallback((task: GenerationTask) => {
     setSelectedTask(task);
     setTaskOpen(true);
@@ -1437,7 +1433,8 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       return <SettingsScreen previewEnabled={ux2} onPreviewChange={changePreview} user={data.user} busy={languageBusy} onLanguageChange={(language) => void changeLanguage(language)} onResetApp={() => void initialize()} />;
     }
     return (
-      <ProfileScreen
+      <ProfileScreen key={data.user.id}
+        nativeReferral={api?<NativeReferrals key={data.user.id} api={api} user={data.user}/>:<p>Партнёрская программа пока недоступна.</p>}
         worksSection={lilac ? studioWorks : undefined}
         quickActions={ux2 ? <>
           {lilac && <Button variant="outline" onClick={() => setActiveTab("billing")}><CreditCard aria-hidden="true" />Баланс и платежи</Button>}

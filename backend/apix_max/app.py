@@ -21,6 +21,7 @@ from .wallet import Wallet, InsufficientCredits, WalletConflict
 from .payments import PaymentService, PaymentHub, PaymentQuote, PaymentSubmit, PaymentConflict, PaymentDisabled, PaymentMissing
 from .payment_admin import PaymentAdmin, PaymentConfig, PaymentDenied
 from .payment_runtime import PaymentRuntime, TbankRuntime
+from .referrals import ReferralService, PolicyChange, ReferralDenied, ReferralConflict, ReferralError
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
 from .repeat import RepeatService, RepeatInput, RepeatSubmit, RepeatMissing
 from .feed import FeedService, FeedError, FeedMissing, FeedDisabled
@@ -55,27 +56,36 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
     wallet = Wallet(store)
+    if referrals_enabled is None:referrals_enabled=os.environ.get("MAX_REFERRAL_ATTRIBUTION_ENABLED")=="1"
+    if referral_commissions_enabled is None:
+        # Keep real accrual unavailable until provider refund and withdrawal accounting ship.
+        # Explicit constructor injection is used for disposable synthetic tests only.
+        referral_commissions_enabled=False
+    if referral_admin_enabled is None:referral_admin_enabled=os.environ.get("MAX_REFERRAL_ADMIN_ENABLED")=="1"
+    referral_commissions_enabled=bool(referrals_enabled and referral_commissions_enabled)
+    referrals=ReferralService(store,enabled=referrals_enabled,commissions_enabled=referral_commissions_enabled,
+        admin_enabled=referral_admin_enabled,username=settings.bot_username)
     payment_runtime=PaymentRuntime.from_env(os.environ)
     if payments_enabled is None:
         payments_enabled=payment_runtime.admission_enabled
         payment_merchant_ref=payment_runtime.merchant_ref
         payment_checkout_hosts=payment_runtime.checkout_hosts
     if payment_admin_enabled is None:payment_admin_enabled=payment_runtime.admin_enabled
-    lava_payments=PaymentService(store,enabled=payments_enabled,merchant_ref=payment_merchant_ref,checkout_hosts=payment_checkout_hosts)
+    lava_payments=PaymentService(store,enabled=payments_enabled,merchant_ref=payment_merchant_ref,checkout_hosts=payment_checkout_hosts,referral_commissions_enabled=referral_commissions_enabled)
     tbank_runtime=tbank_runtime or TbankRuntime.from_env(os.environ)
     tbank_payments=PaymentService(store,enabled=tbank_runtime.admission_enabled,merchant_ref=tbank_runtime.merchant_ref,
-        checkout_hosts=tbank_runtime.checkout_hosts,provider="tbank",provider_context=tbank_runtime.context)
+        checkout_hosts=tbank_runtime.checkout_hosts,provider="tbank",provider_context=tbank_runtime.context,referral_commissions_enabled=referral_commissions_enabled)
     payments=PaymentHub(store,[lava_payments,tbank_payments])
     payment_admin=PaymentAdmin(store,enabled=payment_admin_enabled,merchant_ref=payment_merchant_ref,allow_activation=bool(payments_enabled))
     tbank_admin=PaymentAdmin(store,enabled=tbank_runtime.admin_enabled,merchant_ref=tbank_runtime.merchant_ref,
         allow_activation=tbank_runtime.admission_enabled,provider="tbank")
     generations = GenerationService(store, enabled=generation_enabled)
-    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments)
+    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals)
     media = MediaStore(store)
     feed = FeedService(store,enabled=publication_enabled,repeat_enabled=repeat_enabled and generation_enabled)
     repeats = RepeatService(store,generations,enabled=repeat_enabled and publication_enabled)
@@ -96,7 +106,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         except InvalidLaunch:
             raise HTTPException(401, "Откройте приложение через MAX") from None
         with store.transaction() as session:
-            user = store.get_or_create(session, identity)
+            user = store.get_or_create(session, identity,referral_enabled=referrals_enabled)
             if user.is_blocked:
                 raise HTTPException(403, "Доступ ограничен")
             return user
@@ -118,7 +128,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/me")
     def me(user: User = Depends(current_user)):
-        return {**profile(user),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id)}
+        return {**profile(user),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id)}
 
     @app.put("/api/v1/settings/language")
     @app.post("/api/v1/settings/language")
@@ -480,6 +490,28 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         row=trend_call(trends.cover,key)
         return Response(content=row.data,media_type=row.content_type,headers={"X-Content-Type-Options":"nosniff","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; sandbox","Referrer-Policy":"no-referrer"})
 
+    def referral_call(method,*args):
+        try:return method(*args)
+        except ReferralDenied as exc:raise HTTPException(403,str(exc)) from None
+        except ReferralConflict as exc:raise HTTPException(409,str(exc)) from None
+        except ReferralError as exc:raise HTTPException(422,str(exc)) from None
+
+    @app.get("/api/v1/referrals/native")
+    def native_referrals(user:User=Depends(current_user)):
+        return referral_call(referrals.stats,user.id)
+
+    @app.get("/api/v1/max-admin/referrals")
+    def native_referral_admin(user:User=Depends(current_user)):
+        return referral_call(referrals.admin_view,user.id)
+
+    @app.patch("/api/v1/max-admin/referrals")
+    def native_referral_change(data:PolicyChange,user:User=Depends(current_user)):
+        return referral_call(referrals.change,user.id,data)
+
+    @app.get("/api/v1/max-admin/referrals/audit")
+    def native_referral_audit(user:User=Depends(current_user)):
+        return referral_call(referrals.audit,user.id)
+
     @app.get("/api/v1/plans")
     def payment_plans(_user: User = Depends(current_user)):
         return payments.plans()
@@ -574,7 +606,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             return {"ok": True, "queued": False}
         def handle_update():
             with store.transaction() as session:
-                user = store.get_or_create(session, command.identity)
+                user = store.get_or_create(session, command.identity,referral_enabled=referrals_enabled)
                 if user.is_blocked:
                     return {"ok": True, "queued": False}
                 if bot_flows_enabled:queued=bot_flow.process(session,user,command)

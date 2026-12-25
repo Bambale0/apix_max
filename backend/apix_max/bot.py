@@ -21,7 +21,7 @@ class Command:
 def parse_command(data: dict, *, native=False) -> Command | None:
     try:
         kind = data.get("update_type")
-        callback_id=None;value="";attachments=()
+        callback_id=None;value="";attachments=();start_param=None
         stamp=positive_id(data["timestamp"])
         if native and not int(time.time()*1000)-600000<=stamp<=int(time.time()*1000)+60000:return None
         if kind == "bot_started":
@@ -30,6 +30,8 @@ def parse_command(data: dict, *, native=False) -> Command | None:
             stamp = positive_id(data["timestamp"])
             identity_key = f"start:{user['user_id']}:{chat_id}:{stamp}"
             command = "/start"
+            payload=data.get("payload")
+            if isinstance(payload,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",payload):start_param=payload
         elif kind == "message_created":
             message = data["message"]
             user = message["sender"]
@@ -48,7 +50,7 @@ def parse_command(data: dict, *, native=False) -> Command | None:
             command = command_text.strip().split(maxsplit=1)[0].lower() if command_text.strip() else ""
             if command not in {"/start", "/menu", "/help", "/balance"}:
                 if not native:return None
-                if command.startswith("/") and command not in {"/photo","/video","/assistant","/analysis","/models","/works","/status","/cancel","/resume","/quote","/prompt","/topup"}:return None
+                if command.startswith("/") and command not in {"/photo","/video","/assistant","/analysis","/models","/works","/status","/cancel","/resume","/quote","/prompt","/topup","/referrals"}:return None
                 if not command.startswith("/"):command="text"
             value=command_text.strip() if command=="text" else command_text.strip().partition(" ")[2].strip()
             if native and body.get("attachments"):
@@ -73,7 +75,7 @@ def parse_command(data: dict, *, native=False) -> Command | None:
             return None
         actor = Identity(positive_id(user["user_id"]), text(user.get("first_name")),
                          text(user.get("last_name")), text(user.get("username")) or None,
-                         "en" if data.get("user_locale") == "en" else "ru", chat_id)
+                         "en" if data.get("user_locale") == "en" else "ru", chat_id,start_param)
         return Command(hashlib.sha256(identity_key.encode()).hexdigest(), actor, command,value,callback_id,stamp,attachments)
     except (KeyError, TypeError, AttributeError, InvalidLaunch):
         return None
