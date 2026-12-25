@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
-from sqlalchemy import BigInteger, Boolean, DateTime, Integer, JSON, String, create_engine, select
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, String, UniqueConstraint, create_engine, event, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -42,6 +42,73 @@ class CatalogModel(Base):
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     contract: Mapped[dict] = mapped_column(JSON, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+
+
+class WalletEntry(Base):
+    __tablename__ = "max_wallet_entries"
+    __table_args__ = (
+        UniqueConstraint("user_id", "kind", "operation_key", name="uq_wallet_entry_operation"),
+        CheckConstraint("amount_minor != 0", name="ck_wallet_entry_nonzero"),
+        CheckConstraint("balance_after >= 0", name="ck_wallet_entry_balance"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"), nullable=False, index=True)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    operation_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    balance_after: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class WalletReservation(Base):
+    __tablename__ = "max_wallet_reservations"
+    __table_args__ = (
+        UniqueConstraint("user_id", "operation_key", name="uq_wallet_reservation_operation"),
+        CheckConstraint("amount_minor > 0", name="ck_wallet_reservation_amount"),
+        CheckConstraint("status IN ('held','captured','refunded')", name="ck_wallet_reservation_status"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"), nullable=False, index=True)
+    operation_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class CatalogCard(Base):
+    __tablename__ = "max_catalog_cards"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(256), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    __table_args__ = (UniqueConstraint("kind", "display_name", name="uq_catalog_card"),)
+
+
+class CreditPlan(Base):
+    __tablename__ = "max_credit_plans"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    label: Mapped[str] = mapped_column(String(64), nullable=False)
+    credits_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    price_rub_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class CatalogAdmin(Base):
+    __tablename__ = "max_catalog_admins"
+    user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"), primary_key=True)
+
+
+class CatalogChange(Base):
+    __tablename__ = "max_catalog_changes"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    model_key: Mapped[str] = mapped_column(ForeignKey("max_catalog_models.key"), nullable=False)
+    admin_user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    before: Mapped[dict] = mapped_column(JSON, nullable=False)
+    after: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
 class Store:
@@ -49,6 +116,12 @@ class Store:
         if not database_url or not database_url.startswith(("sqlite://", "postgresql+psycopg://")):
             raise ValueError("A separate MAX database URL is required")
         self.engine = create_engine(database_url, pool_pre_ping=True)
+        if self.engine.dialect.name == "sqlite":
+            @event.listens_for(self.engine, "connect")
+            def enable_foreign_keys(connection, _record):
+                cursor = connection.cursor()
+                cursor.execute("PRAGMA foreign_keys=ON")
+                cursor.close()
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
         self.insert = sqlite_insert if self.engine.dialect.name == "sqlite" else pg_insert
 

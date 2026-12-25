@@ -1,0 +1,109 @@
+"""Independent, disabled-by-default catalog and audited price configuration."""
+import json
+from pathlib import Path
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select, update
+from .db import CatalogAdmin, CatalogCard, CatalogChange, CatalogModel, CreditPlan, Store, User
+
+SEED = Path(__file__).with_name('data') / 'catalog_seed.json'
+KINDS = ('image','video','music')
+PLANS = [
+    ('credits_15','мини',1500,15000), ('credits_25','старт',2500,25000),
+    ('credits_50','оптимальный',5000,50000), ('credits_100_999','профи',10000,100000),
+    ('credits_200','студия',20000,190000), ('credits_500','вип',50000,450000),
+]
+
+class Variant(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    key: str=Field(min_length=1,max_length=128)
+    kind: str
+    display_name: str=Field(min_length=1,max_length=256)
+    credits_minor: int=Field(ge=0,le=10**12,strict=True)
+    modes: list[str]
+
+class PriceChange(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    expected_revision: int=Field(ge=1,strict=True)
+    credits_minor: int=Field(ge=0,le=10**12,strict=True)
+
+class CatalogConflict(ValueError):
+    pass
+
+class CatalogDenied(ValueError):
+    pass
+
+
+def load_seed():
+    value=json.loads(SEED.read_text())
+    if value.get('schema_version')!=1 or set(value['cards'])!=set(KINDS):
+        raise ValueError('Unknown catalog seed contract')
+    variants=[Variant.model_validate(v) for v in value['variants']]
+    if len(variants)!=len({v.key for v in variants}) or any(v.kind not in KINDS or not set(v.modes)<={'text','image','video','audio'} for v in variants):
+        raise ValueError('Invalid model catalog')
+    return value['cards'],variants
+
+class Catalog:
+    def __init__(self,store:Store): self.store=store
+
+    def seed(self):
+        cards,variants=load_seed()
+        with self.store.transaction() as s:
+            for kind,names in cards.items():
+                for position,name in enumerate(names):
+                    s.execute(self.store.insert(CatalogCard).values(kind=kind,display_name=name,position=position)
+                        .on_conflict_do_nothing(index_elements=[CatalogCard.kind,CatalogCard.display_name]))
+            for v in variants:
+                contract={'display_name':v.display_name,'credits_minor':v.credits_minor,'credits':v.credits_minor/100,
+                          'modes':v.modes,'available_in_studio':False}
+                s.execute(self.store.insert(CatalogModel).values(key=v.key,kind=v.kind,contract=contract,enabled=False,revision=1)
+                    .on_conflict_do_nothing(index_elements=[CatalogModel.key]))
+            for position,(key,label,credits,price) in enumerate(PLANS):
+                s.execute(self.store.insert(CreditPlan).values(key=key,label=label,credits_minor=credits,
+                    price_rub_minor=price,enabled=False,position=position).on_conflict_do_nothing(index_elements=[CreditPlan.key]))
+        return {'cards':sum(map(len,cards.values())),'variants':len(variants),'plans':len(PLANS)}
+
+    def summary(self):
+        with self.store.transaction() as s:
+            result={kind:[] for kind in KINDS}
+            rows=s.scalars(select(CatalogCard).order_by(CatalogCard.kind,CatalogCard.position)).all()
+            for row in rows: result[row.kind].append(row.display_name)
+            return result
+
+    def reference(self):
+        with self.store.transaction() as s:
+            rows=s.scalars(select(CatalogModel).order_by(CatalogModel.kind,CatalogModel.key)).all()
+            return [{'key':r.key,'kind':r.kind,'display_name':r.contract['display_name'],
+                     'credits_minor':r.contract['credits_minor'],'modes':r.contract['modes'],
+                     'available':False,'revision':r.revision} for r in rows]
+
+    def active_plans(self):
+        # Checkout is closed until a separate merchant and reconciliation are reviewed.
+        return []
+
+    def grant_local_admin(self,max_user_id:int):
+        if self.store.engine.dialect.name!='sqlite':
+            raise CatalogDenied('Local admin grant only; production provisioning is separate')
+        with self.store.transaction() as s:
+            user=s.scalar(select(User).where(User.max_user_id==max_user_id))
+            if user is None or user.is_blocked: raise CatalogDenied('User unavailable')
+            s.execute(self.store.insert(CatalogAdmin).values(user_id=user.id).on_conflict_do_nothing(index_elements=[CatalogAdmin.user_id]))
+
+    def admin_list(self,actor_id):
+        with self.store.transaction() as s:
+            if s.get(CatalogAdmin,actor_id) is None: raise CatalogDenied('Permission denied')
+            rows=s.scalars(select(CatalogModel).order_by(CatalogModel.kind,CatalogModel.key)).all()
+            return [{'key':r.key,'kind':r.kind,'contract':r.contract,'enabled':r.enabled,'revision':r.revision} for r in rows]
+
+    def change_price(self,actor_id,key,change:PriceChange):
+        with self.store.transaction() as s:
+            if s.get(CatalogAdmin,actor_id) is None: raise CatalogDenied('Permission denied')
+            row=s.get(CatalogModel,key)
+            if row is None or row.revision!=change.expected_revision: raise CatalogConflict('Catalog changed or missing')
+            before=dict(row.contract)
+            after={**before,'credits_minor':change.credits_minor,'credits':change.credits_minor/100}
+            revision=row.revision+1
+            result=s.execute(update(CatalogModel).where(CatalogModel.key==key,CatalogModel.revision==change.expected_revision)
+                         .values(contract=after,revision=revision))
+            if result.rowcount!=1: raise CatalogConflict('Catalog changed')
+            s.add(CatalogChange(model_key=key,admin_user_id=actor_id,revision=revision,before=before,after=after))
+            return {'key':key,'revision':revision,'contract':after,'enabled':False}

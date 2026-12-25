@@ -2,16 +2,27 @@
 import argparse
 from .app import Settings
 from .db import Store
+from .catalog import Catalog
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["init-local-db"])
+    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin"])
+    parser.add_argument("--max-user-id", type=int)
     args = parser.parse_args()
+    store = Store(Settings.from_env().database_url)
+    if store.engine.dialect.name != "sqlite":
+        parser.error("This CLI is restricted to local SQLite development")
     if args.command == "init-local-db":
-        store = Store(Settings.from_env().database_url)
         store.initialize_local_schema()
         print("Independent local MAX schema initialized")
+    elif args.command == "seed-local-catalog":
+        print(Catalog(store).seed())
+    elif args.command == "grant-local-catalog-admin":
+        if args.max_user_id is None:
+            parser.error("Provide an existing synthetic MAX user ID")
+        Catalog(store).grant_local_admin(args.max_user_id)
+        print("Local catalog admin granted")
 
 
 if __name__ == "__main__":

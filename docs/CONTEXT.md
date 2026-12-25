@@ -20,3 +20,6 @@ Source docs: https://dev.max.ru/docs/webapps/validation, https://dev.max.ru/docs
 
 ## Foundation implementation
 Secret-validated MAX launch payloads only; no unsafe client identity. HMAC issued within 1 hour, duplicate keys rejected. Original UI sources retained, new active entry point uses MAX SDK and same-origin APIs, old standalone entry points inactive. Reply outbox claims before send; timeout unknown, no auto retry. Initial migration is explicit, never automatically applied to the server.
+
+## Ledger & catalog slice
+Initial isolated wallet: integer minor units, atomic reserve/capture/refund and credit claims, immutable entries, owner-scoped read API. Seed contains only public APIX display card names and active catalog variants, not technical provider keys or user data. All 170 variants and six plans disabled; repeated local seed does not overwrite admin prices. MAX catalog UI shows planned models without a generation action. Separate local catalog admin can edit price with optimistic revision and audit entries. Payment provider, provider capabilities/quote contracts and actual generation remain future work.
