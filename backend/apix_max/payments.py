@@ -269,8 +269,16 @@ class PaymentService:
         proof=adapter.read(row.external_id)
         with self.store.transaction() as s:
             # Lock + unique ledger claim; terminal transitions and credits commit together.
+            if self.provider==PROVIDER:
+                from .lava_refunds import lock_lava_identity
+                lock_lava_identity(s,row.merchant_ref,row.external_id)
             current=s.scalar(select(PaymentInvoice).where(PaymentInvoice.id==row.id).with_for_update())
             if not current.active:return current.status
+            if self.provider==PROVIDER:
+                from .lava_refunds import pending_payment_notice
+                if pending_payment_notice(s,current):
+                    current.status="unknown_payment";current.checkout_url=None;current.refund_review="lava_prepaid_review"
+                    return current.status
             if not proof or not self._identity(current,proof,current.external_id):
                 current.status="unknown_payment";current.checkout_url=None
                 return current.status

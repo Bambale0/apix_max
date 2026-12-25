@@ -7,7 +7,7 @@ import {readMaxInitData} from "@/lib/max";
 import type {UserProfile} from "@/lib/types";
 import {NativeReferralCashouts,NativeReferralReview} from "./native-referral-cashouts";
 type Policy={revision:number;enabled:boolean;l1_bps:number;l2_bps:number;l3_bps:number;first_bonus_minor:number;withdraw_min_minor:number;exchange_min_minor:number;exchange_rate_minor:number};
-type Stats={enabled:boolean;commissions_enabled:boolean;code:string;bot_link:string|null;miniapp_link:string|null;counts:{l1:number;l2:number;l3:number};policy:Policy|null;balance_minor:number;earned_minor:number;held_minor?:number;available_minor?:number;debt_minor?:number;cashouts_enabled?:boolean;
+type Stats={enabled:boolean;commissions_enabled:boolean;code:string;bot_link:string|null;miniapp_link:string|null;counts:{l1:number;l2:number;l3:number};policy:Policy|null;balance_minor:number;earned_minor:number;held_minor?:number;available_minor?:number;debt_minor?:number;cashouts_enabled?:boolean;refund_review_hold?:boolean;
   ledger:{id:number;invoice_id:string;level:number;rate_bps:number;payment_minor:number;amount_minor:number;event:string;created_at:string}[]};
 type Admin={activation_allowed:boolean;policy:Policy};
 function bps(value:string){if(!/^\d{1,3}(?:[.,]\d{1,2})?$/.test(value.trim()))throw Error("Введите процент с точностью до 0,01.");const n=Math.round(Number(value.replace(",","."))*100);if(n>10000)throw Error("Процент не может превышать 100.");return n;}
@@ -57,6 +57,7 @@ export function NativeReferrals({api,user}:{api:MiniAppApi;user:UserProfile}){
         {([[stats.bot_link,"бота"],[stats.miniapp_link,"студии"]] as const).map(([link,label])=>link&&<div key={label} className="grid gap-1"><label htmlFor={"ref-link-"+label}>Ссылка {label}</label><input id={"ref-link-"+label} className="rounded-lg border bg-background p-2 text-sm" readOnly value={link}/><Button variant="outline" onClick={()=>void copy(link)}>Копировать ссылку {label}</Button></div>)}
         {stats.commissions_enabled&&stats.policy?<p>Комиссии: {exactMoney(stats.policy.l1_bps)}% / {exactMoney(stats.policy.l2_bps)}% / {exactMoney(stats.policy.l3_bps)}%. Бонус первого пополнения: {exactMoney(stats.policy.first_bonus_minor)} 💋.</p>:<p>Начисления пока отключены. Приглашения сохраняются только при первом входе.</p>}
         <h3 className="font-semibold">Начисления</h3>
+        {stats.refund_review_hold&&<p role="status">Обмен и вывод временно недоступны: проверяется возврат партнёрского платежа.</p>}
         {!stats.ledger.length?<p>Начислений пока нет.</p>:stats.ledger.map(row=><article key={row.id} className="rounded-lg border p-2"><b>{exactMoney(row.amount_minor)} ₽</b> · L{row.level} · {exactMoney(row.rate_bps)}%<p className="text-xs">Платёж: {exactMoney(row.payment_minor)} ₽ · {row.created_at}</p></article>)}
         
       </>}

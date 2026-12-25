@@ -60,3 +60,9 @@ source-based monotonic proportional accounting, original immutable payment
 ledger proof and separate credit/referral debt events. Missing exact partial
 or chargeback evidence remains review-only; Lava authenticated v3 event
 adapter pending. No real refunds/settlement/deployment.
+
+### Lava signed refund events
+Isolated HMAC v3 signed normalized inbox, replay/identity dedup, paid
+confirmation fence, independent read-only payment-intent corroboration, exact
+full-only settlement. Unresolved partial/disputes remain review holds, not
+fabricated reversals. No live registration, money or server action.

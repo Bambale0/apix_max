@@ -73,3 +73,11 @@ remain reserved and approval rejects indebted accounts. The original first
 payment bonus is retained per source behavior and cannot be reissued after
 a full refund. Actual payout/admissions remain closed: disputed/partial status
 evidence and separate verified payout settlement and anti-fraud remain pending.
+
+Authentic Lava refund/chargeback notices linked to an original invoice and
+verified T-Bank partial/in-progress refund status also fence available referral
+cashouts while unresolved. The current reviewer can reject a held withdrawal
+and return unused reserve, but cannot approve during a dispute. A pending
+notice does not alter commission or wallet totals; a verified full receipt
+settles through the cumulative reversal ledger. No transfer or external
+provider action occurs in tests.

@@ -155,9 +155,11 @@ class ReferralService:
             "amount_minor":-r.amount_minor,"event":"reversal","created_at":r.created_at.isoformat()} for r,a,p in reversals)
         ledger.sort(key=lambda r:r["created_at"],reverse=True)
         base="https://max.ru/"+self.username if re.fullmatch(r"[A-Za-z0-9_]{3,64}",self.username or "") else ""
+        from .lava_refunds import disputed_recipient
+        dispute=disputed_recipient(s,user_id)
         return {"enabled":True,"commissions_enabled":active,"code":account.code,"bot_link":base+"?start=ref_"+account.code if base else None,
             "miniapp_link":base+"?startapp=ref_"+account.code if base else None,"counts":counts,
-            "policy":policy if active else None,"balance_minor":account.balance_minor,"available_minor":account.balance_minor if account.debt_minor==0 else 0,"held_minor":account.held_minor,"debt_minor":account.debt_minor,"earned_minor":total,
+            "policy":policy if active else None,"balance_minor":account.balance_minor,"available_minor":account.balance_minor if account.debt_minor==0 and not dispute else 0,"refund_review_hold":dispute,"held_minor":account.held_minor,"debt_minor":account.debt_minor,"earned_minor":total,
             "ledger":ledger[:100]}
 
     def stats(self,user_id):

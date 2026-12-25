@@ -148,3 +148,30 @@ are a separate adapter task. No unverified notification changes financial state.
 Both MAX_PAYMENT_TBANK_REFUND_REVIEWED and MAX_PAYMENT_TBANK_REFUND_WORKER_ENABLED
 are default 0. No external refund/cancel/transfer request, no webhook registration,
 no real money, no deployment. Actual activation requires provider/accountant review.
+
+## Lava v3 signed refund inbox
+The versioned official OpenAPI (https://developers.lava.top/ru, reviewed
+2026-12-25, SHA256 noted above) defines raw-body HMAC-SHA256 with a whole
+whsec_ secret, t timestamp, v1 signatures, five-minute tolerance, event IDs and
+a signed refund.success or chargeback.initiated object. The dormant route
+/api/max-payments/lava/refund-events verifies the original bytes, exact event
+ID/type headers, duplicate JSON keys, timestamp and all presented signatures.
+Only minimal normalized receipt evidence is retained (buyer email hash, offer
+and payment/refund IDs, exact integer amount, digests). No raw card/buyer data
+or secret is stored. Signed delivery alone never touches the wallet. Duplicate
+event/object IDs cannot overwrite original evidence. An authenticated GET
+/api/v1/payment-intents/{id} (the schema explicitly equates this ID with v3
+invoice ID) must corroborate API/ONE_TIME/COMPLETED, exact original RUB amount,
+buyer hash, product/offer ID/name and order UTM. Only refund.success FULL with
+the original exact amount and a previously verified paid invoice becomes the
+internal cumulative receipt. Partial amounts and chargeback initiation stay
+review-only, because increment/cumulative basis or dispute finality is not
+established. A notice preceding payment confirmation blocks new credit pending
+manual reconciliation; no imaginary reversal or accidental credit. PostgreSQL
+serializes notice intake and payment confirmation by provider payment identity.
+Matching disputed/refund-pending notices stop referral exchange/withdrawal
+admission and approval; existing holds remain reserved, rejection is allowed.
+No server configuration, live request, webhook registration or refund performed.
+The inbox and separate reconciliation worker all require explicit review and
+enable flags; default off. Partial and dispute final accounting remain blocked
+until exact authoritative evidence is available.

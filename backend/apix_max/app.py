@@ -21,6 +21,7 @@ from .wallet import Wallet, InsufficientCredits, WalletConflict
 from .payments import PaymentService, PaymentHub, PaymentQuote, PaymentSubmit, PaymentConflict, PaymentDisabled, PaymentMissing
 from .payment_admin import PaymentAdmin, PaymentConfig, PaymentDenied
 from .payment_runtime import PaymentRuntime, TbankRuntime
+from .lava_refunds import LavaRefundInbox,NoticeError,MAX_BODY
 from .referrals import ReferralService, PolicyChange, ReferralDenied, ReferralConflict, ReferralError
 from .referral_cashout import CashoutService, CashoutQuote, CashoutSubmit, CashoutReview
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
@@ -57,7 +58,7 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
@@ -95,6 +96,23 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     library = LibraryService(store,enabled=library_enabled)
     trends = TrendService(store,generations,enabled=trends_enabled)
     app = FastAPI(title="APIX MAX", docs_url=None, redoc_url=None, openapi_url=None)
+
+    if lava_refund_inbox is None:
+        lava_refund_inbox=LavaRefundInbox(store,merchant_ref=payment_runtime.merchant_ref,
+            secret=os.environ.get("MAX_PAYMENT_LAVA_REFUND_WEBHOOK_SECRET",""),enabled=bool(payment_runtime.merchant_ref and
+            os.environ.get("MAX_PAYMENT_LAVA_REVIEWED")=="1" and os.environ.get("MAX_PAYMENT_LAVA_REFUND_REVIEWED")=="1" and os.environ.get("MAX_PAYMENT_LAVA_REFUND_WEBHOOK_ENABLED")=="1"))
+    @app.post("/api/max-payments/lava/refund-events")
+    async def lava_refund_events(request: Request):
+        if not lava_refund_inbox.enabled:raise HTTPException(404,"Not found")
+        body=bytearray()
+        async for part in request.stream():
+            body.extend(part)
+            if len(body)>MAX_BODY:raise HTTPException(413,"Request too large")
+        try:
+            await run_in_threadpool(lava_refund_inbox.receive,bytes(body),request.headers.get("Lava-Signature",""),
+                request.headers.get("Lava-Event-Id",""),request.headers.get("Lava-Event-Type",""))
+        except NoticeError:raise HTTPException(400,"Unverified event") from None
+        return Response(status_code=204)
 
     @app.middleware("http")
     async def no_cache(request: Request, call_next):

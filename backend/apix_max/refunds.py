@@ -123,7 +123,12 @@ def reconcile_tbank_once(store,adapter,*,enabled=False):
     proof,reason=tbank_full_receipt(row,raw)
     if proof:return RefundService(store).apply(proof)
     with store.transaction() as s:
-        if reason!="confirmed":
-            s.execute(update(PaymentInvoice).where(PaymentInvoice.id==row.id,PaymentInvoice.status=="paid",
-                PaymentInvoice.refunded_minor==row.refunded_minor).values(refund_review=reason))
+        current=s.scalar(select(PaymentInvoice).where(PaymentInvoice.id==row.id).with_for_update())
+        if current and current.status=="paid" and current.refunded_minor==row.refunded_minor and reason!="confirmed":
+            if reason in ("partial_unknown","refund_pending"):
+                from .lava_refunds import lock_recipients
+                lock_recipients(s,current)
+            # Do not clear an already detected refund hold on transport failure.
+            if current.refund_review not in ("partial_unknown","refund_pending") or reason in ("partial_unknown","refund_pending"):
+                current.refund_review=reason
     return reason

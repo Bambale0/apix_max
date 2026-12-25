@@ -260,6 +260,29 @@ class ReferralRefundEvent(Base):
     created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
+class LavaRefundNotice(Base):
+    __tablename__="max_lava_refund_notices"
+    __table_args__=(UniqueConstraint("merchant_ref","event_id",name="uq_max_lava_refund_event"),
+        UniqueConstraint("merchant_ref","object_id",name="uq_max_lava_refund_object"),
+        CheckConstraint("amount_minor > 0",name="ck_max_lava_refund_amount"),)
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    merchant_ref:Mapped[str]=mapped_column(String(64),nullable=False,index=True)
+    event_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    object_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    external_id:Mapped[str]=mapped_column(String(36),nullable=False,index=True)
+    event_type:Mapped[str]=mapped_column(String(32),nullable=False)
+    refund_type:Mapped[str]=mapped_column(String(16),nullable=False)
+    amount_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    email_hash:Mapped[str]=mapped_column(String(64),nullable=False)
+    offer_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    evidence_digest:Mapped[str]=mapped_column(String(64),nullable=False)
+    body_digest:Mapped[str]=mapped_column(String(64),nullable=False)
+    invoice_id:Mapped[str|None]=mapped_column(ForeignKey("max_payment_invoices.id"),nullable=True,index=True)
+    status:Mapped[str]=mapped_column(String(32),nullable=False)
+    received_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    next_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
 class ReferralAccount(Base):
     __tablename__="max_referral_accounts"
     user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)

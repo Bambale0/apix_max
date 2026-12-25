@@ -257,7 +257,7 @@ class BotFlow:
             text=labels.get(invoice['status'],'Статус проверяется')+'\n'+self._pay_amount(invoice)+'\nСчёт: '+invoice['id']
             if invoice.get('refunded_minor'):
                 text+=f'\nВозвращено: {invoice["refunded_minor"]//100}.{invoice["refunded_minor"]%100:02d} ₽'
-            if invoice.get('refund_review') in {'partial_unknown','refund_pending','unknown'}:text+='\nВозврат требует сверки.'
+            if invoice.get('refund_review'):text+='\nВозврат требует сверки.'
             if invoice['checkout_url']:
                 # Only the server-validated, unexpired URL for this owner's invoice.
                 text+='\nОплата: '+invoice['checkout_url']
@@ -337,8 +337,9 @@ class BotFlow:
             rates=data['policy'];text+=f"\nКомиссии: {rates['l1_bps']/100:g}% / {rates['l2_bps']/100:g}% / {rates['l3_bps']/100:g}%"
         else:text+="\nНачисления пока отключены."
         text+=f"\nРеферальный баланс: {data['balance_minor']//100}.{data['balance_minor']%100:02d} ₽"
+        if data.get("refund_review_hold"):text+="\nОбмен и вывод временно недоступны: проверяется возврат партнёрского платежа."
         rows=[[button('Обновить','apix:menu:referrals')]]
-        if self.cashouts and self.cashouts.enabled:rows.append([button('Обмен','apix:menu:referral_exchange'),button('Вывод','apix:menu:referral_withdraw')])
+        if self.cashouts and self.cashouts.enabled and not data.get('refund_review_hold'):rows.append([button('Обмен','apix:menu:referral_exchange'),button('Вывод','apix:menu:referral_withdraw')])
         rows.append([button('История операций','apix:menu:referral_history')]);rows.append([button('Назад','apix:menu:home')])
         return body(text,rows,self.username)
 
