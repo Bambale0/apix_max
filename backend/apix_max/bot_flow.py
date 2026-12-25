@@ -28,9 +28,11 @@ def menu(username,credits,notice=''):
     return body(text,[[button(label,'apix:menu:'+kind) for kind,label in MENU.items()],[button('Мои работы','apix:menu:works'),button('Баланс','apix:menu:balance')],[button('Партнёрка','apix:menu:referrals')]],username)
 
 from .payments import PaymentQuote, PaymentSubmit, PaymentError, email_address, now
+from .referral_cashout import CashoutQuote,CashoutSubmit
+from .referrals import ReferralError
 
 class BotFlow:
-    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None):self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments;self.referrals=referrals
+    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None):self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments;self.referrals=referrals;self.cashouts=cashouts
     def _active(self,s,kind):
         if not self.generation.enabled:return []
         result=[]
@@ -59,6 +61,7 @@ class BotFlow:
         if not d:return menu(self.username,credits,notice)
         prefix=(notice+'\n') if notice else ''
         step=d['step']
+        if step=='cashout':return self._cash_view(d,credits,notice)
         if step=='payment':return body(prefix+'Пополнение: откройте актуальный счёт кнопкой.',[[button('Баланс','apix:menu:balance')],[self._control(d,'pay_exit','Назад')]],self.username)
         if step=='model':
             rows=[[self._control(d,'model:'+str(i),item['label'])] for i,item in enumerate(d['models'])]
@@ -331,12 +334,88 @@ class BotFlow:
             rates=data['policy'];text+=f"\nКомиссии: {rates['l1_bps']/100:g}% / {rates['l2_bps']/100:g}% / {rates['l3_bps']/100:g}%"
         else:text+="\nНачисления пока отключены."
         text+=f"\nРеферальный баланс: {data['balance_minor']//100}.{data['balance_minor']%100:02d} ₽"
-        return body(text,[[button('Обновить','apix:menu:referrals')],[button('Назад','apix:menu:home')]],self.username)
+        rows=[[button('Обновить','apix:menu:referrals')]]
+        if self.cashouts and self.cashouts.enabled:rows.append([button('Обмен','apix:menu:referral_exchange'),button('Вывод','apix:menu:referral_withdraw')])
+        rows.append([button('История операций','apix:menu:referral_history')]);rows.append([button('Назад','apix:menu:home')])
+        return body(text,rows,self.username)
+
+    def _cash_view(self,d,credits,notice=''):
+        prefix=notice+'\n' if notice else ''
+        labels={'exchange':'Обмен на кредиты','withdrawal':'Заявка на вывод'}
+        text=labels[d['cash_kind']];rows=[]
+        if d['cash_step']=='amount':text+='\nВведите сумму в рублях, например 100.00.'
+        elif d['cash_step']=='method':
+            text+='\nВыберите способ вывода. Перевод не выполняется.'
+            rows=[[self._control(d,'cash_sbp','СБП'),self._control(d,'cash_bank','Банк')]]
+        elif d['cash_step']=='tail':text+='\nВведите только последние четыре цифры. Полные реквизиты не присылайте.'
+        elif d['cash_step']=='confirm':
+            q=d['cash_quote'];text+=f"\n{q['amount_minor']//100}.{q['amount_minor']%100:02d} ₽"
+            if d['cash_kind']=='exchange':text+=' → '+balance(q['credits_minor'])
+            else:text+=' в резерв. Одобрение заявки не является переводом.'
+            text+='\nБез подтверждения операция не выполняется.'
+            rows=[[self._control(d,'cash_submit','Подтвердить операцию')]]
+        return body(prefix+text,rows+[[self._control(d,'cash_exit','Назад')]],self.username)
+
+    def _cash_start(self,s,user,d,kind):
+        if not self.cashouts or not self.cashouts.enabled:return d,self._render(d,user.credits_minor,'Вывод и обмен пока закрыты.')
+        resume=d.get('resume',{}) if d.get('step')=='cashout' else d
+        state=self._state('cashout',cash_kind=kind,cash_step='amount',resume=resume)
+        return state,self._cash_view(state,user.credits_minor)
+
+    def _cash_result(self,s,user,row=None):
+        rows=[];items=[row] if row else self.cashouts.history_in(s,user.id)[:10] if self.cashouts else []
+        labels={'requested':'Ожидает рассмотрения','approved':'Одобрено к ручной проверке, не выплачено','exchanged':'Кредиты начислены','cancelled':'Отменено','rejected':'Отклонено'}
+        text='Реферальные операции'
+        for item in items:
+            text+=f"\n{item['amount_minor']//100}.{item['amount_minor']%100:02d} ₽ · "+labels.get(item['status'],'Проверяется')
+            if item['kind']=='exchange':text+=' · '+balance(item['credits_minor'])
+            if item['status']=='requested':rows.append([button('Отменить заявку '+item['id'][:8],'apix:cashcancel:'+item['id'])])
+        if not items:text+='\nОпераций пока нет.'
+        return body(text,rows+[[button('Партнёрка','apix:menu:referrals')]],self.username)
+
+    def _cash_handle(self,s,user,event,d):
+        name=event.name;value=event.value
+        if name in ('/cancel','/menu','/start','/resume'):
+            resume=d.get('resume',{});return resume,self._render(resume,user.credits_minor)
+        if name=='text' and d['cash_step']=='amount':
+            import re
+            match=re.fullmatch(r"(\d{1,10})(?:[.,](\d{1,2}))?",value.strip())
+            if not match:return d,self._cash_view(d,user.credits_minor,'Введите сумму с точностью до двух знаков.')
+            amount=int(match[1])*100+int((match[2] or '').ljust(2,'0') or '0')
+            try:q=self.cashouts._quote_in(s,user.id,CashoutQuote(kind=d['cash_kind'],amount_minor=amount))
+            except (ReferralError,ValueError):return d,self._cash_view(d,user.credits_minor,'Сумма или условия недоступны.')
+            if not q['can_submit']:return d,self._cash_view(d,user.credits_minor,'Недостаточно доступных средств, ниже минимума или есть активная заявка.')
+            d=self._rotate(d,cash_quote=q,cash_step='method' if d['cash_kind']=='withdrawal' else 'confirm',cash_key=str(uuid4()))
+            return d,self._cash_view(d,user.credits_minor)
+        if name=='text' and d['cash_step']=='tail':
+            if not value.isascii() or not value.isdigit() or len(value)!=4:return d,self._cash_view(d,user.credits_minor,'Нужны только четыре цифры.')
+            d=self._rotate(d,cash_step='confirm',cash_tail=value);return d,self._cash_view(d,user.credits_minor)
+        if name!='callback':return d,self._cash_view(d,user.credits_minor,'Используйте актуальное меню.')
+        parts=value.split(':')
+        if len(parts)!=3 or parts[1]!=d.get('nonce'):return d,self._cash_view(d,user.credits_minor,'Кнопка устарела.')
+        action=parts[2]
+        if action=='cash_exit':
+            resume=d.get('resume',{});return resume,self._render(resume,user.credits_minor)
+        if action in ('cash_sbp','cash_bank') and d['cash_step']=='method':
+            d=self._rotate(d,cash_method='sbp' if action=='cash_sbp' else 'bank',cash_step='tail')
+            return d,self._cash_view(d,user.credits_minor)
+        if action=='cash_submit' and d['cash_step']=='confirm':
+            q=d['cash_quote']
+            try:
+                with s.begin_nested():
+                    row=self.cashouts.submit_in(s,user.id,CashoutSubmit(kind=q['kind'],amount_minor=q['amount_minor'],request_key=d['cash_key'],
+                        expected_revision=q['revision'],quoted_credits_minor=q['credits_minor'],destination_method=d.get('cash_method'),destination_tail=d.get('cash_tail')))
+            except (ReferralError,ValueError):
+                return self._cash_start(s,user,d,d['cash_kind'])
+            return d.get('resume',{}),self._cash_result(s,user,row)
+        return d,self._cash_view(d,user.credits_minor,'Кнопка устарела.')
 
     def handle(self,s,user,event,d):
         if d and d.get('input_mode','text')!='text':d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
         if d.get('step')=='payment':return self._pay_handle(s,user,event,d)
+        if d.get('step')=='cashout':return self._cash_handle(s,user,event,d)
+        if name in ('/exchange','/withdraw'):return self._cash_start(s,user,d,'exchange' if name=='/exchange' else 'withdrawal')
         if self.payments and (name in ('/balance','/topup') or (name=='callback' and value=='apix:menu:balance')):
             if self.payments.enabled or self.payments.active_in(s,user.id):return self._pay_begin(s,user,d)
         if name in ('/start','/menu','/resume','/help'):
@@ -370,8 +449,16 @@ class BotFlow:
             if target=='home':return d,self._render(d,credits)
             if target=='works':return d,self._works(s,user)
             if target=='referrals':return d,self._referral_view(s,user)
+            if target=='referral_exchange':return self._cash_start(s,user,d,'exchange')
+            if target=='referral_withdraw':return self._cash_start(s,user,d,'withdrawal')
+            if target=='referral_history':return d,self._cash_result(s,user)
             if target=='balance':return d,self._render(d,credits,'Баланс: '+balance(credits))
             return d,None
+        if parts[1]=='cashcancel' and self.cashouts and len(parts)==3:
+            try:
+                with s.begin_nested():row=self.cashouts.cancel_in(s,user.id,parts[2])
+                return d,self._cash_result(s,user,row)
+            except ReferralError:return d,body('Заявка недоступна для отмены.',[],self.username)
         if parts[1]=='status':return d,self._status(s,user,parts[2])
         if parts[1]=='deliver' and self.delivery_enabled:
             raw=parts[2]

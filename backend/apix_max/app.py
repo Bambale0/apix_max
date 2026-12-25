@@ -22,6 +22,7 @@ from .payments import PaymentService, PaymentHub, PaymentQuote, PaymentSubmit, P
 from .payment_admin import PaymentAdmin, PaymentConfig, PaymentDenied
 from .payment_runtime import PaymentRuntime, TbankRuntime
 from .referrals import ReferralService, PolicyChange, ReferralDenied, ReferralConflict, ReferralError
+from .referral_cashout import CashoutService, CashoutQuote, CashoutSubmit, CashoutReview
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
 from .repeat import RepeatService, RepeatInput, RepeatSubmit, RepeatMissing
 from .feed import FeedService, FeedError, FeedMissing, FeedDisabled
@@ -56,7 +57,7 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
@@ -70,6 +71,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     referral_commissions_enabled=bool(referrals_enabled and referral_commissions_enabled)
     referrals=ReferralService(store,enabled=referrals_enabled,commissions_enabled=referral_commissions_enabled,
         admin_enabled=referral_admin_enabled,username=settings.bot_username)
+    if referral_review_enabled is None:referral_review_enabled=os.environ.get("MAX_REFERRAL_REVIEW_ENABLED")=="1"
+    cashouts=CashoutService(store,enabled=bool(referrals_enabled and referral_cashouts_enabled),review_enabled=referral_review_enabled)
     payment_runtime=PaymentRuntime.from_env(os.environ)
     if payments_enabled is None:
         payments_enabled=payment_runtime.admission_enabled
@@ -85,7 +88,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     tbank_admin=PaymentAdmin(store,enabled=tbank_runtime.admin_enabled,merchant_ref=tbank_runtime.merchant_ref,
         allow_activation=tbank_runtime.admission_enabled,provider="tbank")
     generations = GenerationService(store, enabled=generation_enabled)
-    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals)
+    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts)
     media = MediaStore(store)
     feed = FeedService(store,enabled=publication_enabled,repeat_enabled=repeat_enabled and generation_enabled)
     repeats = RepeatService(store,generations,enabled=repeat_enabled and publication_enabled)
@@ -128,7 +131,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/me")
     def me(user: User = Depends(current_user)):
-        return {**profile(user),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id)}
+        return {**profile(user),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id)}
 
     @app.put("/api/v1/settings/language")
     @app.post("/api/v1/settings/language")
@@ -498,7 +501,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/referrals/native")
     def native_referrals(user:User=Depends(current_user)):
-        return referral_call(referrals.stats,user.id)
+        return {**referral_call(referrals.stats,user.id),"cashouts_enabled":cashouts.enabled}
 
     @app.get("/api/v1/max-admin/referrals")
     def native_referral_admin(user:User=Depends(current_user)):
@@ -511,6 +514,52 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     @app.get("/api/v1/max-admin/referrals/audit")
     def native_referral_audit(user:User=Depends(current_user)):
         return referral_call(referrals.audit,user.id)
+
+    @app.get("/api/v1/referrals/operations/history")
+    def referral_operation_history(user:User=Depends(current_user)):
+        return referral_call(cashouts.history,user.id)
+
+    @app.get("/api/v1/referrals/operations/active")
+    def referral_operation_active(user:User=Depends(current_user)):
+        return referral_call(cashouts.active,user.id)
+
+    @app.get("/api/v1/referrals/operations/intents/{request_key}")
+    def referral_operation_intent(request_key:str,user:User=Depends(current_user)):
+        try:row=referral_call(cashouts.by_request,user.id,request_key)
+        except ValueError:raise HTTPException(422,"Некорректный номер операции") from None
+        if row is None:raise HTTPException(404,"Операция не найдена")
+        return row
+
+    @app.post("/api/v1/referrals/operations/quote")
+    def referral_operation_quote(data:CashoutQuote,user:User=Depends(current_user)):
+        return referral_call(cashouts.quote,user.id,data)
+
+    @app.post("/api/v1/referrals/operations",status_code=202)
+    def referral_operation_submit(data:CashoutSubmit,user:User=Depends(current_user)):
+        try:return referral_call(cashouts.submit,user.id,data)
+        except ValueError:raise HTTPException(422,"Проверьте параметры операции") from None
+
+    @app.get("/api/v1/referrals/operations/{id}")
+    def referral_operation(id:str,user:User=Depends(current_user)):
+        row=referral_call(cashouts.get,user.id,id)
+        if row is None:raise HTTPException(404,"Операция не найдена")
+        return row
+
+    @app.post("/api/v1/referrals/operations/{id}/cancel")
+    def referral_operation_cancel(id:str,user:User=Depends(current_user)):
+        return referral_call(cashouts.cancel,user.id,id)
+
+    @app.get("/api/v1/max-admin/referral-withdrawals")
+    def referral_review_queue(user:User=Depends(current_user)):
+        return referral_call(cashouts.queue,user.id)
+
+    @app.post("/api/v1/max-admin/referral-withdrawals/{id}/review")
+    def referral_review(id:str,data:CashoutReview,user:User=Depends(current_user)):
+        return referral_call(cashouts.review,user.id,id,data)
+
+    @app.get("/api/v1/max-admin/referral-withdrawals/{id}/audit")
+    def referral_review_audit(id:str,user:User=Depends(current_user)):
+        return referral_call(cashouts.audit,user.id,id)
 
     @app.get("/api/v1/plans")
     def payment_plans(_user: User = Depends(current_user)):

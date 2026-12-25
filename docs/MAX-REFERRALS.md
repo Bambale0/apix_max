@@ -39,3 +39,28 @@ even if future review flags are accidentally set: constructor injection
 is for isolated synthetic tests. The native profile and bot can show
 links/counts when attribution is separately enabled; admin may stage disabled
 rates. No legacy Telegram referral routes are used by the active MAX profile.
+
+## Referral balance operations
+Source converts referral balance at 10 RUB per credit and rounds credits to
+0.001. The MAX ledger's canonical precision is 0.01 credits, so the exact
+conversion accepts only ruble amounts that divide without loss at the
+quoted rate (at the source rate, multiples of 0.10 RUB). No silent rounding.
+Separate available, held and debt balances. Exchange admission claims an
+owner idempotency key and debits available RUB + credits wallet atomically.
+A withdrawal reserves the exact amount, at most one active request, and
+records only a method and last four digits; full banking/phone details are
+not accepted in the app. A separate reviewer role can approve the request
+for manual review or reject it and release the reserve. Approval is not
+a bank transfer. No mark-paid API or payout adapter exists; the eventual
+verified settlement is a separate task. Owner may cancel an unreviewed
+request; reviewer cannot review their own request. Each action is audited.
+Any future referral debt is offset before new commission or released
+withdrawal funds become available. Normal admission is hard-closed until
+refund/reversal proof and safe payout policy are reviewed; synthetic tests
+can inject an explicit isolated flag.
+Text-bot /exchange and /withdraw use the same owner quote, exact confirmation,
+single-operation claim and ledger in the webhook event transaction. A pending
+request can also be cancelled from the owner's history. The Mini App stores
+only an operation request UUID before submission and recovers it after an
+uncertain result. Reviewer UI requires a separate deliberate review
+confirmation; no transfer endpoint exists.

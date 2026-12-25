@@ -377,3 +377,34 @@ def test_pg_first_touch_and_atomic_referral_settlement(monkeypatch):
         assert s.scalar(select(func.count(ReferralCommission.id)).where(ReferralCommission.invoice_id==invoice['id']))==1
         assert s.scalar(select(func.count(ReferralFirstReward.payer_id)).where(ReferralFirstReward.payer_id==payer))==1
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_referral_cashout_hold_against_concurrent_exchange(monkeypatch):
+    from test_referral_cashout import setup_cashouts,request,balance
+    from apix_max.referral_cashout import CashoutSubmit,CashoutQuote
+    from apix_max.referrals import ReferralConflict,DEFAULT_POLICY
+    from apix_max.db import ReferralPolicy,ReferralCashout,ReferralCashoutEvent
+    from sqlalchemy import select,func
+    parsed=urlparse(URL)
+    assert parsed.hostname in ('localhost','127.0.0.1') and parsed.path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    config=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    config.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(config,'head')
+    store=Store(URL);svc,uid,reviewer,_=setup_cashouts(store)
+    # Force mixed operations to contend for the same available funds.
+    withdrawal=request(svc,uid,'withdrawal',150000)
+    exchange=request(svc,uid,'exchange',100000)
+    def admit(i):
+        try:return svc.submit(uid,(withdrawal if i%2 else exchange).model_copy(update={'request_key':str(i)}))
+        except ReferralConflict:return None
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results=[value for value in pool.map(admit,range(8)) if value]
+    assert len(results) in (1,2)
+    visible,held,debt=balance(store,uid)
+    assert visible>=0 and held>=0 and debt==0
+    assert visible+held+sum(r['amount_minor'] for r in results if r['kind']=='exchange')==200000
+    assert len([r for r in results if r['kind']=='withdrawal'])<=1
+    with store.transaction() as s:
+        assert s.scalar(select(func.count(ReferralCashout.id)).where(ReferralCashout.user_id==uid))==len(results)
+    store.engine.dispose()
