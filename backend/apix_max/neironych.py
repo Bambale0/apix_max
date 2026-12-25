@@ -1,0 +1,210 @@
+"""Opt-in Neironych transport. Never registered by the default app or started here.
+
+Contract: neuronych/api-integrations d27b658 (OpenAPI + model catalog).
+Only the official origin receives the separate API key. Use once-only POSTs,
+read-only status/receipt lookup, bounded result bytes and no redirects.
+"""
+from dataclasses import dataclass
+import base64
+import binascii
+import json
+import re
+from typing import Literal
+from uuid import UUID
+import httpx
+from .generation import ProviderOutcome
+from .media import MediaStore, MediaError, Output
+
+ORIGIN='https://api.xn--e1aikcel5c5a.online'
+MAX_JSON=96*1024*1024
+
+@dataclass(frozen=True)
+class Route:
+    upstream_model:str
+    kind:Literal['image','video','analysis','assistant']
+    endpoint:Literal['image','video','chat','responses']
+    allowed_options:tuple[str,...]=()
+    image_edits:bool=False
+    fixed_resolution:str|None=None
+    max_output_tokens:int|None=None
+    chat_token_field:Literal['max_tokens','max_completion_tokens']='max_completion_tokens'
+    version:str='v1'
+
+    def __post_init__(self):
+        if not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',self.version):raise ValueError('Invalid route version')
+        if not re.fullmatch(r'[A-Za-z0-9._/-]{1,128}',self.upstream_model):raise ValueError('Invalid model mapping')
+        if (self.kind=='image' and self.endpoint!='image') or (self.kind=='video' and self.endpoint!='video') or (self.kind in ('analysis','assistant') and self.endpoint not in ('chat','responses')):raise ValueError('Invalid endpoint mapping')
+        legal={'image':{'aspect_ratio','resolution','quality'},'video':{'duration','aspect_ratio','resolution'},'chat':set(),'responses':set()}
+        if not set(self.allowed_options)<=legal[self.endpoint]:raise ValueError('Invalid route options')
+        if self.endpoint in ('chat','responses') and (type(self.max_output_tokens) is not int or not 1<=self.max_output_tokens<=8192):raise ValueError('Explicit text output limit required')
+        if self.image_edits and self.endpoint!='image':raise ValueError('Invalid edit route')
+
+
+def uuid_string(value):
+    try:return str(UUID(value)) if isinstance(value,str) and str(UUID(value))==value else None
+    except (ValueError,TypeError):return None
+
+
+def image_type(data):
+    if data.startswith(b'\x89PNG\r\n\x1a\n'):return 'image/png','png'
+    if data.startswith(b'\xff\xd8\xff'):return 'image/jpeg','jpg'
+    if data.startswith((b'GIF87a',b'GIF89a')):return 'image/gif','gif'
+    if data.startswith(b'RIFF') and data[8:12]==b'WEBP':return 'image/webp','webp'
+    if data.startswith(b'BM'):return 'image/bmp','bmp'
+    return None
+
+class NeironychAdapter:
+    def __init__(self,client:httpx.Client,api_key:str,routes:dict[str,Route],media:MediaStore,*,enabled=False):
+        if not api_key or '\r' in api_key or '\n' in api_key:raise ValueError('Separate provider credential required')
+        self.client=client;self._key=api_key;self.routes=dict(routes);self.media=media;self.enabled=enabled
+
+    def _json(self,method,path,*,operation=None,body=None,form=None,files=None):
+        headers={'Authorization':'Bearer '+self._key,'Accept':'application/json'}
+        if operation:headers.update({'Idempotency-Key':operation,'X-Client-Request-Id':operation})
+        with self.client.stream(method,ORIGIN+path,headers=headers,json=body,data=form,files=files,
+                                follow_redirects=False,timeout=httpx.Timeout(30.0,connect=5.0)) as r:
+            raw=bytearray()
+            bound=MAX_JSON if 200<=r.status_code<300 else 1024*1024
+            for chunk in r.iter_bytes():
+                if len(raw)+len(chunk)>bound:raise ValueError('Oversized provider response')
+                raw.extend(chunk)
+            if not raw:return r.status_code,{}
+            obj=json.loads(raw)
+            if not isinstance(obj,dict):raise ValueError('Invalid provider response')
+            return r.status_code,obj
+
+    def _lookup(self,operation):
+        if not uuid_string(operation):return None
+        try:
+            status,body=self._json('GET','/api/v1/generations/by-client-request-id/'+operation)
+            if status!=200 or operation not in (body.get('client_request_id'),body.get('idempotency_key')):return None
+            return body
+        except (httpx.HTTPError,ValueError,TypeError):return None
+
+    @staticmethod
+    def _nonchargeable(body):
+        # Do not infer not-chargeable from a missing charge, 404, or failure alone.
+        return isinstance(body,dict) and body.get('status') in ('failed','cancelled') and body.get('billing_status')=='not_chargeable' and 'actual_charge_rub' in body and body['actual_charge_rub'] is None
+
+    def _after_rejection(self,operation,*,expected_model=None,task_id=None):
+        receipt=self._lookup(operation)
+        matching=receipt is not None and (expected_model is None or receipt.get('model_slug')==expected_model) and (task_id is None or receipt.get('id')==task_id)
+        return ProviderOutcome('rejected') if matching and self._nonchargeable(receipt) else ProviderOutcome('unknown')
+
+    def _prepare(self,route,kind,payload,actor_id):
+        if payload.get('provider_route_version')!=route.version:raise ValueError('Route version not confirmed')
+        if kind!=route.kind or payload.get('mode') not in ('text','image'):raise ValueError('Unsupported route')
+        refs=payload.get('reference_ids') or []
+        if refs and not route.image_edits:raise ValueError('Reference route pending')
+        if not refs and payload.get('mode')!='text':raise ValueError('Missing reference')
+        body={'model':route.upstream_model,'prompt':payload['prompt']}
+        for field in ('aspect_ratio','quality','resolution','duration'):
+            value=payload.get(field)
+            if value is not None:
+                if field not in route.allowed_options:raise ValueError('Unverified option')
+                body[field]=value
+        if route.fixed_resolution is not None:
+            if body.get('resolution',route.fixed_resolution).lower()!=route.fixed_resolution.lower():raise ValueError('Wrong resolution tariff')
+            body['resolution']=route.fixed_resolution
+        if route.endpoint=='image':
+            body.update({'n':payload['count'],'response_format':'b64_json'})
+            if refs:
+                files=[]; total=0
+                for ref in refs:
+                    obj=self.media.get(actor_id,ref,'reference')
+                    if obj.kind!='image':raise ValueError('Unverified reference type')
+                    total+=obj.size_bytes
+                    if total>48*1024*1024:raise ValueError('Reference too large')
+                    files.append(('image[]',(obj.filename,obj.data,obj.content_type)))
+                return '/v1/images/edits',None,{k:str(v) for k,v in body.items()},files
+            return '/v1/images/generations',body,None,None
+        if payload['count']!=1:raise ValueError('Multiple jobs not supported by this endpoint')
+        if route.endpoint=='video':
+            if not body.get('duration'):raise ValueError('Duration required')
+            return '/v1/videos/generations',body,None,None
+        if route.endpoint=='chat':
+            return '/v1/chat/completions',{'model':route.upstream_model,'messages':[{'role':'user','content':payload['prompt']}],
+                'stream':False,route.chat_token_field:route.max_output_tokens},None,None
+        return '/v1/responses',{'model':route.upstream_model,'input':payload['prompt'],'stream':False,
+                  'max_output_tokens':route.max_output_tokens},None,None
+
+    def _image_result(self,body,count):
+        rows=body.get('data')
+        if not isinstance(rows,list) or len(rows)!=count:return ProviderOutcome('unknown')
+        outputs=[]
+        for i,row in enumerate(rows):
+            value=row.get('b64_json') if isinstance(row,dict) else None
+            if not isinstance(value,str) or len(value)>((self.media.max_bytes+2)//3)*4:return ProviderOutcome('unknown')
+            try:data=base64.b64decode(value,validate=True)
+            except (ValueError,binascii.Error):return ProviderOutcome('unknown')
+            fmt=image_type(data)
+            if not fmt or not 0<len(data)<=self.media.max_bytes:return ProviderOutcome('unknown')
+            # Keep bytes exactly as returned, including JPEG/WebP/GIF/BMP.
+            outputs.append(Output(data,f'result-{i+1}.{fmt[1]}',fmt[0]))
+        return ProviderOutcome('done',media=tuple(outputs))
+
+    def _text_result(self,body,endpoint):
+        try:
+            if endpoint=='chat':text=body['choices'][0]['message']['content']
+            else:
+                if body.get('status') not in (None,'completed'):return ProviderOutcome('unknown')
+                parts=[c['text'] for item in body['output'] if item.get('type')=='message' for c in item.get('content',[]) if c.get('type')=='output_text']
+                text='\n'.join(parts)
+            if isinstance(text,str) and 0<len(text)<=100000:return ProviderOutcome('done',result={'text':text})
+        except (KeyError,IndexError,TypeError,AttributeError):pass
+        return ProviderOutcome('unknown')
+
+    def submit(self,*,request_key,actor_id,kind,payload):
+        if not self.enabled:return ProviderOutcome('unknown')
+        if not uuid_string(request_key):return ProviderOutcome('unknown')
+        route=self.routes.get(payload.get('model'))
+        if route is None:return ProviderOutcome('rejected')  # no POST was attempted
+        try:path,body,form,files=self._prepare(route,kind,payload,actor_id)
+        except (ValueError,KeyError,TypeError,AttributeError,MediaError):return ProviderOutcome('rejected')
+        try:
+            status,result=self._json('POST',path,operation=request_key,body=body,form=form,files=files)
+            if not 200<=status<300:return self._after_rejection(request_key,expected_model=route.upstream_model)
+            if route.endpoint=='video':
+                task=uuid_string(result.get('request_id'))
+                return ProviderOutcome('accepted',task_id=task) if status==202 and task and result.get('client_request_id') in (None,request_key) else ProviderOutcome('unknown')
+            if not status==200:return ProviderOutcome('unknown')
+            if route.endpoint=='image':return self._image_result(result,payload['count'])
+            return self._text_result(result,route.endpoint)
+        except (httpx.HTTPError,ValueError,TypeError,KeyError):return ProviderOutcome('unknown')
+
+    def _video_bytes(self,task_id):
+        with self.client.stream('GET',ORIGIN+'/v1/videos/'+task_id+'/content',headers={'Authorization':'Bearer '+self._key},
+                                follow_redirects=False,timeout=httpx.Timeout(30.0,connect=5.0)) as r:
+            if r.status_code!=200:return ProviderOutcome('unknown')
+            data=bytearray()
+            for chunk in r.iter_bytes():
+                if len(data)+len(chunk)>self.media.max_bytes:return ProviderOutcome('unknown')
+                data.extend(chunk)
+            if len(data)<12:return ProviderOutcome('unknown')
+            if data[4:8]==b'ftyp':fmt=('video/quicktime','mov') if data[8:12]==b'qt  ' else ('video/mp4','mp4')
+            elif data[:4]==b'\x1a\x45\xdf\xa3':fmt=('video/webm','webm')
+            else:return ProviderOutcome('unknown')
+            return ProviderOutcome('done',media=(Output(bytes(data),'result.'+fmt[1],fmt[0]),))
+
+    def poll(self,*,task_id,request_key,actor_id):
+        if not self.enabled or not uuid_string(task_id) or not uuid_string(request_key):return ProviderOutcome('unknown')
+        try:
+            status,body=self._json('GET','/v1/videos/'+task_id)
+            if status!=200 or body.get('request_id')!=task_id or body.get('client_request_id') not in (None,request_key):return ProviderOutcome('unknown')
+            state=body.get('status')
+            if state=='done':return self._video_bytes(task_id)
+            if state in ('failed','expired','cancelled'):return self._after_rejection(request_key,task_id=task_id)
+            if state in ('pending','processing','running','submitted'):return ProviderOutcome('accepted',task_id=task_id)
+        except (httpx.HTTPError,ValueError,TypeError):pass
+        return ProviderOutcome('unknown')
+
+    def recover(self,*,request_key,actor_id,kind,payload):
+        if not self.enabled:return ProviderOutcome('unknown')
+        body=self._lookup(request_key);route=self.routes.get(payload.get('model'))
+        if not body or route is None or payload.get('provider_route_version')!=route.version or body.get('model_slug')!=route.upstream_model:return ProviderOutcome('unknown')
+        if self._nonchargeable(body):return ProviderOutcome('rejected')
+        # The public authenticated content endpoint in the contract is video-only.
+        if kind=='video' and route.endpoint=='video' and body.get('status') in ('submitted','processing','running','pending','done'):
+            task=uuid_string(body.get('id'))
+            if task:return ProviderOutcome('accepted',task_id=task)
+        return ProviderOutcome('unknown')

@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime,timedelta,timezone
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -81,6 +82,7 @@ def test_success_and_ambiguous_never_resubmit(env):
     job=service.submit(a,'image',payload()); first=MockProvider(ProviderOutcome('accepted',task_id='synthetic'))
     assert service.run_once(first) and not service.run_once(first) and len(first.calls)==1
     assert first.calls[0]['actor_id']==a and service.get(a,job['id'])['status']=='processing'
+    with store.transaction() as s:assert str(UUID(first.calls[0]['request_key']))==s.get(GenerationJob,job['id']).provider_client_id
     first.poll_outcome=ProviderOutcome('unknown'); assert not service.poll_once(first)
     assert service.get(a,job['id'])['status']=='processing'
     first.poll_outcome=ProviderOutcome('done',media=(Output(SAMPLE,'output.png','image/png'),))
@@ -135,3 +137,17 @@ def test_interrupted_submit_remains_held_and_never_resubmits(env):
     assert service.mark_stale_submissions()==1 and service.mark_stale_submissions()==0
     assert service.get(a,job['id'])['recovery_required'] and wallet.balance(a)==900
     assert not service.run_once(MockProvider(ProviderOutcome('rejected')))
+
+
+def test_unknown_only_read_receipt_recovery(env):
+    _,store,service,wallet,a,_=env
+    job=service.submit(a,'image',payload('recover'))
+    class MockReceipt(MockProvider):
+        def __init__(self):super().__init__(ProviderOutcome('unknown'));self.recoveries=[]
+        def recover(self,**params):self.recoveries.append(params);return ProviderOutcome('rejected')
+    provider=MockReceipt();assert service.run_once(provider)
+    assert wallet.balance(a)==900 and service.reconcile_unknown_once(provider)
+    assert len(provider.calls)==len(provider.recoveries)==1
+    assert provider.calls[0]['request_key']==provider.recoveries[0]['request_key']
+    assert wallet.balance(a)==1000 and service.get(a,job['id'])['status']=='failed'
+    assert not service.reconcile_unknown_once(provider) and not service.run_once(provider)
