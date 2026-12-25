@@ -18,9 +18,9 @@ from .bot import parse_command, reply_payload
 from .bot_flow import BotFlow
 from .catalog import Catalog, CatalogConflict, CatalogDenied, PriceChange
 from .wallet import Wallet, InsufficientCredits, WalletConflict
-from .payments import PaymentService, PaymentQuote, PaymentSubmit, PaymentConflict, PaymentDisabled, PaymentMissing
+from .payments import PaymentService, PaymentHub, PaymentQuote, PaymentSubmit, PaymentConflict, PaymentDisabled, PaymentMissing
 from .payment_admin import PaymentAdmin, PaymentConfig, PaymentDenied
-from .payment_runtime import PaymentRuntime
+from .payment_runtime import PaymentRuntime, TbankRuntime
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
 from .repeat import RepeatService, RepeatInput, RepeatSubmit, RepeatMissing
 from .feed import FeedService, FeedError, FeedMissing, FeedDisabled
@@ -55,7 +55,7 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
@@ -66,8 +66,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         payment_merchant_ref=payment_runtime.merchant_ref
         payment_checkout_hosts=payment_runtime.checkout_hosts
     if payment_admin_enabled is None:payment_admin_enabled=payment_runtime.admin_enabled
-    payments = PaymentService(store,enabled=payments_enabled,merchant_ref=payment_merchant_ref,checkout_hosts=payment_checkout_hosts)
+    lava_payments=PaymentService(store,enabled=payments_enabled,merchant_ref=payment_merchant_ref,checkout_hosts=payment_checkout_hosts)
+    tbank_runtime=tbank_runtime or TbankRuntime.from_env(os.environ)
+    tbank_payments=PaymentService(store,enabled=tbank_runtime.admission_enabled,merchant_ref=tbank_runtime.merchant_ref,
+        checkout_hosts=tbank_runtime.checkout_hosts,provider="tbank",provider_context=tbank_runtime.context)
+    payments=PaymentHub(store,[lava_payments,tbank_payments])
     payment_admin=PaymentAdmin(store,enabled=payment_admin_enabled,merchant_ref=payment_merchant_ref,allow_activation=bool(payments_enabled))
+    tbank_admin=PaymentAdmin(store,enabled=tbank_runtime.admin_enabled,merchant_ref=tbank_runtime.merchant_ref,
+        allow_activation=tbank_runtime.admission_enabled,provider="tbank")
     generations = GenerationService(store, enabled=generation_enabled)
     bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments)
     media = MediaStore(store)
@@ -112,7 +118,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/me")
     def me(user: User = Depends(current_user)):
-        return {**profile(user),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id)}
+        return {**profile(user),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id)}
 
     @app.put("/api/v1/settings/language")
     @app.post("/api/v1/settings/language")
@@ -480,12 +486,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/payment-methods")
     def payment_methods(_user: User = Depends(current_user)):
-        return [{"key":"lava","label":"Карта / СБП"}] if payments.plans() else []
+        return list(dict.fromkeys(row["provider"] for row in payments.plans()))
 
     @app.get("/api/v1/payment-options")
     def payment_options(_user: User = Depends(current_user)):
         plans=payments.plans()
-        return {"methods":["lava"] if plans else [],"lava_plan_keys":[row["plan_key"] for row in plans],"enabled":bool(plans)}
+        return {"methods":list(dict.fromkeys(row["provider"] for row in plans)),"lava_plan_keys":[row["plan_key"] for row in plans if row["provider"]=="lava"],"enabled":bool(plans)}
 
     def payment_call(method,*args):
         try:return method(*args)
@@ -506,6 +512,18 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     @app.get("/api/v1/max-admin/payments/{plan_key}/audit")
     def admin_payment_audit(plan_key:str,user:User=Depends(current_user)):
         return payment_call(payment_admin.audit,user.id,plan_key)
+
+    @app.get("/api/v1/max-admin/tbank")
+    def admin_tbank_list(user:User=Depends(current_user)):
+        return payment_call(tbank_admin.list,user.id)
+
+    @app.patch("/api/v1/max-admin/tbank/{plan_key}")
+    def admin_tbank_update(plan_key:str,data:PaymentConfig,user:User=Depends(current_user)):
+        return payment_call(tbank_admin.change,user.id,plan_key,data)
+
+    @app.get("/api/v1/max-admin/tbank/{plan_key}/audit")
+    def admin_tbank_audit(plan_key:str,user:User=Depends(current_user)):
+        return payment_call(tbank_admin.audit,user.id,plan_key)
 
     @app.post("/api/v1/payments/quote")
     def quote_payment(data:PaymentQuote,_user:User=Depends(current_user)):

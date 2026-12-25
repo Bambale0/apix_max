@@ -63,12 +63,12 @@ export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid,onHistory}
   const check=()=>void operation(async signal=>{setError("");await refresh(signal);const list=await request<unknown>("/plans","GET",undefined,signal);if(!Array.isArray(list))throw Error("Пакеты недоступны.");setPlans(list.map(readQuote));setReady(true);});
   const selectPlan=(p:PaymentQuote)=>void operation(async signal=>{
     setError("");const fresh=readQuote(await request("/payments/quote","POST",{plan_key:p.plan_key,provider:p.provider},signal));
-    if(fresh.quote!==p.quote){setPlans(rows=>rows.map(row=>row.plan_key===p.plan_key?fresh:row));setError("Условия изменились. Проверьте обновлённую цену.");}
+    if(fresh.quote!==p.quote){setPlans(rows=>rows.map(row=>row.plan_key===p.plan_key&&row.provider===p.provider?fresh:row));setError("Условия изменились. Проверьте обновлённую цену.");}
     setQuote(fresh);
   });
   const confirm=()=>void operation(async signal=>{
     if(!quote||invoiceRef.current?.active)return;
-    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())||email.length>254){setError("Укажите корректный email.");return;}
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())||email.length>(quote.provider==="tbank"?64:254)){setError("Укажите корректный email.");return;}
     setError("");const storage=window.localStorage,key=claimIntent(storage,actor);
     try{
       const data=readInvoice(await request("/payments/invoices","POST",{plan_key:quote.plan_key,provider:quote.provider,quote:quote.quote,price_rub_minor:quote.price_rub_minor,credits_minor:quote.credits_minor,email:email.trim(),request_key:key},signal));
@@ -87,11 +87,11 @@ export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid,onHistory}
       {invoice.can_cancel&&<Button variant="outline" disabled={busy} onClick={cancel}>Отменить неотправленный счёт</Button>}
       {invoice.active&&!link&&invoice.status!=="pending_create"&&<p className="text-xs">Новый счёт недоступен до подтверждения текущего.</p>}
       </section>}
-      {(!invoice?.active)&&<><h3 className="font-semibold">Пополнить баланс</h3>{!ready?<p>Проверяем доступность пополнения…</p>:plans.length===0?<p>Пополнение пока недоступно.</p>:<div className="grid gap-2 min-[430px]:grid-cols-2">{plans.map(p=><button type="button" className="rounded-xl border p-3 text-left" key={p.plan_key} disabled={busy} onClick={()=>selectPlan(p)}><b>{exactMoney(p.credits_minor)} 💋</b><br/>{exactMoney(p.price_rub_minor)} ₽</button>)}</div>}
-      {quote&&<section className="rounded-xl border p-3 grid gap-2"><h3 className="font-semibold">Подтвердите пополнение</h3><p>{exactMoney(quote.credits_minor)} 💋 за {exactMoney(quote.price_rub_minor)} ₽ · Карта / СБП</p><label htmlFor="max-payment-email">Email для чека</label><input id="max-payment-email" className="rounded-lg border bg-background p-2 text-base" type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} maxLength={254} disabled={busy}/><Button disabled={busy||!ready||!email.trim()} onClick={confirm}>Создать счёт на {exactMoney(quote.price_rub_minor)} ₽</Button><p className="text-xs text-muted-foreground">Оплата откроется только после отдельного нажатия. Баланс изменится после сверки платежа.</p></section>}
+      {(!invoice?.active)&&<><h3 className="font-semibold">Пополнить баланс</h3>{!ready?<p>Проверяем доступность пополнения…</p>:plans.length===0?<p>Пополнение пока недоступно.</p>:<div className="grid gap-2 min-[430px]:grid-cols-2">{plans.map(p=><button type="button" className="rounded-xl border p-3 text-left" key={p.provider+":"+p.plan_key} disabled={busy} onClick={()=>selectPlan(p)}><b>{exactMoney(p.credits_minor)} 💋</b><br/>{exactMoney(p.price_rub_minor)} ₽<br/><span className="text-xs">{p.provider==="tbank"?"Т-Банк":"Lava.TOP"}</span></button>)}</div>}
+      {quote&&<section className="rounded-xl border p-3 grid gap-2"><h3 className="font-semibold">Подтвердите пополнение</h3><p>{exactMoney(quote.credits_minor)} 💋 за {exactMoney(quote.price_rub_minor)} ₽ · {quote.provider==="tbank"?"Т-Банк":"Lava.TOP"} · Карта / СБП</p><label htmlFor="max-payment-email">Email для чека</label><input id="max-payment-email" className="rounded-lg border bg-background p-2 text-base" type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} maxLength={quote.provider==="tbank"?64:254} disabled={busy}/><Button disabled={busy||!ready||!email.trim()} onClick={confirm}>Создать счёт на {exactMoney(quote.price_rub_minor)} ₽</Button><p className="text-xs text-muted-foreground">Оплата откроется только после отдельного нажатия. Баланс изменится после сверки платежа.</p></section>}
       </>}
       <Button variant="outline" disabled={busy} onClick={check}>Проверить оплату</Button>
-      <Button variant="outline" disabled={busy} onClick={()=>{if(safe())onHistory();}}>{user.payment_admin?"История платежей и настройки":"История платежей"}</Button>
+      <Button variant="outline" disabled={busy} onClick={()=>{if(safe())onHistory();}}>{(user.payment_admin||user.tbank_payment_admin)?"История платежей и настройки":"История платежей"}</Button>
       {error&&<p role="alert" className="text-sm break-words">{error}</p>}
     </div>
   </Sheet>;

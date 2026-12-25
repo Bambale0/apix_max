@@ -197,6 +197,7 @@ class PaymentInvoice(Base):
     price_rub_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     provider: Mapped[str] = mapped_column(String(24), nullable=False)
     merchant_ref: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider_context: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     offer_id: Mapped[str] = mapped_column(String(36), nullable=False)
     product_name: Mapped[str] = mapped_column(String(256), nullable=False)
     offer_name: Mapped[str] = mapped_column(String(256), nullable=False)

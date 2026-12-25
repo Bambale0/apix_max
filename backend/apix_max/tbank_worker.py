@@ -1,0 +1,35 @@
+"""One-shot T-Bank worker; no actual credentials or scheduling bundled."""
+import os
+import httpx
+from .db import Store
+from .payments import PaymentService
+from .payment_runtime import TbankRuntime
+from .tbank import TbankAdapter
+
+
+def run_once(store,config,adapter):
+    if not config.worker_enabled:return {"status":"disabled"}
+    service=PaymentService(store,enabled=True,provider="tbank",merchant_ref=config.merchant_ref,
+        provider_context=config.context,checkout_hosts=config.checkout_hosts)
+    created=service.create_once(adapter) if config.create_enabled else "disabled"
+    return {"status":"checked","created":created,"reconciled":service.reconcile_once(adapter)}
+
+
+def main():
+    config=TbankRuntime.from_env(os.environ)
+    if not config.worker_enabled:
+        print("MAX T-Bank worker disabled")
+        return
+    terminal=os.environ.get("MAX_PAYMENT_TBANK_TERMINAL_KEY","")
+    password=os.environ.get("MAX_PAYMENT_TBANK_PASSWORD","")
+    with httpx.Client(timeout=httpx.Timeout(10,connect=3),follow_redirects=False,trust_env=False) as client:
+        adapter=TbankAdapter(client,terminal_key=terminal,password=password,merchant_ref=config.merchant_ref,
+            context=config.context,checkout_hosts=config.checkout_hosts,enabled=True,bearer=os.environ.get("MAX_PAYMENT_TBANK_BEARER_TOKEN"))
+        if not adapter.enabled:
+            print("MAX T-Bank credential or terminal binding unavailable")
+            return
+        store=Store(os.environ["APIX_MAX_DATABASE_URL"])
+        print(run_once(store,config,adapter));store.engine.dispose()
+
+
+if __name__=="__main__":main()

@@ -38,6 +38,7 @@ export function LilacBilling({ api, user, onTopup }: { api: MiniAppApi; user: Us
     <div className="lilac-section-title"><h2>История платежей</h2><Button variant="ghost" size="icon" aria-label="Обновить платежи" disabled={loading} onClick={() => void load()}><RefreshCw className={loading ? "animate-spin" : ""} /></Button></div>
     <p className="lilac-note">Начисление проверяется автоматически. Итоговый баланс приходит с сервера.</p>
     {loading ? <p role="status">Загружаем платежи…</p> : error ? <div className="lilac-panel" role="alert"><p>{error}</p><Button onClick={() => void load()}>Повторить</Button></div> : !transactions.length ? <div className="lilac-empty"><CreditCard /><p>Платежей пока нет. Выберите пакет, когда захотите пополнить баланс.</p></div> : transactions.map(tx => <article key={tx.id} className="lilac-row">{tx.status === "paid" ? <CheckCircle2 /> : <Clock />}<span><strong>{exactMoney(tx.credits_minor)} кредитов · {exactMoney(tx.price_rub_minor)} ₽</strong><small>{({ paid: "Оплачено", pending_create: "В очереди", creating: "Создаётся", awaiting_payment: "Ожидаем оплату", unknown_create: "Сверяется создание", unknown_payment: "Сверяется оплата", cancelled: "Отменён", expired: "Просрочен", failed: "Не оплачено" } as Record<string, string>)[tx.status] || tx.status} · {tx.provider} · {tx.created_at?formatRelativeDate(tx.created_at):""}</small></span></article>)}
-    {user.payment_admin&&<NativePaymentAdmin key={user.id} api={api} actor={user.id}/>}
+    {user.payment_admin&&<NativePaymentAdmin key={"lava:"+user.id} api={api} actor={user.id}/>}
+    {user.tbank_payment_admin&&<NativePaymentAdmin key={"tbank:"+user.id} api={api} actor={user.id} provider="tbank"/>}
   </div>;
 }

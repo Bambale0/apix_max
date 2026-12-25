@@ -45,3 +45,29 @@ class PaymentRuntime:
         admission=bool(create and env.get("MAX_PAYMENT_ADMISSION_ENABLED")=="1")
         admin=bool(valid and env.get("MAX_PAYMENT_ADMIN_ENABLED")=="1")
         return cls(merchant if valid else None,hosts if reviewed else frozenset(),worker,create,admission,admin)
+
+
+@dataclass(frozen=True)
+class TbankRuntime:
+    merchant_ref: str | None
+    checkout_hosts: frozenset[str]
+    context: dict
+    worker_enabled: bool
+    create_enabled: bool
+    admission_enabled: bool
+    admin_enabled: bool
+
+    @classmethod
+    def from_env(cls,env):
+        from .tbank_contract import context_valid
+        merchant=env.get("MAX_PAYMENT_TBANK_MERCHANT_REF","")
+        valid=bool(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",merchant))
+        hosts=frozenset(part.strip() for part in env.get("MAX_PAYMENT_TBANK_CHECKOUT_HOSTS","").split(",") if part.strip())
+        context={"terminal_hash":env.get("MAX_PAYMENT_TBANK_TERMINAL_HASH",""),"taxation":env.get("MAX_PAYMENT_TBANK_TAXATION",""),
+            "tax":env.get("MAX_PAYMENT_TBANK_TAX",""),"payment_object":env.get("MAX_PAYMENT_TBANK_PAYMENT_OBJECT",""),
+            "payment_method":env.get("MAX_PAYMENT_TBANK_PAYMENT_METHOD",""),"ffd":env.get("MAX_PAYMENT_TBANK_FFD","")}
+        reviewed=valid and bool(hosts) and all(reviewed_host(h) for h in hosts) and context_valid(context) and env.get("MAX_PAYMENT_TBANK_REVIEWED")=="1" and env.get("MAX_PAYMENT_TBANK_FISCAL_REVIEWED")=="1"
+        worker=bool(reviewed and env.get("MAX_PAYMENT_TBANK_WORKER_ENABLED")=="1")
+        create=bool(worker and env.get("MAX_PAYMENT_TBANK_CREATE_ENABLED")=="1")
+        admission=bool(create and env.get("MAX_PAYMENT_TBANK_ADMISSION_ENABLED")=="1")
+        return cls(merchant if valid else None,hosts if reviewed else frozenset(),context,worker,create,admission,bool(valid and env.get("MAX_PAYMENT_TBANK_ADMIN_ENABLED")=="1"))
