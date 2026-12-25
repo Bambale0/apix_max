@@ -27,6 +27,8 @@ export type GenerationStatus = "pending" | "processing" | "done" | "failed" | st
 export type AppLanguage = "ru" | "en";
 
 export interface UserProfile {
+  prompt_moderator?:boolean;
+  native_library_enabled?:boolean;
   miniapp_ux2_available?: boolean;
   id: number;
   max_user_id?: string;
@@ -95,6 +97,7 @@ export interface ModelInfo {
 export interface GenerationTask {
   native_generation?: boolean;
   publication_allowed?: boolean;
+  library_allowed?:boolean;
   recovery_required?: boolean;
   result?: { text?: string; media_ids?: string[] } | null;
   id: number;

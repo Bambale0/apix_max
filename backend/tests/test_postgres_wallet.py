@@ -110,4 +110,20 @@ def test_pg_generation_atomic_claim_and_settlement(monkeypatch):
         record=s.get(GenerationJob,repeated[0])
         assert (record.repeat_source_id,record.root_source_id,record.root_author_id)==(job,job,uid)
     assert feed.item(viewer,job)['remixes']==1
+    from apix_max.library import LibraryService,PromptSubmission,Review
+    from apix_max.db import PromptModerator
+    with store.transaction() as s:
+        reviewer=store.get_or_create(s,Identity(uuid.uuid4().int % (2**62)+1,'Reviewer','',None,'ru')).id
+        s.add(PromptModerator(user_id=reviewer))
+    library=LibraryService(store,enabled=True)
+    data=PromptSubmission(title='Synthetic library',prompt_text='Synthetic prompt for review',model=key,tags=['test'],consent=True)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        prompts=list(pool.map(lambda _:library.submit(uid,data,None)['id'],range(8)))
+    assert len(set(prompts))==1
+    prompt_id=prompts[0]
+    assert library.review(reviewer,prompt_id,'approve',Review())['status']=='approved'
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert [r['likes'] for r in pool.map(lambda _:library.react(viewer,prompt_id,'like'),range(8))]==[1]*8
+        assert [r['uses_count'] for r in pool.map(lambda _:library.react(viewer,prompt_id,'use'),range(8))]==[1]*8
+    assert library.deactivate(uid,prompt_id)['status']=='deactivated'
     store.engine.dispose()

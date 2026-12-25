@@ -3,11 +3,12 @@ import argparse
 from .app import Settings
 from .db import Store
 from .catalog import Catalog
+from .library import LibraryService
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin"])
+    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator"])
     parser.add_argument("--max-user-id", type=int)
     args = parser.parse_args()
     store = Store(Settings.from_env().database_url)
@@ -23,6 +24,11 @@ def main():
             parser.error("Provide an existing synthetic MAX user ID")
         Catalog(store).grant_local_admin(args.max_user_id)
         print("Local catalog admin granted")
+    elif args.command == "grant-local-prompt-moderator":
+        if args.max_user_id is None:
+            parser.error("Provide an existing synthetic MAX user ID")
+        LibraryService(store).grant_local_moderator(args.max_user_id)
+        print("Local prompt moderator granted")
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ from .wallet import Wallet, InsufficientCredits, WalletConflict
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
 from .repeat import RepeatService, RepeatInput, RepeatSubmit, RepeatMissing
 from .feed import FeedService, FeedError, FeedMissing, FeedDisabled
+from .library import LibraryService,PromptSubmission,Review,LibraryError,LibraryDenied,LibraryMissing,LibraryDisabled,LibraryConflict
 from .media import MediaStore, MediaMissing, MediaError, Output
 from .db import Store, User, MediaObject, profile
 
@@ -48,7 +49,7 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
@@ -57,6 +58,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     media = MediaStore(store)
     feed = FeedService(store,enabled=publication_enabled,repeat_enabled=repeat_enabled and generation_enabled)
     repeats = RepeatService(store,generations,enabled=repeat_enabled and publication_enabled)
+    library = LibraryService(store,enabled=library_enabled)
     app = FastAPI(title="APIX MAX", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -94,7 +96,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/me")
     def me(user: User = Depends(current_user)):
-        return profile(user)
+        return {**profile(user),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled}
 
     @app.put("/api/v1/settings/language")
     @app.post("/api/v1/settings/language")
@@ -113,7 +115,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     @app.get("/api/v1/capabilities")
     def capabilities(_user: User = Depends(current_user)):
         return {"platform": "max", "generation": generation_enabled, "payments": False,
-                "feed_publication": publication_enabled, "notifications": False}
+                "feed_publication": publication_enabled, "prompt_library":library_enabled, "notifications": False}
 
     @app.get("/api/v1/wallet/ledger")
     def user_ledger(limit: int = Query(default=100, ge=1, le=100), user: User = Depends(current_user)):
@@ -150,16 +152,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/history")
     def history(limit: int = Query(default=100, ge=1, le=100), offset: int = Query(default=0, ge=0, le=100000), user: User = Depends(current_user)):
-        return feed.enrich(user.id,generations.history(user.id, limit, offset))
+        return library.enrich(user.id,feed.enrich(user.id,generations.history(user.id, limit, offset)))
 
     @app.get("/api/v1/generations/{job_id}")
     def get_generation(job_id: int, user: User = Depends(current_user)):
-        try: return feed.enrich(user.id,[generations.get(user.id, job_id)])[0]
+        try: return library.enrich(user.id,feed.enrich(user.id,[generations.get(user.id, job_id)]))[0]
         except GenerationMissing: raise HTTPException(404, "Задача не найдена") from None
 
     @app.get("/api/v1/generation-intents/{request_key}")
     def lookup_generation(request_key:str,user:User=Depends(current_user)):
-        try:return feed.enrich(user.id,[generations.by_request(user.id,request_key)])[0]
+        try:return library.enrich(user.id,feed.enrich(user.id,[generations.by_request(user.id,request_key)]))[0]
         except (GenerationMissing,ValueError):raise HTTPException(404,"Задача не найдена") from None
 
     @app.post("/api/v1/generate/{kind}/quote")
@@ -301,6 +303,87 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         return Response(content=row.data,media_type=row.content_type,headers={
             "X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox",
             "Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+
+    def library_call(method,*args,**kwargs):
+        try:return method(*args,**kwargs)
+        except LibraryMissing as exc:raise HTTPException(404,str(exc)) from None
+        except LibraryDenied as exc:raise HTTPException(403,str(exc)) from None
+        except LibraryDisabled as exc:raise HTTPException(503,str(exc)) from None
+        except LibraryConflict as exc:raise HTTPException(409,str(exc)) from None
+        except LibraryError as exc:raise HTTPException(422,str(exc)) from None
+
+    @app.get("/api/v1/prompts")
+    def list_prompts(source:Literal["catalog","top","popular","collections","tag"]="catalog",
+                     page:int=Query(default=1,ge=1,le=10000),limit:int=Query(default=20,ge=1,le=100),
+                     category:Literal["","photo","art","business","marketing","other"]|None=None,tag:str|None=Query(default=None,max_length=40),
+                     user:User=Depends(current_user)):
+        return library.list(user.id,source,page,limit,category,tag)
+
+    @app.get("/api/v1/prompts/my")
+    def my_prompts(page:int=Query(default=1,ge=1,le=10000),limit:int=Query(default=20,ge=1,le=100),user:User=Depends(current_user)):
+        return library.list(user.id,page=page,limit=limit,mine=True)
+
+    @app.post("/api/v1/prompts",status_code=201)
+    @app.post("/api/web/prompts",status_code=201)
+    def submit_prompt(data:PromptSubmission,request:Request,user:User=Depends(current_user)):
+        cover=None
+        if data.preview_url:
+            try:parsed=urlsplit(data.preview_url)
+            except ValueError:raise HTTPException(422,"Недопустимая обложка") from None
+            if (parsed.scheme or parsed.netloc) and (parsed.scheme not in ("http","https") or parsed.netloc!=request.url.netloc):
+                raise HTTPException(422,"Загрузите обложку в MAX")
+            match=re.fullmatch(r"/api/v1/media/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",parsed.path)
+            if not match or parsed.query or parsed.fragment:raise HTTPException(422,"Недопустимая обложка")
+            cover=match.group(1)
+        return library_call(library.submit,user.id,data,cover)
+
+    @app.get("/api/v1/prompts/{prompt_id}")
+    def prompt_detail(prompt_id:int,user:User=Depends(current_user)):
+        return library_call(library.detail,user.id,prompt_id)
+
+    @app.post("/api/v1/prompts/{prompt_id}/like")
+    def prompt_like(prompt_id:int,user:User=Depends(current_user)):
+        return library_call(library.react,user.id,prompt_id,"like")
+
+    @app.post("/api/v1/prompts/{prompt_id}/use")
+    def prompt_use(prompt_id:int,user:User=Depends(current_user)):
+        return library_call(library.react,user.id,prompt_id,"use")
+
+    @app.post("/api/v1/prompts/{prompt_id}/deactivate")
+    def prompt_deactivate(prompt_id:int,user:User=Depends(current_user)):
+        return library_call(library.deactivate,user.id,prompt_id)
+
+    @app.get("/api/v1/prompts/{prompt_id}/link")
+    def prompt_link(prompt_id:int,user:User=Depends(current_user)):
+        item=library_call(library.detail,user.id,prompt_id)
+        if item["status"]!="approved":raise HTTPException(404,"Промпт не опубликован")
+        return {"link":f"https://max.ru/{settings.bot_username}?startapp=prompt_{prompt_id}"}
+
+    @app.post("/api/v1/generations/{job_id}/share-library")
+    def share_prompt(job_id:int,user:User=Depends(current_user)):
+        return library_call(library.from_job,user.id,job_id)
+
+    @app.post("/api/v1/generations/{job_id}/remove-library")
+    def remove_prompt(job_id:int,user:User=Depends(current_user)):
+        return library_call(library.remove_job,user.id,job_id)
+
+    @app.get("/api/web/admin/prompts")
+    def prompt_queue(status:Literal["pending","approved","rejected","deactivated"]="pending",user:User=Depends(current_user)):
+        return library_call(library.queue,user.id,status)
+
+    @app.post("/api/web/admin/prompts/{prompt_id}/{action}")
+    def prompt_review(prompt_id:int,action:Literal["approve","reject"],data:Review,user:User=Depends(current_user)):
+        return library_call(library.review,user.id,prompt_id,action,data)
+
+    @app.get("/api/web/admin/prompts/{prompt_id}/cover")
+    def moderation_cover(prompt_id:int,user:User=Depends(current_user)):
+        row=library_call(library.moderator_cover,user.id,prompt_id)
+        return Response(content=row.data,media_type=row.content_type,headers={"X-Content-Type-Options":"nosniff","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; sandbox"})
+
+    @app.get("/api/v1/prompt-cover/{key}")
+    def public_prompt_cover(key:str):
+        row=library_call(library.cover,key)
+        return Response(content=row.data,media_type=row.content_type,headers={"X-Content-Type-Options":"nosniff","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; sandbox","Referrer-Policy":"no-referrer"})
 
     @app.get("/api/v1/trends")
     @app.get("/api/v1/plans")

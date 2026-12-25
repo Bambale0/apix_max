@@ -172,6 +172,50 @@ class FeedLike(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),default=lambda: datetime.now(timezone.utc),nullable=False)
 
 
+class PromptModerator(Base):
+    __tablename__ = "max_prompt_moderators"
+    user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"),primary_key=True)
+
+
+class LibraryPrompt(Base):
+    __tablename__ = "max_library_prompts"
+    __table_args__ = (
+        UniqueConstraint("user_id","fingerprint",name="uq_library_owner_fingerprint"),
+        UniqueConstraint("source_job_id",name="uq_library_source_job"),
+        CheckConstraint("status IN ('pending','approved','rejected','deactivated')",name="ck_library_status"),
+    )
+    id: Mapped[int] = mapped_column(Integer,primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    model_key: Mapped[str] = mapped_column(ForeignKey("max_catalog_models.key"),nullable=False)
+    source_job_id: Mapped[int | None] = mapped_column(ForeignKey("max_generation_jobs.id"),nullable=True)
+    fingerprint: Mapped[str] = mapped_column(String(64),nullable=False)
+    title: Mapped[str] = mapped_column(String(120),nullable=False)
+    description: Mapped[str] = mapped_column(String(500),nullable=False)
+    prompt_text: Mapped[str] = mapped_column(String(20000),nullable=False)
+    category: Mapped[str] = mapped_column(String(16),nullable=False)
+    cover_media_id: Mapped[str | None] = mapped_column(ForeignKey("max_media_objects.id"),nullable=True)
+    public_key: Mapped[str] = mapped_column(String(36),unique=True,nullable=False)
+    status: Mapped[str] = mapped_column(String(16),nullable=False,index=True)
+    reject_reason: Mapped[str | None] = mapped_column(String(500),nullable=True)
+    moderator_id: Mapped[int | None] = mapped_column(ForeignKey("max_users.id"),nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),default=lambda:datetime.now(timezone.utc),nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),default=lambda:datetime.now(timezone.utc),nullable=False)
+
+
+class LibraryTag(Base):
+    __tablename__ = "max_library_tags"
+    prompt_id: Mapped[int] = mapped_column(ForeignKey("max_library_prompts.id",ondelete="CASCADE"),primary_key=True)
+    tag: Mapped[str] = mapped_column(String(40),primary_key=True,index=True)
+
+
+class LibraryReaction(Base):
+    __tablename__ = "max_library_reactions"
+    __table_args__ = (CheckConstraint("kind IN ('like','use')",name="ck_library_reaction_kind"),)
+    prompt_id: Mapped[int] = mapped_column(ForeignKey("max_library_prompts.id",ondelete="CASCADE"),primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8),primary_key=True)
+
+
 class Store:
     def __init__(self, database_url: str):
         if not database_url or not database_url.startswith(("sqlite://", "postgresql+psycopg://")):

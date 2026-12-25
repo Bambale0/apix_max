@@ -163,3 +163,35 @@ test("native repeat opens from a deep link without spending and waits for exact 
   expect(submitted[0]).toMatchObject({recipe_key:recipe,reference_ids:[],quote_revision:1,quoted_minor:100});
   expect(submitted[0]).not.toHaveProperty("prompt");
 });
+
+test("approved native library prompt prepares an editable draft without launching generation",async({page})=>{
+  const model={key:"synthetic-image",display_name:"Synthetic QA",credits:1,native_generation:true,available_in_studio:true,modes:["text"],counts:[1],max_refs:0,price_per_output:true};
+  const item={id:101,title:"Synthetic public prompt",model:model.key,native_library:true,status:"approved",prompt_text:"Synthetic approved text",tags:[],likes:0};
+  let used=0,submitted=0;
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false,native_library_enabled:true}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/models/image")return route.fulfill({json:[model]});
+    if(path==="/api/v1/catalog")return route.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:true}});
+    if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/prompts")return route.fulfill({json:{items:[item],total:1}});
+    if(path==="/api/v1/prompts/101")return route.fulfill({json:item});
+    if(path==="/api/v1/prompts/101/use"){used++;return route.fulfill({json:item});}
+    if(path==="/api/v1/generate/image"&&route.request().method()==="POST"){submitted++;return route.fulfill({status:500});}
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/?startapp=prompt_101");
+  const dialog=page.getByRole("dialog",{name:item.title});
+  await expect(dialog).toBeVisible({timeout:15000});
+  expect(used).toBe(0);
+  await dialog.getByRole("button",{name:"Использовать задание",exact:true}).click();
+  await expect(page.getByPlaceholder("Сцена, стиль, свет, движение, детали")).toHaveValue(item.prompt_text);
+  await expect(page.getByPlaceholder("Сцена, стиль, свет, движение, детали")).toBeEditable();
+  expect(used).toBe(1);expect(submitted).toBe(0);
+});

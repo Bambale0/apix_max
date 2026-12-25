@@ -297,6 +297,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const [videoQuoteRefreshing, setVideoQuoteRefreshing] = useState(false);
   const previousBalanceOpen = useRef(false);
   const [remixingId, setRemixingId] = useState<number | null>(null);
+  const [libraryTarget,setLibraryTarget]=useState<number|null>(null);
   const [nativeRepeat,setNativeRepeat]=useState<FeedItem|null>(null);
   const [feedSource, setFeedSource] = useState<FeedSource>("recent");
   const [homeFeedSelection, setHomeFeedSelection] = useState<{ owner: number; item: FeedItem } | null>(null);
@@ -563,6 +564,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         const promptId = Number(target.value);
         const model = bootstrap.imageModels[0];
         if (Number.isInteger(promptId)) {
+          if(bootstrap.user.native_library_enabled){setLibraryTarget(promptId);setActiveTab("library");return;}
           setImageDraft((current) => ({
             ...selectGenerationInputs(current),
             model: current.model || model?.key || "",
@@ -1061,10 +1063,10 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     if (!api || taskBusy) return;
     setTaskBusy(true);
     try {
-      if (task.is_prompt_library) await api.removePrompt(task.id);
-      else await api.savePrompt(task.id);
-      setSelectedTask({ ...task, is_prompt_library: !task.is_prompt_library });
-      toast.success(task.is_prompt_library ? "Промпт убран из библиотеки" : "Промпт добавлен в библиотеку");
+      const result=task.is_prompt_library?await api.removePrompt(task.id):await api.savePrompt(task.id);
+      const marked=typeof result.is_prompt_library==="boolean"?result.is_prompt_library:!task.is_prompt_library;
+      setSelectedTask({ ...task, is_prompt_library: marked });
+      toast.success(task.is_prompt_library ? "Промпт убран из библиотеки" : task.native_generation?(marked?"Промпт отправлен на проверку":"Публикация не подтверждена"):"Промпт добавлен в библиотеку");
       void refreshCore();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Не удалось изменить библиотеку");
@@ -1432,9 +1434,20 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         else patchDraft(target, current => switchDraftModel(current, model));
         setActiveTab(target === "image" ? "photo" : target);
       }} />;
-      if (activeTab === "library") return <LilacLibrary key={data.user.id} api={api} onUse={async (prompt: LibraryPrompt, signal) => {
+      if (activeTab === "library") return <LilacLibrary key={data.user.id} api={api} actorId={data.user.id} moderator={data.user.prompt_moderator} initialPromptId={libraryTarget} onUse={async (prompt: LibraryPrompt, signal) => {
         if (photoQueue.hasPending() || referenceUploadingKind || videoUploadingKind || submitting) throw new Error("Дождитесь завершения текущей операции. Черновики сохранены.");
         const alive = () => !signal.aborted && latestActor.current === data.user.id;
+        if(prompt.native_library){
+          const selectedImage=data.imageModels.find(row=>row.key===prompt.model),selectedVideo=data.videoModels.find(row=>row.key===prompt.model);
+          const chosen=selectedImage||selectedVideo;
+          if(!chosen||!chosen.native_generation)throw new Error("Модель этого задания пока недоступна в MAX.");
+          const target=selectedImage?"image":"video";
+          if(hasDraftInput(target==="image"?imageDraft:videoDraft)||(target==="image"?imageDraft:videoDraft).promptId!==null)throw new Error("Сначала завершите текущий черновик. Материалы сохранены.");
+          const approved=await api.request<LibraryPrompt>(`/prompts/${prompt.id}/use`,{method:"POST",body:"{}",redirect:"error"},signal);
+          if(!approved.native_library||approved.status!=="approved"||approved.model!==chosen.key||!approved.prompt_text?.trim())throw new Error("Промпт больше недоступен.");
+          if(alive()){patchDraft(target,current=>({...switchDraftModel(current,chosen),promptId:null,prompt:approved.prompt_text!,sourceTitle:approved.title}));setActiveTab(target==="image"?"photo":"video");setLibraryTarget(null);}
+          return;
+        }
         if (prompt.tags?.some(tag => tag.trim().toLowerCase() === "trend")) {
           const trend = await api.request<TrendItem>(`/trends/${prompt.id}`, {}, signal);
           if (!trend || trend.id !== prompt.id || !["image", "video"].includes(trend.kind)) throw new Error("Этот тренд сейчас недоступен.");
