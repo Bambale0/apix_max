@@ -17,6 +17,7 @@ from .bot import parse_command, reply_payload
 from .catalog import Catalog, CatalogConflict, CatalogDenied, PriceChange
 from .wallet import Wallet, InsufficientCredits, WalletConflict
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
+from .feed import FeedService, FeedError, FeedMissing, FeedDisabled
 from .media import MediaStore, MediaMissing, MediaError, Output
 from .db import Store, User, MediaObject, profile
 
@@ -46,13 +47,14 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
     wallet = Wallet(store)
     generations = GenerationService(store, enabled=generation_enabled)
     media = MediaStore(store)
+    feed = FeedService(store,enabled=publication_enabled)
     app = FastAPI(title="APIX MAX", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -109,7 +111,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     @app.get("/api/v1/capabilities")
     def capabilities(_user: User = Depends(current_user)):
         return {"platform": "max", "generation": generation_enabled, "payments": False,
-                "feed_publication": False, "notifications": False}
+                "feed_publication": publication_enabled, "notifications": False}
 
     @app.get("/api/v1/wallet/ledger")
     def user_ledger(limit: int = Query(default=100, ge=1, le=100), user: User = Depends(current_user)):
@@ -146,16 +148,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/history")
     def history(limit: int = Query(default=100, ge=1, le=100), offset: int = Query(default=0, ge=0, le=100000), user: User = Depends(current_user)):
-        return generations.history(user.id, limit, offset)
+        return feed.enrich(user.id,generations.history(user.id, limit, offset))
 
     @app.get("/api/v1/generations/{job_id}")
     def get_generation(job_id: int, user: User = Depends(current_user)):
-        try: return generations.get(user.id, job_id)
+        try: return feed.enrich(user.id,[generations.get(user.id, job_id)])[0]
         except GenerationMissing: raise HTTPException(404, "Задача не найдена") from None
 
     @app.get("/api/v1/generation-intents/{request_key}")
     def lookup_generation(request_key:str,user:User=Depends(current_user)):
-        try:return generations.by_request(user.id,request_key)
+        try:return feed.enrich(user.id,[generations.by_request(user.id,request_key)])[0]
         except (GenerationMissing,ValueError):raise HTTPException(404,"Задача не найдена") from None
 
     @app.post("/api/v1/generate/{kind}/quote")
@@ -231,7 +233,43 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             return download_response(media.get(user.id,ids[index],'result'))
         except (GenerationMissing,MediaMissing):raise HTTPException(404,"Результат не найден") from None
 
+    def feed_call(method,*args):
+        try:return method(*args)
+        except FeedMissing as exc:raise HTTPException(404,str(exc)) from None
+        except FeedDisabled as exc:raise HTTPException(503,str(exc)) from None
+        except FeedError as exc:raise HTTPException(422,str(exc)) from None
+
     @app.get("/api/v1/feed")
+    def list_feed(source:Literal["recent","top_day","top"]="recent",limit:int=Query(default=96,ge=1,le=500),user:User=Depends(current_user)):
+        return feed.list(user.id,source,limit)
+
+    @app.get("/api/v1/me/feed")
+    def my_feed(limit:int=Query(default=96,ge=1,le=500),user:User=Depends(current_user)):
+        return feed.list(user.id,limit=limit,mine=True)
+
+    @app.get("/api/v1/feed/{job_id}")
+    def read_feed(job_id:int,user:User=Depends(current_user)):
+        return feed_call(feed.item,user.id,job_id)
+
+    @app.post("/api/web/feed/generations/{job_id}/publish")
+    def publish_feed(job_id:int,user:User=Depends(current_user)):
+        return feed_call(feed.publish,user.id,job_id)
+
+    @app.post("/api/v1/feed/{job_id}/remove")
+    def remove_feed(job_id:int,user:User=Depends(current_user)):
+        return feed_call(feed.remove,user.id,job_id)
+
+    @app.post("/api/v1/feed/{job_id}/like")
+    def like_feed(job_id:int,user:User=Depends(current_user)):
+        return feed_call(feed.like,user.id,job_id)
+
+    @app.get("/api/v1/feed-media/{key}/{index}")
+    def public_output(key:str,index:int):
+        row=feed_call(feed.media_at,key,index)
+        return Response(content=row.data,media_type=row.content_type,headers={
+            "X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox",
+            "Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+
     @app.get("/api/v1/trends")
     @app.get("/api/v1/plans")
     @app.get("/api/v1/payment-methods")

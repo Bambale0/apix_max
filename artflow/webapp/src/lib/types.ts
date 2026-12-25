@@ -125,6 +125,8 @@ export interface GenerationTask {
 }
 
 export interface FeedItem {
+  native_generation?: boolean;
+  repeat_available?: boolean;
   id: number;
   model: string;
   gen_type?: string;

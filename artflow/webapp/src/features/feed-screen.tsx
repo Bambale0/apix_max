@@ -540,8 +540,8 @@ function FeedScreen({
                         {typeof item.shares_count === "number" && Number.isInteger(item.shares_count) && item.shares_count >= 0 ? <span className="feed-card-stat" aria-label={`Поделились: ${item.shares_count}`}><Share2 aria-hidden="true" /><span>{item.shares_count}</span></span> : null}
                         <RepeatCount count={item.remixes} className="feed-card-repeat-count" />
                       </div>
-                      <button type="button" className="apix-focus-ring feed-card-repeat" disabled={remixing} onClick={(event) => { event.stopPropagation(); onRemix(item, mediaUrls[0]); }}>
-                        <Repeat2 aria-hidden="true" className={cn(remixing && "animate-spin")} /><span>{remixing ? "Запуск" : "Повторить"}</span>
+                      <button type="button" className="apix-focus-ring feed-card-repeat" disabled={remixing || item.repeat_available===false} onClick={(event) => { event.stopPropagation(); onRemix(item, mediaUrls[0]); }}>
+                        <Repeat2 aria-hidden="true" className={cn(remixing && "animate-spin")} /><span>{item.repeat_available===false?"Повтор готовится":remixing ? "Запуск" : "Повторить"}</span>
                       </button>
                     </div>
                   </Card>
@@ -713,10 +713,10 @@ function MediaViewer({
               {viewer.urls.map((item, index) => <button key={item} type="button" className="apix-focus-ring" aria-pressed={index === viewer.index} aria-label={`Открыть вариант ${index + 1}`} onClick={() => onChangeIndex(index)}><span aria-hidden="true">{index + 1}</span></button>)}
             </div>
           ) : null}
-          <Button className="feed-viewer-repeat" disabled={remixing} onClick={() => onRemix(viewer.item, url)}>
-            <Repeat2 aria-hidden="true" className={cn(remixing && "animate-spin")} />{remixing ? "Запуск повтора" : "Повторить эту работу"}
+          <Button className="feed-viewer-repeat" disabled={remixing || viewer.item.repeat_available===false} onClick={() => onRemix(viewer.item, url)}>
+            <Repeat2 aria-hidden="true" className={cn(remixing && "animate-spin")} />{viewer.item.repeat_available===false?"Повтор готовится":remixing ? "Запуск повтора" : "Повторить эту работу"}
           </Button>
-          {(!viewer.item.gen_type || ["image", "video"].includes(viewer.item.gen_type)) && <ChannelShareButton generationId={viewer.item.id} className="feed-viewer-repeat" />}
+          {!viewer.item.native_generation && (!viewer.item.gen_type || ["image", "video"].includes(viewer.item.gen_type)) && <ChannelShareButton generationId={viewer.item.id} className="feed-viewer-repeat" />}
         </footer>
       </div>
     </div>

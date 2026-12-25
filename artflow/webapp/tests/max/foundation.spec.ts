@@ -86,3 +86,43 @@ test("native image studio uses a server-confirmed intent, not the legacy submiss
   expect(submitted[0]).toMatchObject({model:model.key,prompt:"Synthetic QA prompt",quoted_minor:100,quote_revision:1,mode:"text",reference_ids:[]});
   expect(submitted[0].request_key).toMatch(/^[a-f0-9-]{36}$/);
 });
+
+test("native result publication requires explicit confirmation and can be removed", async ({page}) => {
+  let published=false;
+  const mutations: string[]=[];
+  const id=101;
+  const job=()=>({id,model:"synthetic-image",gen_type:"image",status:"done",native_generation:true,
+    publication_allowed:true,is_public_feed:published,prompt:"Synthetic private work",
+    result_url:"/api/v1/media/00000000-0000-4000-8000-000000000001",created_at:new Date().toISOString()});
+  await page.route("https://st.max.ru/js/max-web-app.js", r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/catalog")return route.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:false}});
+    if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/history")return route.fulfill({json:[job()]});
+    if(path===`/api/v1/generations/${id}`)return route.fulfill({json:job()});
+    if(path===`/api/web/feed/generations/${id}/publish`){
+      mutations.push("publish");published=true;return route.fulfill({json:{is_public_feed:true}});
+    }
+    if(path===`/api/v1/feed/${id}/remove`){
+      mutations.push("remove");published=false;return route.fulfill({json:{is_public_feed:false}});
+    }
+    if(path.startsWith("/api/v1/media/"))return route.fulfill({status:404});
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:/Synthetic private work/}).click();
+  await page.getByRole("button",{name:"Опубликовать",exact:true}).click();
+  expect(mutations).toEqual([]);
+  await page.getByRole("button",{name:"Подтвердить публикацию",exact:true}).click();
+  await expect.poll(()=>mutations).toEqual(["publish"]);
+  await page.getByRole("button",{name:"Убрать из ленты",exact:true}).click();
+  await expect.poll(()=>mutations).toEqual(["publish","remove"]);
+});

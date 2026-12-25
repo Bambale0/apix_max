@@ -155,6 +155,20 @@ class MediaObject(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
+class FeedPublication(Base):
+    __tablename__ = "max_feed_publications"
+    generation_id: Mapped[int] = mapped_column(ForeignKey("max_generation_jobs.id"),primary_key=True)
+    public_key: Mapped[str] = mapped_column(String(36),unique=True,nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),default=lambda: datetime.now(timezone.utc),nullable=False)
+
+
+class FeedLike(Base):
+    __tablename__ = "max_feed_likes"
+    generation_id: Mapped[int] = mapped_column(ForeignKey("max_feed_publications.generation_id",ondelete="CASCADE"),primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),default=lambda: datetime.now(timezone.utc),nullable=False)
+
+
 class Store:
     def __init__(self, database_url: str):
         if not database_url or not database_url.startswith(("sqlite://", "postgresql+psycopg://")):

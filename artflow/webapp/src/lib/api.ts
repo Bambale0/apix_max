@@ -121,6 +121,8 @@ function feedItemFromPublicPayload(payload: unknown): FeedItem | null {
 
   return {
     id,
+    native_generation: item.native_generation===true,
+    repeat_available: item.repeat_available===false?false:undefined,
     model: String(item.model || ""),
     gen_type: String(item.gen_type || item.type || ""),
     source_has_video_reference: typeof item.source_has_video_reference === "boolean" ? item.source_has_video_reference : null,
