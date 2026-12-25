@@ -2,7 +2,7 @@
 
 The source prompt remains private and original source files are never reused.
 The direct publication and initial creator are recorded atomically with the job;
-a repeat of a repeat inherits the root creator. No commission policy is assumed.
+a repeat of a repeat inherits the root creator. Reward terms snapshot at admission only.
 """
 import hashlib
 import json
@@ -11,6 +11,7 @@ from sqlalchemy import select
 from .db import CatalogModel, FeedPublication, GenerationJob, MediaObject, User
 from .generation import GenerationInput, GenerationService, SubmitInput, GenerationError, GenerationDisabled
 from .wallet import validate_key
+from .feed_rewards import FeedRewardService
 
 
 class RepeatInput(BaseModel):
@@ -47,10 +48,11 @@ def source_eligible(s,job):
 
 
 class RepeatService:
-    def __init__(self,store,generation:GenerationService,*,enabled=False):
+    def __init__(self,store,generation:GenerationService,*,enabled=False,reward_admission_enabled=False):
         self.store=store
         self.generation=generation
         self.enabled=enabled
+        self.rewards=FeedRewardService(store,admission_enabled=reward_admission_enabled)
 
     def _source(self,s,job_id,recipe_key=None,*,lock=False):
         if not self.enabled or not self.generation.enabled:
@@ -106,11 +108,15 @@ class RepeatService:
             prior=self.generation.prior_in(s,actor,request.request_key,fingerprint)
             if prior is not None:
                 return self.generation._view(prior)
-            job,_=self._source(s,job_id,request.recipe_key,lock=True)
+            job,published=self._source(s,job_id,request.recipe_key,lock=True)
+            prior=self.generation.prior_in(s,actor,request.request_key,fingerprint)
+            if prior is not None:return self.generation._view(prior)
             params=self._input(job,request)
             self._validate_new_refs(s,actor,params)
             submit=SubmitInput(**params.model_dump(),request_key=request.request_key,
                 quote_revision=request.quote_revision,quoted_minor=request.quoted_minor)
-            return self.generation.admit_in(s,actor,job.kind,submit,params.model_dump(mode='json'),fingerprint,
+            result=self.generation.admit_in(s,actor,job.kind,submit,params.model_dump(mode='json'),fingerprint,
                 attribution={'repeat_source_id':job.id,'root_source_id':job.root_source_id or job.id,
                              'root_author_id':job.root_author_id or job.user_id})
+            self.rewards.stage_in(s,s.get(GenerationJob,result["id"]),job,published)
+            return result

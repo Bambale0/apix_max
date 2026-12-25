@@ -476,6 +476,51 @@ class GenerationJob(Base):
     poll_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class FeedRewardPolicy(Base):
+    __tablename__="max_feed_reward_policy"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    revision:Mapped[int]=mapped_column(Integer,nullable=False)
+    enabled:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    reward_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    __table_args__=(CheckConstraint("reward_minor >= 0",name="ck_max_feed_reward_policy_amount"),)
+
+
+class FeedRewardPolicyChange(Base):
+    __tablename__="max_feed_reward_policy_changes"
+    revision:Mapped[int]=mapped_column(Integer,primary_key=True)
+    actor_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False)
+    before:Mapped[dict]=mapped_column(JSON,nullable=False)
+    after:Mapped[dict]=mapped_column(JSON,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class FeedRewardIntent(Base):
+    __tablename__="max_feed_reward_intents"
+    __table_args__=(CheckConstraint("amount_minor > 0 AND remixer_id != author_id",name="ck_max_feed_reward_intent"),)
+    generation_id:Mapped[int]=mapped_column(ForeignKey("max_generation_jobs.id"),primary_key=True)
+    source_id:Mapped[int]=mapped_column(ForeignKey("max_generation_jobs.id"),nullable=False)
+    root_id:Mapped[int]=mapped_column(ForeignKey("max_generation_jobs.id"),nullable=False)
+    author_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    remixer_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False)
+    publication_key:Mapped[str]=mapped_column(String(36),nullable=False)
+    policy_revision:Mapped[int]=mapped_column(Integer,nullable=False)
+    amount_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    status:Mapped[str]=mapped_column(String(16),nullable=False,index=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    settled_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+
+
+class FeedRewardPayout(Base):
+    __tablename__="max_feed_reward_payouts"
+    generation_id:Mapped[int]=mapped_column(ForeignKey("max_feed_reward_intents.generation_id"),primary_key=True)
+    amount_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    credits_spent_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    balance_after_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    debt_after_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    __table_args__=(CheckConstraint("amount_minor > 0 AND credits_spent_minor > 0 AND balance_after_minor >= 0 AND debt_after_minor >= 0",name="ck_max_feed_reward_payout"),)
+
+
 class MediaObject(Base):
     __tablename__ = "max_media_objects"
     __table_args__ = (CheckConstraint("purpose IN ('reference','result')", name="ck_media_purpose"),

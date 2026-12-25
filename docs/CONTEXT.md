@@ -66,3 +66,10 @@ Isolated HMAC v3 signed normalized inbox, replay/identity dedup, paid
 confirmation fence, independent read-only payment-intent corroboration, exact
 full-only settlement. Unresolved partial/disputes remain review holds, not
 fabricated reversals. No live registration, money or server action.
+
+### Feed author rewards
+Independent source-derived 500-kopek default and audited policy, immutable
+repeat admission intent referencing the original root creator, exactly-once
+local terminal captured-payment settlement into the common referral balance.
+No self/curated/failed/free payout, no private remixer identity disclosed.
+Real reward admission and worker disabled pending funding/anti-fraud review.

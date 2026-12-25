@@ -81,3 +81,29 @@ and return unused reserve, but cannot approve during a dispute. A pending
 notice does not alter commission or wallet totals; a verified full receipt
 settles through the cumulative reversal ledger. No transfer or external
 provider action occurs in tests.
+
+## Original feed author bonus
+The source c310c499 artflow/db/repository.py feed_remix_royalty_rub and
+credit_feed_remix_payout award a fixed configured RUB amount for positive
+credits spent, not the older 5% credit royalty function. Source
+artflow/scripts/backfill_feed_remix_payouts.py qualifies completed, charged,
+non-self feed repeats, with one payout per generation. Source default
+FEED_REMIX_REWARD_RUB is 5 RUB; MAX stores 500 kopecks, with independent
+revisioned audited reward terms. As requested, MAX attributes to the original
+root prompt author, never the derivative publisher. Direct self repeats,
+original-author self repeats and curated-trend-derived chains are excluded.
+The private accepted public recipe ID, root/author, generation and policy
+terms are snapshotted at admission; revocation or later tariff changes do
+not rewrite accepted intents. A separate local terminal settlement worker
+requires successful result metadata, exact captured positive reservation
+and original debit ledger, or skips/reviews without affecting generation.
+A unique payout per job updates the same debt-aware referral account, in
+the same database transaction. The owner sees reward total and original work
+ID, not remixer identity or another user's private generation ID.
+Cashout still uses the shared balance with existing debt/dispute fences.
+The source only requires credits spent; this does NOT establish cash-funded
+credit provenance or sufficient product margin. Do not activate real
+admission until anti-abuse, funding and payout policy review. Real admission
+is hard-closed, and the one-shot worker is independently disabled default.
+No automatic real-generation, bank transfer, migration of source user
+balances or server deployment.

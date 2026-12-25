@@ -473,3 +473,44 @@ def test_pg_lava_signed_notice_serializes_paid_confirmation(monkeypatch):
         assert run_worker(store,original(store,invoice['id']),merchant)[0]=='prepaid_review'
     assert Wallet(store).balance(d)==0
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_feed_reward_concurrent_exact_once(monkeypatch):
+    from test_feed_rewards import enable,repeat,completed_provider
+    from apix_max.db import CatalogModel,GenerationJob,FeedRewardPayout,ReferralAccount
+    from apix_max.generation import GenerationService,SubmitInput
+    from apix_max.feed import FeedService
+    from apix_max.repeat import RepeatService
+    from apix_max.feed_rewards import FeedRewardService
+    from sqlalchemy import select,func
+    parsed=urlparse(URL)
+    assert parsed.hostname in ('localhost','127.0.0.1') and parsed.path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    config=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    config.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(config,'head')
+    store=Store(URL);key='pg-feed-reward-'+uuid.uuid4().hex;wallet=Wallet(store)
+    with store.transaction() as s:
+        a=store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'Synthetic','',None,'ru')).id
+        b=store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'Synthetic','',None,'ru')).id
+        s.add(CatalogModel(key=key,kind='image',enabled=True,revision=1,contract={
+            'display_name':'Synthetic test','credits_minor':100,'generation':{'verified':True,'modes':['text'],
+            'counts':[1],'max_prompt':1000,'max_refs':0,'reference_kinds':[],'pricing':'fixed'}}))
+    wallet.credit(a,'seed',1000);wallet.credit(b,'seed',1000)
+    gen=GenerationService(store,enabled=True);feed=FeedService(store,enabled=True);enable(store,a)
+    root=gen.submit(a,'image',SubmitInput(model=key,prompt='synthetic',request_key='root',quote_revision=1,quoted_minor=100))
+    with store.transaction() as s:s.get(GenerationJob,root['id']).status='submitting'
+    assert gen._settle(root['id'],'submitting',completed_provider().outcome);feed.publish(a,root['id'])
+    repeat_service=RepeatService(store,gen,enabled=True,reward_admission_enabled=True)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        ids=list(pool.map(lambda _:repeat(repeat_service,b,root['id'],'same')['id'],range(8)))
+    assert len(set(ids))==1 and wallet.balance(b)==900
+    with store.transaction() as s:s.get(GenerationJob,ids[0]).status='submitting'
+    assert gen._settle(ids[0],'submitting',completed_provider().outcome)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        states=list(pool.map(lambda _:FeedRewardService(store).settle_once(enabled=True),range(8)))
+    assert states.count('earned')==1
+    with store.transaction() as s:
+        assert s.get(ReferralAccount,a).balance_minor==500
+        assert s.scalar(select(func.count(FeedRewardPayout.generation_id)).where(FeedRewardPayout.generation_id==ids[0]))==1
+    store.engine.dispose()
