@@ -286,7 +286,7 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
   await page.getByRole("button",{name:/Оживить фото/}).first().click();
   await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Сцена @Image 1 @Video 1 @Audio 1");
   await page.getByLabel("Режим HappyWan").selectOption("reference");
-  await expect(page.getByRole("option",{name:/редактирование видео/})).toBeDisabled();
+  await expect(page.getByRole("option",{name:/редактирование видео/})).toHaveAttribute("disabled","");
   await page.getByLabel("Загрузить фото HappyWan").setInputFiles({name:"ref.png",mimeType:"image/png",buffer:Buffer.from("synthetic image")});
   await expect(page.getByText("@Image 1",{exact:true})).toBeVisible();
   await page.getByLabel("Загрузить видео HappyWan").setInputFiles({name:"ref.mp4",mimeType:"video/mp4",buffer:Buffer.from("synthetic video")});
