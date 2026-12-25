@@ -110,3 +110,46 @@ def test_callback_answer_transport_no_retry_and_rate_limit(env):
         assert drain_once(store,client,token='synthetic',enabled=True)=='sent'
         assert drain_once(store,client,token='synthetic',enabled=True)=='rate_limited'
     assert len(calls)==1
+
+def test_native_topup_bot_and_miniapp_share_one_invoice(tmp_path):
+    from apix_max.db import CreditPlan,PaymentBinding,PaymentInvoice
+    from apix_max.payments import PaymentService
+    from test_payments import Adapter,proof,due
+    url='sqlite:///'+str(tmp_path/'pay-bot.db');store=Store(url);store.initialize_local_schema()
+    with store.transaction() as s:
+        uid=store.get_or_create(s,Identity(1,'QA','',None,'ru')).id
+        s.add(CreditPlan(key='pay-test',label='15',credits_minor=1500,price_rub_minor=15050,enabled=True,position=1));s.flush()
+        s.add(PaymentBinding(plan_key='pay-test',provider='lava',merchant_ref='synthetic',offer_id=str(uuid4()),
+            product_name='Synthetic product',offer_name='Synthetic offer',enabled=True))
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,bot_flows_enabled=True,payments_enabled=True,payment_merchant_ref='synthetic')) as c:
+        env=(store,uid,c);plans=send(env,message('/topup'))
+        assert 'Выберите пакет' in plans['text']
+        chosen=send(env,callback(choose(plans,'15.00 кр. · 150.50 ₽')))
+        assert 'email' in chosen['text']
+        assert 'корректный' in send(env,message('wrong email'))['text']
+        confirmed=send(env,message('Buyer@example.test'))
+        assert 'buyer@example.test' not in confirmed['text'].lower()
+        assert 'Подтвердите' in confirmed['text']
+        with store.transaction() as s:assert s.scalar(select(func.count(PaymentInvoice.id)))==0
+        confirm=callback(choose(confirmed,'Создать счёт'))
+        assert 'Счёт в очереди' in send(env,confirm)['text']
+        assert send(env,confirm) is None
+        assert 'устарела' in send(env,callback(choose(confirmed,'Создать счёт')))['text']
+        invoice=c.get('/api/v1/payments/active',headers=auth(1)).json()
+        assert invoice['status']=='pending_create' and invoice['credits_minor']==1500
+        assert c.get('/api/v1/payments/invoices/'+invoice['id'],headers=auth(2)).status_code==404
+        with store.transaction() as s:
+            state=s.get(BotFlowState,uid).data
+            assert 'email' not in state and s.scalar(select(func.count(PaymentInvoice.id)))==1
+        svc=PaymentService(store,enabled=True,merchant_ref='synthetic');adapter=Adapter()
+        assert svc.create_once(adapter)=='awaiting_payment'
+        status=send(env,message('/balance'))
+        assert 'https://checkout.example.test/pay' in status['text']
+        assert 'Отменить неотправленный счёт' not in [b['text'] for row in status['attachments'][0]['payload']['buttons'] for b in row]
+        adapter.result=proof(store,invoice['id'],adapter.external);due(store,invoice['id'])
+        assert svc.reconcile_once(adapter)=='paid'
+        checked=send(env,callback(choose(status,'Проверить оплату')))
+        assert 'Оплата подтверждена' in checked['text'] and 'https://checkout' not in checked['text']
+        assert Wallet(store).balance(uid)==1500
+        assert c.get('/api/v1/payments/active',headers=auth(1)).json() is None
+    store.engine.dispose()

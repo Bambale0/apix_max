@@ -28,3 +28,18 @@ for unknown creates where it is necessary for narrow recovery. No provider JSON
 or card details are persisted. Before activation review retention, merchant
 configuration, checkout URL host and live test separately. Native checkout UI,
 other payment methods, referrals and operational worker wiring are subsequent work.
+
+## Checkout UI and text bot
+Both surfaces use the same owner-bound invoice and wallet. Mini App asks for
+an exact fresh quote and real email, saves only an actor-scoped request UUID
+before submission, restores by active invoice/request key, and never opens
+a checkout without a separate deliberate tap. The status/amount are read from
+the backend; terminal paid triggers wallet refresh, not a balance heuristic.
+A failed/missing lookup never clears an uncertain request identity.
+The text bot can suspend and resume an existing generation draft: /topup or
+/balance, choose package, enter email, confirm exact amount, check status.
+The email is not echoed; it is removed from the bot draft after submit/exit,
+and expired confirmation is rejected and scrubbed on next bot activity.
+No real messages or payment links were sent during testing. The provider
+worker is still separately disabled. A periodic abandoned-draft email
+purge and actual provider/merchant/host verification remain before activation.

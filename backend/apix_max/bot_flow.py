@@ -27,8 +27,10 @@ def menu(username,credits,notice=''):
     text=('APIX MAX · текстовый бот\nБаланс: '+balance(credits)+'\nВыберите раздел.'+('\n'+notice if notice else ''))
     return body(text,[[button(label,'apix:menu:'+kind) for kind,label in MENU.items()],[button('Мои работы','apix:menu:works'),button('Баланс','apix:menu:balance')]],username)
 
+from .payments import PaymentQuote, PaymentSubmit, PaymentError, email_address, now
+
 class BotFlow:
-    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False):self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled
+    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None):self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments
     def _active(self,s,kind):
         if not self.generation.enabled:return []
         result=[]
@@ -57,6 +59,7 @@ class BotFlow:
         if not d:return menu(self.username,credits,notice)
         prefix=(notice+'\n') if notice else ''
         step=d['step']
+        if step=='payment':return body(prefix+'Пополнение: откройте актуальный счёт кнопкой.',[[button('Баланс','apix:menu:balance')],[self._control(d,'pay_exit','Назад')]],self.username)
         if step=='model':
             rows=[[self._control(d,'model:'+str(i),item['label'])] for i,item in enumerate(d['models'])]
             pages=[]
@@ -83,7 +86,7 @@ class BotFlow:
             q=d['quote']
             billable=f"\nК оплате: {q['billable_us']/1000000:g} сек." if q.get('billable_us') is not None else ''
             summary=', '.join(f"{FIELDS[k]}: {v}" for k,v in d['params'].items())
-            rows=[[self._control(d,'confirm','Запустить')]] if q['can_run'] else []
+            rows=[[self._control(d,'confirm','Запустить')]] if q['can_run'] else [[button('Пополнить баланс','apix:menu:balance')]]
             return body(prefix+f"{d['label']}\n{summary}\nПромпт: {len(d['prompt'])} символов\nСтоимость: {money(q['minor'])}{billable}\nБаланс: {balance(credits)}\nПроверьте параметры. Без подтверждения задача не уйдёт.",
                 rows+[[self._control(d,'edit','Изменить промпт')],[self._control(d,'quote','Обновить цену')],self._cancel_row(d)],self.username)
         return menu(self.username,credits,'Черновик недоступен. Используйте /cancel.')
@@ -227,12 +230,106 @@ class BotFlow:
                 if state=='blocked':rows.insert(0,[button('Повторить подготовку','apix:deliver:'+raw)])
             elif row.status=='done':rows.insert(0,[button('Получить в MAX','apix:deliver:'+raw)])
         return body(content,rows,self.username)
+    def _pay_amount(self,q):
+        return f"{balance(q['credits_minor'])} · {q['price_rub_minor']//100}.{q['price_rub_minor']%100:02d} ₽"
+
+    def _pay_begin(self,s,user,d,notice=''):
+        resume=d.get('resume',{}) if d.get('step')=='payment' else d
+        active=self.payments.active_in(s,user.id) if self.payments else None
+        plans=self.payments.plans_in(s) if self.payments else []
+        if active:
+            state=self._state('payment',resume=resume,pay_step='invoice',invoice_id=active['id'])
+            return state,self._pay_view(state,user,active,notice)
+        if not plans:return resume,self._render(resume,user.credits_minor,'Пополнение пока недоступно. Баланс: '+balance(user.credits_minor))
+        state=self._state('payment',resume=resume,pay_step='plans',plans=plans[:20])
+        return state,self._pay_view(state,user,None,notice)
+
+    def _pay_view(self,d,user,invoice=None,notice=''):
+        prefix=notice+'\n' if notice else ''
+        rows=[];step=d.get('pay_step')
+        if invoice:
+            labels={'pending_create':'Счёт в очереди','creating':'Создаём счёт','awaiting_payment':'Ожидает оплаты',
+                'unknown_create':'Создание проверяется. Не оплачивайте повторно.','unknown_payment':'Оплата проверяется. Не оплачивайте повторно.',
+                'paid':'Оплата подтверждена','failed':'Оплата не прошла','cancelled':'Счёт отменён','expired':'Неотправленный счёт просрочен'}
+            text=labels.get(invoice['status'],'Статус проверяется')+'\n'+self._pay_amount(invoice)+'\nСчёт: '+invoice['id']
+            if invoice['checkout_url']:
+                # Only the server-validated, unexpired URL for this owner's invoice.
+                text+='\nОплата: '+invoice['checkout_url']
+            rows.append([self._control(d,'pay_check','Проверить оплату')])
+            if invoice['can_cancel']:rows.append([self._control(d,'pay_cancel','Отменить неотправленный счёт')])
+            if not invoice['active']:rows.append([self._control(d,'pay_new','Выбрать пакет')])
+        elif step=='plans':
+            text='Выберите пакет. Счёт создаётся только после подтверждения.'
+            rows=[[self._control(d,'pay_plan:'+str(i),self._pay_amount(q))] for i,q in enumerate(d['plans'])]
+        elif step=='email':
+            text=self._pay_amount(d['quote'])+'\nПришлите email для чека. Он не будет повторён в сообщении.'
+        elif step=='confirm':
+            text=self._pay_amount(d['quote'])+'\nEmail принят. Подтвердите создание счёта. Это ещё не оплата.'
+            rows=[[self._control(d,'pay_submit','Создать счёт')],[self._control(d,'pay_edit','Изменить email')]]
+        else:text='Проверьте актуальный счёт.'
+        return body(prefix+'Баланс: '+balance(user.credits_minor)+'\n'+text,rows+[[self._control(d,'pay_exit','Назад')]],self.username)
+
+    def _pay_handle(self,s,user,event,d):
+        name=event.name;value=event.value
+        if name in ('/cancel','/menu','/start','/resume'):
+            resume=d.get('resume',{})
+            return resume,self._render(resume,user.credits_minor,'Черновик оплаты закрыт. Уже созданный счёт остаётся действующим.')
+        if name in ('/balance','/topup') or (name=='callback' and value=='apix:menu:balance'):
+            return self._pay_begin(s,user,d)
+        if name=='text' and d.get('pay_step')=='email':
+            try:email=email_address(value)
+            except PaymentError:return d,self._pay_view(d,user,None,'Укажите корректный email.')
+            d=self._rotate(d,pay_step='confirm',email=email,email_until=int(now().timestamp())+600)
+            return d,self._pay_view(d,user)
+        if name!='callback':
+            return d,self._render(d,user.credits_minor,'Завершите пополнение или нажмите Назад.')
+        parts=value.split(':')
+        if len(parts)<3 or parts[1]!=d.get('nonce'):return d,self._render(d,user.credits_minor,'Кнопка устарела.')
+        action=parts[2]
+        if action=='pay_exit':
+            resume=d.get('resume',{})
+            return resume,self._render(resume,user.credits_minor,'Пополнение закрыто. Созданные счета сохраняются.')
+        if action=='pay_new':return self._pay_begin(s,user,d)
+        if action=='pay_plan' and d.get('pay_step')=='plans' and len(parts)==4 and parts[3].isdigit() and 0<=int(parts[3])<len(d['plans']):
+            selected=d['plans'][int(parts[3])]
+            try:fresh=self.payments.quote_in(s,PaymentQuote(plan_key=selected['plan_key'],provider=selected['provider']))
+            except PaymentError:return self._pay_begin(s,user,d,'Пакет больше недоступен.')
+            d=self._rotate(d,pay_step='email',quote=fresh,request_key=str(uuid4()),plans=[])
+            return d,self._pay_view(d,user,None,'Условия обновлены.' if fresh['quote']!=selected['quote'] else '')
+        if action=='pay_edit' and d.get('pay_step')=='confirm':
+            d=self._rotate(d,pay_step='email',email=None,email_until=0)
+            return d,self._pay_view(d,user)
+        if action=='pay_submit' and d.get('pay_step')=='confirm':
+            if not d.get('email') or d.get('email_until',0)<int(now().timestamp()):
+                d=self._rotate(d,pay_step='email',email=None,email_until=0)
+                return d,self._pay_view(d,user,None,'Срок подтверждения истёк.')
+            quote=d['quote']
+            try:
+                # The event claim, invoice insertion and reply commit atomically.
+                with s.begin_nested():
+                    invoice=self.payments.submit_in(s,user.id,PaymentSubmit(plan_key=quote['plan_key'],provider=quote['provider'],
+                        email=d['email'],request_key=d['request_key'],quote=quote['quote'],credits_minor=quote['credits_minor'],price_rub_minor=quote['price_rub_minor']))
+            except (PaymentError,ValueError):
+                return self._pay_begin(s,user,d,'Счёт не создан по этим условиям. Проверьте актуальный пакет или текущий счёт.')
+            state=self._state('payment',resume=d.get('resume',{}),pay_step='invoice',invoice_id=invoice['id'])
+            return state,self._pay_view(state,user,invoice)
+        if action in ('pay_check','pay_cancel') and d.get('pay_step')=='invoice':
+            try:
+                invoice=(self.payments.cancel_in if action=='pay_cancel' else self.payments.get_in)(s,user.id,d['invoice_id'])
+            except PaymentError:return self._pay_begin(s,user,d,'Счёт изменился, проверьте его состояние.')
+            state=self._rotate(d)
+            return state,self._pay_view(state,user,invoice)
+        return d,self._render(d,user.credits_minor,'Кнопка устарела.')
+
     def handle(self,s,user,event,d):
         if d and d.get('input_mode','text')!='text':d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
+        if d.get('step')=='payment':return self._pay_handle(s,user,event,d)
+        if self.payments and (name in ('/balance','/topup') or (name=='callback' and value=='apix:menu:balance')):
+            if self.payments.enabled or self.payments.active_in(s,user.id):return self._pay_begin(s,user,d)
         if name in ('/start','/menu','/resume','/help'):
             return d,self._render(d,credits,'Команды: /photo, /video, /assistant, /works, /status, /cancel.' if name=='/help' else '')
-        if name=='/balance':return d,self._render(d,credits,'Баланс: '+balance(credits))
+        if name in ('/balance','/topup'):return d,self._render(d,credits,'Баланс: '+balance(credits)+' · Пополнение пока недоступно.')
         if name=='/cancel':
             self._cancel_media(s,user,d)
             return {},menu(self.username,credits,'Черновик отменён.')
@@ -304,6 +401,8 @@ class BotFlow:
         s.execute(self.store.insert(BotFlowState).values(user_id=user.id,data={},updated_at=now).on_conflict_do_nothing(index_elements=[BotFlowState.user_id]))
         row=s.scalar(select(BotFlowState).where(BotFlowState.user_id==user.id).with_for_update())
         d=dict(row.data or {})
+        if d.get('step')=='payment' and d.get('pay_step')=='confirm' and d.get('email_until',0)<int(now.timestamp()):
+            d=self._rotate(d,pay_step='email',email=None,email_until=0);row.data=d
         if event.name=='text' and not d:return False
         # A duplicate update must never mutate the draft or create a second job.
         claim=self.store.insert(BotReply).values(event_key=event.event_key,max_user_id=user.max_user_id,payload={},callback_id=event.callback_id,status='pending',created_at=now).on_conflict_do_nothing(index_elements=[BotReply.event_key])

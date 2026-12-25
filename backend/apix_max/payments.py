@@ -97,20 +97,25 @@ class PaymentService:
         return {**values,"quote":signature}
 
     def plans(self):
+        with self.store.transaction() as s:return self.plans_in(s)
+
+    def plans_in(self,s):
         if not self.enabled:return []
-        with self.store.transaction() as s:
-            pairs=s.execute(select(CreditPlan,PaymentBinding).join(PaymentBinding,PaymentBinding.plan_key==CreditPlan.key)
-                .where(PaymentBinding.provider==PROVIDER,CreditPlan.enabled.is_(True),PaymentBinding.enabled.is_(True))
-                .order_by(CreditPlan.position)).all()
-            result=[]
-            for plan,binding in pairs:
-                try:result.append(self._quote(plan,binding))
-                except (PaymentDisabled,ValueError):continue
-            return result
+        pairs=s.execute(select(CreditPlan,PaymentBinding).join(PaymentBinding,PaymentBinding.plan_key==CreditPlan.key)
+            .where(PaymentBinding.provider==PROVIDER,CreditPlan.enabled.is_(True),PaymentBinding.enabled.is_(True))
+            .order_by(CreditPlan.position)).all()
+        result=[]
+        for plan,binding in pairs:
+            try:result.append(self._quote(plan,binding))
+            except (PaymentDisabled,ValueError):continue
+        return result
 
     def quote(self,data):
+        with self.store.transaction() as s:return self.quote_in(s,data)
+
+    def quote_in(self,s,data):
         if data.provider!=PROVIDER:raise PaymentDisabled("Пополнение пока недоступно")
-        with self.store.transaction() as s:return self._quote(s.get(CreditPlan,data.plan_key),s.get(PaymentBinding,(data.plan_key,data.provider)))
+        return self._quote(s.get(CreditPlan,data.plan_key),s.get(PaymentBinding,(data.plan_key,data.provider)))
 
     @staticmethod
     def view(row):
@@ -121,15 +126,19 @@ class PaymentService:
                 "can_cancel":row.status=="pending_create"}
 
     def get(self,user_id,invoice_id):
-        with self.store.transaction() as s:
-            row=s.get(PaymentInvoice,invoice_id)
-            if not row or row.user_id!=user_id:raise PaymentMissing("Счёт не найден")
-            return self.view(row)
+        with self.store.transaction() as s:return self.get_in(s,user_id,invoice_id)
+
+    def get_in(self,s,user_id,invoice_id):
+        row=s.get(PaymentInvoice,invoice_id)
+        if not row or row.user_id!=user_id:raise PaymentMissing("Счёт не найден")
+        return self.view(row)
 
     def active(self,user_id):
-        with self.store.transaction() as s:
-            row=s.scalar(select(PaymentInvoice).where(PaymentInvoice.user_id==user_id,PaymentInvoice.active.is_(True)))
-            return self.view(row) if row else None
+        with self.store.transaction() as s:return self.active_in(s,user_id)
+
+    def active_in(self,s,user_id):
+        row=s.scalar(select(PaymentInvoice).where(PaymentInvoice.user_id==user_id,PaymentInvoice.active.is_(True)))
+        return self.view(row) if row else None
 
     def by_request(self,user_id,key):
         validate_key(key)
@@ -139,44 +148,48 @@ class PaymentService:
             return self.view(row)
 
     def submit(self,user_id,data):
+        with self.store.transaction() as s:return self.submit_in(s,user_id,data)
+
+    def submit_in(self,s,user_id,data):
         validate_key(data.request_key)
         email=email_address(data.email)
         email_hash=digest(email)
         fingerprint=digest(json.dumps([data.plan_key,data.provider,email_hash,data.quote,data.price_rub_minor,data.credits_minor]))
-        with self.store.transaction() as s:
-            prior=s.scalar(select(PaymentInvoice).where(PaymentInvoice.user_id==user_id,PaymentInvoice.request_key==data.request_key))
-            if prior:
-                if prior.fingerprint!=fingerprint:raise PaymentConflict("Счёт изменился")
-                return self.view(prior)
-            if data.provider!=PROVIDER:raise PaymentDisabled("Пополнение пока недоступно")
-            account=s.get(User,user_id)
-            if not account or account.is_blocked:raise PaymentDisabled("Пополнение пока недоступно")
-            # Lock tariff and binding so each accepted quote snapshots one version.
-            plan=s.scalar(select(CreditPlan).where(CreditPlan.key==data.plan_key).with_for_update())
-            binding=s.scalar(select(PaymentBinding).where(PaymentBinding.plan_key==data.plan_key,PaymentBinding.provider==data.provider).with_for_update())
-            quote=self._quote(plan,binding)
-            if (data.quote,data.price_rub_minor,data.credits_minor)!=(quote["quote"],quote["price_rub_minor"],quote["credits_minor"]):
-                raise PaymentConflict("Стоимость изменилась. Подтвердите заново")
-            stamp=now();invoice_id=str(uuid4())
-            claim=self.store.insert(PaymentInvoice).values(id=invoice_id,user_id=user_id,request_key=data.request_key,fingerprint=fingerprint,
-                plan_key=plan.key,label=plan.label,credits_minor=plan.credits_minor,price_rub_minor=plan.price_rub_minor,provider=binding.provider,
-                merchant_ref=binding.merchant_ref,offer_id=binding.offer_id,product_name=binding.product_name,offer_name=binding.offer_name,email=email,email_hash=email_hash,
-                status="pending_create",active=True,created_at=stamp,expires_at=stamp+TTL,next_at=stamp).on_conflict_do_nothing()
-            inserted=s.scalar(claim.returning(PaymentInvoice.id))
-            if inserted:return self.view(s.get(PaymentInvoice,invoice_id))
-            prior=s.scalar(select(PaymentInvoice).where(PaymentInvoice.user_id==user_id,PaymentInvoice.request_key==data.request_key))
-            if prior and prior.fingerprint==fingerprint:return self.view(prior)
-            raise PaymentConflict("У вас уже есть активный счёт")
+        prior=s.scalar(select(PaymentInvoice).where(PaymentInvoice.user_id==user_id,PaymentInvoice.request_key==data.request_key))
+        if prior:
+            if prior.fingerprint!=fingerprint:raise PaymentConflict("Счёт изменился")
+            return self.view(prior)
+        if data.provider!=PROVIDER:raise PaymentDisabled("Пополнение пока недоступно")
+        account=s.get(User,user_id)
+        if not account or account.is_blocked:raise PaymentDisabled("Пополнение пока недоступно")
+        # Lock tariff and binding so each accepted quote snapshots one version.
+        plan=s.scalar(select(CreditPlan).where(CreditPlan.key==data.plan_key).with_for_update())
+        binding=s.scalar(select(PaymentBinding).where(PaymentBinding.plan_key==data.plan_key,PaymentBinding.provider==data.provider).with_for_update())
+        quote=self._quote(plan,binding)
+        if (data.quote,data.price_rub_minor,data.credits_minor)!=(quote["quote"],quote["price_rub_minor"],quote["credits_minor"]):
+            raise PaymentConflict("Стоимость изменилась. Подтвердите заново")
+        stamp=now();invoice_id=str(uuid4())
+        claim=self.store.insert(PaymentInvoice).values(id=invoice_id,user_id=user_id,request_key=data.request_key,fingerprint=fingerprint,
+            plan_key=plan.key,label=plan.label,credits_minor=plan.credits_minor,price_rub_minor=plan.price_rub_minor,provider=binding.provider,
+            merchant_ref=binding.merchant_ref,offer_id=binding.offer_id,product_name=binding.product_name,offer_name=binding.offer_name,email=email,email_hash=email_hash,
+            status="pending_create",active=True,created_at=stamp,expires_at=stamp+TTL,next_at=stamp).on_conflict_do_nothing()
+        inserted=s.scalar(claim.returning(PaymentInvoice.id))
+        if inserted:return self.view(s.get(PaymentInvoice,invoice_id))
+        prior=s.scalar(select(PaymentInvoice).where(PaymentInvoice.user_id==user_id,PaymentInvoice.request_key==data.request_key))
+        if prior and prior.fingerprint==fingerprint:return self.view(prior)
+        raise PaymentConflict("У вас уже есть активный счёт")
 
     def cancel(self,user_id,invoice_id):
-        with self.store.transaction() as s:
-            row=s.get(PaymentInvoice,invoice_id)
-            if not row or row.user_id!=user_id:raise PaymentMissing("Счёт не найден")
-            changed=s.scalar(update(PaymentInvoice).where(PaymentInvoice.id==invoice_id,PaymentInvoice.user_id==user_id,
-                PaymentInvoice.status=="pending_create",PaymentInvoice.external_id.is_(None)).values(status="cancelled",active=False,email=None).returning(PaymentInvoice.id))
-            if not changed:raise PaymentConflict("Счёт уже передан на оплату")
-            s.refresh(row)
-            return self.view(row)
+        with self.store.transaction() as s:return self.cancel_in(s,user_id,invoice_id)
+
+    def cancel_in(self,s,user_id,invoice_id):
+        row=s.get(PaymentInvoice,invoice_id)
+        if not row or row.user_id!=user_id:raise PaymentMissing("Счёт не найден")
+        changed=s.scalar(update(PaymentInvoice).where(PaymentInvoice.id==invoice_id,PaymentInvoice.user_id==user_id,
+            PaymentInvoice.status=="pending_create",PaymentInvoice.external_id.is_(None)).values(status="cancelled",active=False,email=None).returning(PaymentInvoice.id))
+        if not changed:raise PaymentConflict("Счёт уже передан на оплату")
+        s.refresh(row)
+        return self.view(row)
 
     def create_once(self,adapter):
         if not self.enabled or not adapter.enabled or adapter.merchant_ref!=self.merchant_ref:return "disabled"
