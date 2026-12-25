@@ -1,3 +1,4 @@
+import { usePrivateMediaSource } from "@/lib/private-media";
 import { useCallback, useEffect, useState } from "react";
 import { ImageIcon, LoaderCircle, RotateCcw, X } from "lucide-react";
 import type { GenerationDraft, ModelInfo, ReferenceMaterial } from "@/lib/types";
@@ -25,19 +26,21 @@ function photoSource(item: ReferenceMaterial, uploads?: PhotoUploadControls): st
 }
 function Thumbnail({ source, index, onOpen, disabled }: { source: string; index: number; onOpen: () => void; disabled: boolean }) {
   const [broken, setBroken] = useState(false);
-  useEffect(() => setBroken(false), [source]);
+  const preview=usePrivateMediaSource(source);
+  useEffect(() => setBroken(false), [preview]);
   return <button type="button" className="ux2-reference-preview apix-focus-ring" aria-label={`Открыть фото ${index + 1}`}
     disabled={disabled || !source} onClick={onOpen}>
-    {source && !broken ? <img src={source} alt={`Фото ${index + 1}`} referrerPolicy="no-referrer" onError={() => setBroken(true)} /> : <ImageIcon size={26} aria-hidden="true" />}
+    {preview && !broken ? <img src={preview} alt={`Фото ${index + 1}`} referrerPolicy="no-referrer" onError={() => setBroken(true)} /> : <ImageIcon size={26} aria-hidden="true" />}
     {broken && <span>Нет превью</span>}
   </button>;
 }
 
 function PhotoViewer({ source, name, en }: { source: string; name: string; en: boolean }) {
   const [broken, setBroken] = useState(false);
-  useEffect(() => setBroken(false), [source]);
-  return source && !broken
-    ? <img className="ux2-photo-original" src={source} alt={name} referrerPolicy="no-referrer" onError={() => setBroken(true)} />
+  const preview=usePrivateMediaSource(source);
+  useEffect(() => setBroken(false), [preview]);
+  return preview && !broken
+    ? <img className="ux2-photo-original" src={preview} alt={name} referrerPolicy="no-referrer" onError={() => setBroken(true)} />
     : <p className="ux2-inline-notice" role="status">{en ? "Preview could not be opened. The file is kept in your draft." : "Не удалось открыть превью. Файл сохранён в черновике."}</p>;
 }
 

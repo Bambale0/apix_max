@@ -8,17 +8,17 @@ import re
 from typing import Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import Response
-from urllib.parse import quote, unquote
+from fastapi.responses import Response, JSONResponse
+from urllib.parse import quote, unquote, urlsplit
 from pydantic import BaseModel
 from sqlalchemy import select
 from .auth import InvalidLaunch, verify_launch
 from .bot import parse_command, reply_payload
 from .catalog import Catalog, CatalogConflict, CatalogDenied, PriceChange
 from .wallet import Wallet, InsufficientCredits, WalletConflict
-from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, GenerationMissing, Kind
+from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
 from .media import MediaStore, MediaMissing, MediaError, Output
-from .db import Store, User, profile
+from .db import Store, User, MediaObject, profile
 
 
 @dataclass(frozen=True)
@@ -142,7 +142,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     @app.get("/api/v1/models/{kind}")
     def models(kind: Literal["image", "video", "music"], _user: User = Depends(current_user)):
         # Catalog configuration is isolated; generation remains disabled until provider and ledger exist.
-        return store.catalog(kind)
+        return store.catalog(kind) if generation_enabled else []
 
     @app.get("/api/v1/history")
     def history(limit: int = Query(default=100, ge=1, le=100), offset: int = Query(default=0, ge=0, le=100000), user: User = Depends(current_user)):
@@ -152,6 +152,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     def get_generation(job_id: int, user: User = Depends(current_user)):
         try: return generations.get(user.id, job_id)
         except GenerationMissing: raise HTTPException(404, "Задача не найдена") from None
+
+    @app.get("/api/v1/generation-intents/{request_key}")
+    def lookup_generation(request_key:str,user:User=Depends(current_user)):
+        try:return generations.by_request(user.id,request_key)
+        except (GenerationMissing,ValueError):raise HTTPException(404,"Задача не найдена") from None
 
     @app.post("/api/v1/generate/{kind}/quote")
     def generation_quote(kind: Kind, data: GenerationInput, user: User = Depends(current_user)):
@@ -165,11 +170,15 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.post("/api/v1/generate/{kind}", status_code=202)
     def generation_submit(kind: Kind,data:SubmitInput,user:User=Depends(current_user)):
+        def not_admitted(status,code,message):
+            return JSONResponse(status_code=status,content={"error":{"code":code,"message":message,"details":{"admission":"not_admitted"}}})
         try: return generations.submit(user.id,kind,data)
-        except GenerationDisabled as exc:raise HTTPException(503,str(exc)) from None
-        except InsufficientCredits:raise HTTPException(402,"Недостаточно кредитов") from None
+        except GenerationDisabled as exc:return not_admitted(503,"generation_disabled",str(exc))
+        except QuoteChanged as exc:return not_admitted(409,"quote_changed",str(exc))
+        except InsufficientCredits:return not_admitted(402,"insufficient_credits","Недостаточно кредитов")
         except (GenerationConflict, WalletConflict):raise HTTPException(409,"Задача или цена изменилась") from None
-        except (GenerationError,ValueError) as exc:raise HTTPException(422,str(exc)) from None
+        except GenerationError as exc:return not_admitted(422,"invalid_generation",str(exc))
+        except ValueError as exc:raise HTTPException(422,str(exc)) from None
 
     @app.put("/api/v1/media/reference", status_code=201)
     async def upload_reference(request:Request, x_file_name:str=Header(default="", alias="X-File-Name"),user:User=Depends(current_user)):
@@ -187,7 +196,26 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         # Never render an untrusted uploaded document inline. Bytes unchanged.
         return Response(content=row.data,media_type="application/octet-stream",headers={
             "Content-Disposition": "attachment; filename*=UTF-8''"+quote(row.filename,safe=''),
-            "X-Content-Type-Options":"nosniff", "Cache-Control":"private, no-store"})
+            "X-Content-Type-Options":"nosniff", "X-Media-Content-Type":row.content_type, "Cache-Control":"private, no-store"})
+
+    @app.get("/api/web/upload-media/policy")
+    def upload_policy(_user:User=Depends(current_user)):
+        if not generation_enabled:raise HTTPException(503,"Загрузка пока недоступна")
+        return {"image_max_bytes":media.max_bytes,"image_formats":["jpeg","png","webp","gif","bmp"]}
+
+    @app.post("/api/web/upload-media/check")
+    def check_reference(request:Request,data:dict,user:User=Depends(current_user)):
+        raw=data.get('url')
+        if not isinstance(raw,str) or len(raw)>1024:return {"status":"forbidden"}
+        try:parsed=urlsplit(raw)
+        except ValueError:return {"status":"forbidden"}
+        if parsed.scheme or parsed.netloc:
+            if parsed.scheme not in ('http','https') or parsed.netloc!=request.url.netloc:return {"status":"forbidden"}
+        match=re.fullmatch(r'/api/v1/media/([0-9a-f-]{36})',parsed.path)
+        if not match or parsed.query or parsed.fragment:return {"status":"forbidden"}
+        with store.transaction() as session:
+            found=session.scalar(select(MediaObject.id).where(MediaObject.id==match.group(1),MediaObject.user_id==user.id,MediaObject.purpose=='reference'))
+        return {"status":"available" if found else "missing"}
 
     @app.get("/api/v1/media/{media_id}")
     def download_media(media_id:str,user:User=Depends(current_user)):

@@ -1,3 +1,4 @@
+import { nativeInput } from "@/lib/max-generation";
 import { HappyWanPermissions } from "@/features/happywan-permissions";
 import { acceptsHappyWanPrice, decodeHappyWan, defaultHappyWan, HAPPYWAN, happyWanBody, singleHappyWanPhoto } from "@/lib/happywan";
 import { isKling4, kling4Body, kling4Intent } from "@/lib/kling4";
@@ -78,7 +79,7 @@ import { saveDownload, saveVideoDownload } from "@/lib/download";
 window.__APIX_MINIAPP_BUILD_ID__ = "20261029-visual-creation-studio-r1";
 
 type FeedSource = "recent" | "top_day" | "top";
-type VideoQuote = Awaited<ReturnType<MiniAppApi["quoteVideo"]>>;
+type VideoQuote = Awaited<ReturnType<MiniAppApi["quoteVideo"]>> & { quote_revision?:number; cost_minor?:number };
 type VideoConfirmation = { kind: "video" | "motion"; bodyKey: string; owner: number; quote: VideoQuote; count: number };
 
 function modelDurations(model?: ModelInfo): number[] {
@@ -589,6 +590,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       }
       const client = new MiniAppApi(initData);
       const bootstrap = await client.bootstrap();
+      client.enableNativeMedia([...bootstrap.imageModels,...bootstrap.videoModels]);
       setApi(client);
       setData(bootstrap);
       setFeedLimit(FEED_PAGE_SIZE);
@@ -827,6 +829,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         } finally { window.clearTimeout(timer); }
         if (latestActor.current !== data.user.id || draftOwner.current !== data.user.id) throw new Error("Аккаунт изменился. Откройте редактор заново.");
         const currentModel = freshModels.find(item => item.key === draft.model);
+        api.enableNativeMedia(kind==="image"?[...freshModels,...data.videoModels]:[...data.imageModels,...freshModels]);
         setData(current => current && current.user.id === data.user.id
           ? { ...current, ...(kind === "image" ? { imageModels: freshModels } : { videoModels: freshModels }) } : current);
         if (modelSnapshotKey(previousModel) !== modelSnapshotKey(currentModel)) {
@@ -860,6 +863,26 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       }
       checkingReferences = false;
       checkingSelection = false;
+      const nativeModel=(kind==="image"?data.imageModels:data.videoModels).find(model=>model.key===draft.model&&model.native_generation===true);
+      if(nativeModel){
+        if(kind==="motion")throw new Error("Этот режим пока не подключён к MAX.");
+        const existing=await api.recoverNative(kind,data.user.id);
+        if(existing){createdTasks.push(existing);}
+        else{
+          const input=nativeInput(kind,draft,nativeModel);
+          const quote=await api.quoteNative(kind,input);
+          if(latestActor.current!==data.user.id||JSON.stringify(latestGenerationContext.current.drafts[kind])!==JSON.stringify(sourceDraft))return;
+          if(kind==="video"){
+            const bodyKey=JSON.stringify(input);
+            const displayQuote:VideoQuote={...quote,output_seconds:input.duration??null,reference_seconds:0,billable_seconds:input.duration??0};
+            if(!confirmed||confirmed.owner!==data.user.id||confirmed.bodyKey!==bodyKey||confirmed.quote.quote_revision!==quote.quote_revision||confirmed.quote.cost_minor!==quote.cost_minor||!quote.can_run){
+              setVideoConfirmation({kind,bodyKey,owner:data.user.id,quote:displayQuote,count:1});return;
+            }
+            setVideoConfirmation(null);
+          }else if(Math.round(nativeModel.credits*100)*input.count!==quote.cost_minor){throw new Error("Стоимость изменилась. Обновите модель и подтвердите запуск ещё раз.");}
+          createdTasks.push(await api.submitNative(kind,data.user.id,input,quote));
+        }
+      }else{
       const prompt = draft.prompt.trim() || (draft.model.startsWith("higgsfield/genjutsu/") ? "" : "Использовать выбранный сценарий");
       const grokPhotoReferences = kind === "video" && draft.promptId === null && draft.model === "grok-imagine/image-to-video"
         ? [...new Set(draft.referenceUrls)] : null;
@@ -937,6 +960,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
           : await api.createVideo({ ...videoBody, quoted_credits: quotedCredits, ...(intent ? { intent_id: intent.id } : {}) });
         intent?.clear();
         createdTasks.push(task);
+      }
       }
       const orderedTasks = [...createdTasks].reverse();
       setData((current) => current ? {
@@ -1515,8 +1539,8 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       </AppShell>
       <TaskDetailSheet feedPermissions={taskOpen && selectedTask?.model === HAPPYWAN && selectedTask.is_public_feed && !selectedTask.prompt_hidden && feedRequest
         ? <HappyWanPermissions key={selectedTask.id} id={selectedTask.id} request={feedRequest} /> : null} confirmPublicActions={lilac} task={selectedTask} open={taskOpen} busy={taskBusy} onOpenChange={setTaskOpen} onRefresh={(task) => void refreshTask(task)} onShare={(task) => void toggleTaskShare(task)} onToggleLibrary={(task) => void toggleTaskLibrary(task)}
-      onDownload={api && (lilac || selectedTask?.gen_type === "video") ? async (task, signal) => {
-        if (task.gen_type === "video") {
+      onDownload={api && (lilac || selectedTask?.gen_type === "video" || selectedTask?.native_generation) ? async (task, signal) => {
+        if (task.gen_type === "video" && !task.native_generation) {
           const ticket = await api.requestWeb<{ url: string; filename: string }>(`/generations/${task.id}/video-download-ticket`, {}, signal);
           if (!signal.aborted && latestActor.current === data.user.id) saveVideoDownload(ticket, task.id);
           return;

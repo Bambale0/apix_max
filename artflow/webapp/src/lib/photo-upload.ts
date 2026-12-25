@@ -45,12 +45,14 @@ export async function validatePhotoFile(file: File, policy: PhotoPolicy): Promis
   if (b[0] === 255 && b[1] === 216 && b[2] === 255) format = "jpeg";
   else if ([137, 80, 78, 71, 13, 10, 26, 10].every((v, i) => b[i] === v)) format = "png";
   else if (String.fromCharCode(...b.slice(0, 4)) === "RIFF" && String.fromCharCode(...b.slice(8, 12)) === "WEBP") format = "webp";
+  else if ([71,73,70,56].every((v,i)=>b[i]===v)) format="gif";
+  else if(b[0]===66&&b[1]===77)format="bmp";
   if (!format || !policy.image_formats.includes(format)) throw new PhotoUploadFailure("invalid_file");
   return `image/${format}`;
 }
 export function validateUploadedPhoto(result: UploadedPhoto, file: File, contentType: string, policy: PhotoPolicy): UploadedPhoto {
   if (!safePhotoUrl(result.url) || (result.kind !== undefined && result.kind !== "image")
-    || (result.content_type !== undefined && !["image/jpeg", "image/png", "image/webp"].includes(result.content_type))
+    || (result.content_type !== undefined && !["image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp"].includes(result.content_type))
     || (result.size !== undefined && (!Number.isSafeInteger(result.size) || result.size <= 0 || result.size > policy.image_max_bytes))) throw new PhotoUploadFailure("invalid_response");
   return { url: result.url, kind: "image", size: result.size ?? file.size, content_type: result.content_type || contentType };
 }

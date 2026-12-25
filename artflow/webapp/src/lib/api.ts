@@ -1,3 +1,4 @@
+import type { NativeInput, NativeKind, NativeQuote } from "@/lib/max-generation";
 import { openFeedRemixRunner } from "@/features/feed-remix-runner";
 import type {
   AppLanguage,
@@ -148,6 +149,7 @@ function feedItemFromPublicPayload(payload: unknown): FeedItem | null {
 }
 
 export class MiniAppApi {
+  private nativeMediaEnabled = false;
   constructor(private readonly initData: string) {}
 
   // Re-read credentials at request time: this client can outlive a Telegram SDK session.
@@ -158,8 +160,30 @@ export class MiniAppApi {
     return readMaxInitData();
   }
 
+  quoteNative(kind: NativeKind, input: NativeInput, signal?: AbortSignal): Promise<NativeQuote> {
+    return this.request(`/generate/${kind}/quote`, {method:"POST",body:JSON.stringify(input),redirect:"error",cache:"no-store"},signal);
+  }
+  private async lookupNative(key: string,auth: string): Promise<GenerationTask|null> {
+    const c=new AbortController();const timer=window.setTimeout(()=>c.abort(),15000);
+    try {if(!auth||auth!==this.currentInitData())throw new Error("Сессия MAX изменилась.");return await this.request<GenerationTask>(`/generation-intents/${key}`,{redirect:"error",cache:"no-store"},c.signal);} catch(e){if(e instanceof ApiError&&e.status===404)return null;throw e;}finally{window.clearTimeout(timer);}
+  }
+  async recoverNative(kind: NativeKind, actor: number): Promise<GenerationTask|null> {
+    const auth=this.currentInitData();
+    const {recoverNativeIntent}=await import("@/lib/max-generation");
+    return recoverNativeIntent(actor,kind,key=>this.lookupNative(key,auth));
+  }
+  async submitNative(kind: NativeKind, actor: number, input: NativeInput, quote: NativeQuote): Promise<GenerationTask> {
+    const auth=this.currentInitData();
+    const {submitNativeIntent}=await import("@/lib/max-generation");
+    return submitNativeIntent(actor,kind,input,quote,{
+      lookup: key=>this.lookupNative(key,auth),
+      submit: async body=>{const c=new AbortController();const timer=window.setTimeout(()=>c.abort(),20000);try{if(!auth||auth!==this.currentInitData())throw new Error("Сессия MAX изменилась.");return await this.request<GenerationTask>(`/generate/${kind}`, {method:"POST",body:JSON.stringify(body),redirect:"error",cache:"no-store"},c.signal);}finally{window.clearTimeout(timer);}},
+    });
+  }
+  enableNativeMedia(models: ModelInfo[]):void { this.nativeMediaEnabled=models.some(model=>model.native_generation===true); }
+
   async downloadGeneration(id: number, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
-    const response = await fetch(`/api/web/generations/${id}/download`, { signal, credentials: "same-origin", headers: { "X-Max-Init-Data": this.currentInitData() } });
+    const response = await fetch(`/api/web/generations/${id}/download`, { signal, credentials: "same-origin", redirect:"error",cache:"no-store", headers: { "X-Max-Init-Data": this.currentInitData() } });
     if (!response.ok) throw await readApiError(response);
     const contentType = response.headers.get("Content-Type") || "";
     if (/text\/html|application\/json/i.test(contentType)) throw new Error("Сервер не вернул файл. Обновите результат и попробуйте снова.");
@@ -392,6 +416,15 @@ export class MiniAppApi {
   }
 
   async uploadMedia(file: File, signal?: AbortSignal): Promise<{ url: string; kind?: string; content_type?: string; size?: number }> {
+    if (this.nativeMediaEnabled) {
+      const response=await fetch("/api/v1/media/reference",{method:"PUT",signal,credentials:"same-origin",redirect:"error",cache:"no-store",body:file,
+        headers:{"X-Max-Init-Data":this.currentInitData(),"X-File-Name":encodeURIComponent(file.name),"Content-Type":file.type||"application/octet-stream"}});
+      if(!response.ok)throw await readApiError(response);
+      const result=await response.json();
+      if(typeof result.id!=="string"||!/^[0-9a-f-]{36}$/.test(result.id))throw new Error("Сервер не подтвердил загрузку.");
+      return {url:`/api/v1/media/${result.id}`,kind:result.kind,content_type:result.content_type,size:result.size};
+    }
+
     const form = new FormData();
     form.append("file", file);
     const response = await fetch("/api/web/upload-media", {

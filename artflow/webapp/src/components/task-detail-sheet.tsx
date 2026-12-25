@@ -1,3 +1,4 @@
+import { usePrivateMediaSource,savePrivateMedia } from "@/lib/private-media";
 import { singleHappyWanPhoto } from "@/lib/happywan";
 import { reopenCuratedHappyWan } from "@/lib/happywan-trend-nav";
 import { Copy, ExternalLink, Library, RefreshCw, Share2, Trash2 } from "lucide-react";
@@ -72,6 +73,7 @@ function TaskDetailSheet({
     catch (e) { if (!controller.signal.aborted) setResultError(e instanceof Error ? e.message : "Не удалось выполнить действие. Повторите попытку."); }
     finally { if (resultAction.current === controller) { resultAction.current = null; setResultBusy(false); } }
   };
+  const privatePreview=usePrivateMediaSource(task?.native_generation?firstMedia(task):"",open);
   if (!task) return null;
   // Thumbnails are suitable for the library, not for playback/open-original actions.
   const original = safeExternalUrl(task.result_url) || (task.result_urls || []).map(safeExternalUrl).find(Boolean) || "";
@@ -80,7 +82,9 @@ function TaskDetailSheet({
   const isVideo = task.gen_type === "video" || /\.(mp4|webm|mov)(\?|$)/i.test(media);
   const isAudio = !isVideo && (["music", "audio"].includes(task.gen_type) || /\.(mp3|m4a|ogg|wav|aac|flac)(\?|$)/i.test(media));
   const promptVisible = Boolean(task.prompt && !task.prompt_hidden && task.prompt_actions_allowed !== false);
-  const canPublish = Boolean(media) && !isPendingTask(task) && task.status !== "failed";
+  const hasResult = Boolean(media) && !isPendingTask(task) && task.status !== "failed";
+  const canPublish = hasResult && task.publication_allowed !== false;
+  const playback=task.native_generation?privatePreview:media;
   const outputs = Array.from(new Set([task.result_url, ...(task.result_urls || [])].map(safeExternalUrl).filter(Boolean)));
 
   const copy = async (value: string, label: string) => {
@@ -100,7 +104,7 @@ function TaskDetailSheet({
       description={`${task.model} · ${formatRelativeDate(task.created_at)}`}
       footer={
         publicAction ? <div className="grid gap-2"><p role="status">{publicAction === "library" ? "Задание станет доступно другим пользователям." : task.model === "happywan" ? "Работа появится в ленте. Оригинальный сценарий можно будет повторить со своими материалами. Твои исходные файлы и текст промпта останутся закрытыми." : "Результат появится в общей ленте и будет виден другим пользователям."}</p><div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={() => setPublicAction(null)}>Отмена</Button><Button disabled={busy} onClick={() => { if (publicAction === "library") onToggleLibrary(task); else onShare(task); setPublicAction(null); }}>Подтвердить публикацию</Button></div></div> : <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
-          {media ? (
+          {media && !task.native_generation ? (
             <Button className="w-full justify-center" size="sm" onClick={() => openExternalUrl(media)}>
               <ExternalLink /> Открыть
             </Button>
@@ -118,7 +122,7 @@ function TaskDetailSheet({
             className="w-full justify-center"
             size="sm"
             variant="outline"
-            disabled={busy || !promptVisible}
+            disabled={busy || !promptVisible || task.publication_allowed===false}
             onClick={() => confirmPublicActions && !task.is_prompt_library ? setPublicAction("library") : onToggleLibrary(task)}
           >
             {task.is_prompt_library ? <Trash2 /> : <Library />}
@@ -128,22 +132,22 @@ function TaskDetailSheet({
       }
     >
       <div className="grid gap-2.5">
-        {(onDownload || onCopyLink) && <div className="grid gap-2"><div className="flex flex-wrap gap-2">{onDownload && canPublish && (!isVideo || Boolean(original)) && <Button variant="outline" disabled={busy || resultBusy} onClick={() => void runResultAction(onDownload, isVideo ? "Запрос на скачивание открыт" : "Файл подготовлен к скачиванию")}>{resultBusy ? "Подготавливаем…" : isVideo ? "Скачать видео" : "Скачать файл"}</Button>}{onCopyLink && task.is_public_feed && <Button variant="outline" disabled={busy || resultBusy} onClick={() => void runResultAction(onCopyLink, "Ссылка скопирована")}>Скопировать ссылку на работу</Button>}</div></div>}
+        {(onDownload || onCopyLink) && <div className="grid gap-2"><div className="flex flex-wrap gap-2">{onDownload && hasResult && (!isVideo || Boolean(original)) && <Button variant="outline" disabled={busy || resultBusy} onClick={() => void runResultAction(onDownload, isVideo ? "Запрос на скачивание открыт" : "Файл подготовлен к скачиванию")}>{resultBusy ? "Подготавливаем…" : isVideo ? "Скачать видео" : "Скачать файл"}</Button>}{onCopyLink && task.is_public_feed && <Button variant="outline" disabled={busy || resultBusy} onClick={() => void runResultAction(onCopyLink, "Ссылка скопирована")}>Скопировать ссылку на работу</Button>}</div></div>}
         {task.is_public_feed && canPublish && !isAudio && ["image", "video"].includes(task.gen_type) && <ChannelShareButton generationId={task.id} className="min-h-12" />}
-        {confirmPublicActions && outputs.length > 1 && <div className="lilac-output-list"><p>Результатов: {outputs.length}. Открывайте оригиналы отдельно.</p>{outputs.map((url, index) => <Button key={url} variant="outline" onClick={() => openExternalUrl(url)}>Оригинал {index + 1}</Button>)}</div>}
-        {media ? (
+        {confirmPublicActions && outputs.length > 1 && <div className="lilac-output-list"><p>Результатов: {outputs.length}. Открывайте оригиналы отдельно.</p>{outputs.map((url, index) => <Button key={url} variant="outline" onClick={() => task.native_generation ? void savePrivateMedia(url,index+1).catch(()=>toast.error("Не удалось скачать файл")) : openExternalUrl(url)}>Оригинал {index + 1}</Button>)}</div>}
+        {playback ? (
           <div className="overflow-hidden rounded-xl border border-border bg-muted">
             {isAudio ? (
-              <audio src={media} controls preload="metadata" className="w-full" aria-label="Аудиорезультат генерации" />
+              <audio src={playback} controls preload="metadata" className="w-full" aria-label="Аудиорезультат генерации" />
             ) : isVideo ? (
-              <video src={media} poster={preview && preview !== media ? preview : undefined} controls playsInline preload="metadata" className="max-h-[64dvh] w-full object-contain" />
+              <video src={playback} poster={!task.native_generation && preview && preview !== media ? preview : undefined} controls playsInline preload="metadata" className="max-h-[64dvh] w-full object-contain" />
             ) : (
-              <img src={media} alt="Результат генерации" className="max-h-[64dvh] w-full object-contain" />
+              <img src={playback} alt="Результат генерации" className="max-h-[64dvh] w-full object-contain" />
             )}
           </div>
         ) : (
           <div className="grid min-h-32 place-items-center rounded-xl border border-dashed border-border bg-muted/40 text-center text-xs text-muted-foreground">
-            {task.status === "reconciliation_required" ? "Задача принята. Результат появится здесь автоматически." : task.status === "failed" ? "Результат не создан" : "Генерация ещё выполняется"}
+            {task.native_generation && task.status === "done" ? (task.result?.text || "Результат готов. Скачайте оригинал.") : task.status === "reconciliation_required" || task.recovery_required ? "Задача принята. Результат появится здесь автоматически." : task.status === "failed" ? "Результат не создан" : "Генерация ещё выполняется"}
           </div>
         )}
 
