@@ -230,3 +230,36 @@ def test_pg_bot_import_claim_once(monkeypatch):
     with store.transaction() as s:
         assert s.scalar(select(func.count(MediaObject.id)).where(MediaObject.user_id==uid))==1
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_bot_result_materialize_and_send_once(monkeypatch):
+    from datetime import datetime,timezone
+    import httpx
+    from apix_max.db import CatalogModel,GenerationJob,BotResultPart
+    from apix_max.max_results import MaxResultTransport,request_result,materialize_once,drain_result_once
+    from sqlalchemy import select,func
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);key='qa-result-'+uuid.uuid4().hex;max_uid=uuid.uuid4().int % (2**62)+1
+    with store.transaction() as s:
+        uid=store.get_or_create(s,Identity(max_uid,'QA','',None,'ru')).id
+        s.add(CatalogModel(key=key,kind='assistant',enabled=False,revision=1,contract={'display_name':'QA'}));s.flush()
+        job=GenerationJob(user_id=uid,request_key=uuid.uuid4().hex,request_hash='a'*64,kind='assistant',model_key=key,
+            catalog_revision=1,cost_minor=0,payload={'prompt':'synthetic'},status='done',
+            result={'text':'synthetic result'},created_at=datetime.now(timezone.utc),completed_at=datetime.now(timezone.utc))
+        s.add(job);s.flush();jid=job.id;request_result(store,s,uid,jid)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results=list(pool.map(lambda _:materialize_once(store,enabled=True),range(8)))
+    assert results.count('materialized')==1
+    with store.transaction() as s:assert s.scalar(select(func.count(BotResultPart.id)).where(BotResultPart.job_id==jid))==1
+    calls=[]
+    def handler(req):
+        calls.append(req.url.path);assert req.url.params['user_id']==str(max_uid)
+        return httpx.Response(200,json={'message':{'body':{'mid':'m-pg-result'}}})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        tr=MaxResultTransport(client,'mock',enabled=True)
+        with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(lambda _:drain_result_once(store,tr,enabled=True),range(8)))
+    assert results.count('sent')==1 and calls==['/messages']
+    store.engine.dispose()

@@ -11,6 +11,7 @@ from sqlalchemy import select,update,func
 from pydantic import ValidationError
 from .db import BotFlowState,BotReply,CatalogModel,GenerationJob,BotMediaImport
 from .max_media import attachment_source
+from .max_results import request_result,result_status
 from .generation import GenerationInput,SubmitInput,VerifiedModel,GenerationError,GenerationDisabled,QuoteChanged
 from .wallet import InsufficientCredits,WalletConflict
 
@@ -27,7 +28,7 @@ def menu(username,credits,notice=''):
     return body(text,[[button(label,'apix:menu:'+kind) for kind,label in MENU.items()],[button('Мои работы','apix:menu:works'),button('Баланс','apix:menu:balance')]],username)
 
 class BotFlow:
-    def __init__(self,store,generation,username,*,media_enabled=False):self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled
+    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False):self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled
     def _active(self,s,kind):
         if not self.generation.enabled:return []
         result=[]
@@ -192,12 +193,15 @@ class BotFlow:
             params=SubmitInput(**inp.model_dump(),request_key=q['request_key'],quote_revision=q['revision'],quoted_minor=q['minor'])
             # Reserve, job, event receipt and new draft state commit together.
             # A failed balance check rolls back the admission savepoint.
-            with s.begin_nested():job=self.generation.submit_in(s,user.id,d['kind'],params)
+            with s.begin_nested():
+                job=self.generation.submit_in(s,user.id,d['kind'],params)
+                if self.delivery_enabled:request_result(self.store,s,user.id,job['id'])
         except (QuoteChanged,InsufficientCredits):return self._quote(s,user,d)
         except (GenerationError,WalletConflict,ValidationError) as exc:
             return d,self._render(d,user.credits_minor,str(exc)[:180])
         s.refresh(user)
-        return {},body(f"Задача #{job['id']} принята.\nСтатус можно проверить кнопкой ниже.",
+        notice=' Результат будет отправлен в этот диалог.' if self.delivery_enabled else ''
+        return {},body(f"Задача #{job['id']} принята.\nСтатус можно проверить кнопкой ниже.{notice}",
             [[button('Проверить статус','apix:status:'+str(job['id']))],[button('Меню','apix:menu:home')]],self.username)
     def _works(self,s,user):
         jobs=s.scalars(select(GenerationJob).where(GenerationJob.user_id==user.id).order_by(GenerationJob.id.desc()).limit(12)).all()
@@ -214,7 +218,15 @@ class BotFlow:
             if isinstance(result,str):
                 content+='\n'+result[:3500]+('\nПолный текст в студии.' if len(result)>3500 else '')
             else:content+='\nРезультат сохранён в «Моих работах» студии.'
-        return body(content,[[button('Обновить','apix:status:'+raw)],[button('Мои работы','apix:menu:works')]],self.username)
+        rows=[[button('Обновить','apix:status:'+raw)],[button('Мои работы','apix:menu:works')]]
+        if self.delivery_enabled:
+            state=result_status(s,user.id,row.id)
+            if state:
+                label={'waiting':'ожидает результат','materialized':'подготовка','queued':'в очереди','sent':'отправлен','checking':'исход отправки не подтверждён; повтор заблокирован','rejected':'не удалось; доступен в студии','blocked':'подготовка недоступна; оригинал в студии'}.get(state,'проверяется')
+                content+='\nДоставка в MAX: '+label
+                if state=='blocked':rows.insert(0,[button('Повторить подготовку','apix:deliver:'+raw)])
+            elif row.status=='done':rows.insert(0,[button('Получить в MAX','apix:deliver:'+raw)])
+        return body(content,rows,self.username)
     def handle(self,s,user,event,d):
         if d and d.get('input_mode','text')!='text':d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
@@ -250,6 +262,13 @@ class BotFlow:
             if target=='balance':return d,self._render(d,credits,'Баланс: '+balance(credits))
             return d,None
         if parts[1]=='status':return d,self._status(s,user,parts[2])
+        if parts[1]=='deliver' and self.delivery_enabled:
+            raw=parts[2]
+            if not raw.isdigit() or len(raw)>12:return d,self._status(s,user,raw)
+            job=s.scalar(select(GenerationJob).where(GenerationJob.id==int(raw),GenerationJob.user_id==user.id,GenerationJob.status=='done'))
+            if job is None:return d,body('Готовая задача не найдена.',[],self.username)
+            request_result(self.store,s,user.id,job.id,retry_blocked=True)
+            return d,self._status(s,user,raw)
         if not d or parts[1]!=d.get('nonce'):return d,self._render(d,credits,'Кнопка устарела. Используйте актуальное меню.')
         action=parts[2]
         if action=='cancel':

@@ -66,6 +66,28 @@ class BotMediaImport(Base):
     created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
+class BotResultRequest(Base):
+    __tablename__="max_bot_result_requests"
+    job_id:Mapped[int]=mapped_column(ForeignKey("max_generation_jobs.id"),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    status:Mapped[str]=mapped_column(String(16),nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+class BotResultPart(Base):
+    __tablename__="max_bot_result_parts"
+    __table_args__=(UniqueConstraint("job_id","ordinal",name="uq_bot_result_part"),)
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    job_id:Mapped[int]=mapped_column(ForeignKey("max_bot_result_requests.job_id"),nullable=False,index=True)
+    ordinal:Mapped[int]=mapped_column(Integer,nullable=False)
+    media_id:Mapped[str|None]=mapped_column(ForeignKey("max_media_objects.id"),nullable=True)
+    text:Mapped[str]=mapped_column(String(4000),nullable=False)
+    status:Mapped[str]=mapped_column(String(24),nullable=False)
+    attachment:Mapped[dict|None]=mapped_column(JSON,nullable=True)
+    attempts:Mapped[int]=mapped_column(Integer,nullable=False,default=0)
+    next_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    sent_mid:Mapped[str|None]=mapped_column(String(256),nullable=True)
+
+
 class CatalogModel(Base):
     __tablename__ = "max_catalog_models"
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
