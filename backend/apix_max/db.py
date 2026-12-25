@@ -49,6 +49,23 @@ class BotDispatchGate(Base):
     not_before:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
+class BotMediaImport(Base):
+    __tablename__="max_bot_media_imports"
+    __table_args__=(UniqueConstraint("user_id","draft_id","ordinal",name="uq_bot_media_slot"),)
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),index=True,nullable=False)
+    draft_id:Mapped[str]=mapped_column(String(36),nullable=False,index=True)
+    ordinal:Mapped[int]=mapped_column(Integer,nullable=False)
+    kind:Mapped[str]=mapped_column(String(16),nullable=False)
+    source:Mapped[dict]=mapped_column(JSON,nullable=False)
+    status:Mapped[str]=mapped_column(String(16),nullable=False)
+    media_id:Mapped[str|None]=mapped_column(ForeignKey("max_media_objects.id"),nullable=True)
+    attempts:Mapped[int]=mapped_column(Integer,nullable=False,default=0)
+    claim_token:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    claimed_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
 class CatalogModel(Base):
     __tablename__ = "max_catalog_models"
     key: Mapped[str] = mapped_column(String(128), primary_key=True)
