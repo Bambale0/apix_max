@@ -59,7 +59,7 @@ class Wallet:
         claim = self.store.insert(WalletEntry).values(
             user_id=user_id,kind=kind,operation_key=key,amount_minor=delta,balance_after=0,
         ).on_conflict_do_nothing(index_elements=[WalletEntry.user_id,WalletEntry.kind,WalletEntry.operation_key])
-        inserted=s.execute(claim).rowcount == 1
+        inserted=s.scalar(claim.returning(WalletEntry.id)) is not None
         row=s.scalar(select(WalletEntry).where(WalletEntry.user_id==user_id, WalletEntry.kind==kind,
                                              WalletEntry.operation_key==key))
         if row is None:
@@ -101,7 +101,7 @@ class Wallet:
                 raise WalletConflict("Account not found")
             claim=self.store.insert(WalletReservation).values(user_id=user_id,operation_key=key,
                 amount_minor=amount,status="held").on_conflict_do_nothing(index_elements=[WalletReservation.user_id,WalletReservation.operation_key])
-            inserted=s.execute(claim).rowcount==1
+            inserted=s.scalar(claim.returning(WalletReservation.id)) is not None
             row=s.scalar(select(WalletReservation).where(WalletReservation.user_id==user_id,WalletReservation.operation_key==key))
             if row is None or row.amount_minor!=amount:
                 raise WalletConflict("Reservation identity mismatch")
@@ -112,8 +112,8 @@ class Wallet:
     def _transition(self,user_id,key,target):
         validate_key(key)
         with self.store.transaction() as s:
-            changed=s.execute(update(WalletReservation).where(WalletReservation.user_id==user_id,
-                WalletReservation.operation_key==key,WalletReservation.status=="held").values(status=target)).rowcount==1
+            changed=s.scalar(update(WalletReservation).where(WalletReservation.user_id==user_id,
+                WalletReservation.operation_key==key,WalletReservation.status=="held").values(status=target).returning(WalletReservation.id)) is not None
             row=s.scalar(select(WalletReservation).where(WalletReservation.user_id==user_id,
                                                         WalletReservation.operation_key==key))
             if row is None or row.status!=target:

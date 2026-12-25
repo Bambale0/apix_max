@@ -26,10 +26,10 @@ def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool 
         if created.tzinfo is None:
             created = created.replace(tzinfo=timezone.utc)
         state = "expired" if datetime.now(timezone.utc) - created > REPLY_TTL else "sending"
-        result = session.execute(update(BotReply).where(
+        result = session.scalar(update(BotReply).where(
             BotReply.id == candidate.id, BotReply.status == "pending"
-        ).values(status=state))
-        if result.rowcount != 1:
+        ).values(status=state).returning(BotReply.id))
+        if result is None:
             return "busy"
         reply_id, uid, payload = candidate.id, candidate.max_user_id, candidate.payload
     if state == "expired":

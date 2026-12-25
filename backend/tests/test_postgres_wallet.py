@@ -8,7 +8,8 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from apix_max.auth import Identity
-from apix_max.db import Store
+from apix_max.db import Store, User, CatalogAdmin
+from apix_max.catalog import Catalog, PriceChange
 from apix_max.wallet import Wallet, InsufficientCredits
 
 URL=os.environ.get('APIX_TEST_POSTGRES_URL','')
@@ -23,7 +24,9 @@ def test_pg_migrations_and_concurrent_wallet(monkeypatch):
     store=Store(URL); w=Wallet(store)
     with store.transaction() as s:
         uid=store.get_or_create(s,Identity(uuid.uuid4().int % (2**62)+1,'Test','',None,'ru')).id
-    w.credit(uid,'initial',100)
+    assert w.credit(uid,'initial',100)==100
+    assert w.credit(uid,'initial',100)==100
+    assert w.balance(uid)==100
     def attempt(i):
         try: return w.reserve(uid,'job-'+str(i),60).status
         except InsufficientCredits: return 'rejected'
@@ -35,4 +38,14 @@ def test_pg_migrations_and_concurrent_wallet(monkeypatch):
     with ThreadPoolExecutor(max_workers=8) as pool:
         assert list(pool.map(lambda _:w.refund(uid,'job-'+str(i)).status,range(8)))==['refunded']*8
     assert w.balance(uid)==100 and len(w.entries(uid))==3
+    with store.transaction() as s:
+        user=s.get(User,uid)
+        event='pg-'+uuid.uuid4().hex
+        assert store.queue_reply(s,event,user,{'synthetic':True}) is True
+        assert store.queue_reply(s,event,user,{'synthetic':True}) is False
+        s.add(CatalogAdmin(user_id=uid))
+    catalog=Catalog(store); catalog.seed()
+    model=next(r for r in catalog.admin_list(uid) if r['key']=='muse-image-2')
+    updated=catalog.change_price(uid,'muse-image-2',PriceChange(expected_revision=model['revision'], credits_minor=234))
+    assert updated['revision']==model['revision']+1
     store.engine.dispose()

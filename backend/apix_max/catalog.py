@@ -102,8 +102,8 @@ class Catalog:
             before=dict(row.contract)
             after={**before,'credits_minor':change.credits_minor,'credits':change.credits_minor/100}
             revision=row.revision+1
-            result=s.execute(update(CatalogModel).where(CatalogModel.key==key,CatalogModel.revision==change.expected_revision)
-                         .values(contract=after,revision=revision))
-            if result.rowcount!=1: raise CatalogConflict('Catalog changed')
+            result=s.scalar(update(CatalogModel).where(CatalogModel.key==key,CatalogModel.revision==change.expected_revision)
+                         .values(contract=after,revision=revision).returning(CatalogModel.key))
+            if result is None: raise CatalogConflict('Catalog changed')
             s.add(CatalogChange(model_key=key,admin_user_id=actor_id,revision=revision,before=before,after=after))
             return {'key':key,'revision':revision,'contract':after,'enabled':False}

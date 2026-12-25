@@ -157,7 +157,7 @@ class Store:
             event_key=event_key, max_user_id=user.max_user_id, payload=payload,
             status="pending", created_at=datetime.now(timezone.utc),
         ).on_conflict_do_nothing(index_elements=[BotReply.event_key])
-        return session.execute(stmt).rowcount == 1
+        return session.scalar(stmt.returning(BotReply.id)) is not None
 
     def catalog(self, kind: str) -> list[dict]:
         with self.transaction() as session:
