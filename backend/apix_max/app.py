@@ -18,6 +18,7 @@ from .bot import parse_command, reply_payload
 from .bot_flow import BotFlow
 from .catalog import Catalog, CatalogConflict, CatalogDenied, PriceChange
 from .wallet import Wallet, InsufficientCredits, WalletConflict
+from .payments import PaymentService, PaymentQuote, PaymentSubmit, PaymentConflict, PaymentDisabled, PaymentMissing
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
 from .repeat import RepeatService, RepeatInput, RepeatSubmit, RepeatMissing
 from .feed import FeedService, FeedError, FeedMissing, FeedDisabled
@@ -52,11 +53,12 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool = False, payment_merchant_ref: str | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
     wallet = Wallet(store)
+    payments = PaymentService(store,enabled=payments_enabled,merchant_ref=payment_merchant_ref)
     generations = GenerationService(store, enabled=generation_enabled)
     bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled)
     media = MediaStore(store)
@@ -119,7 +121,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/capabilities")
     def capabilities(_user: User = Depends(current_user)):
-        return {"platform": "max", "generation": generation_enabled, "payments": False,
+        return {"platform": "max", "generation": generation_enabled, "payments": bool(payments.plans()),
                 "feed_publication": publication_enabled, "prompt_library":library_enabled,"trends":trends_enabled, "notifications": False}
 
     @app.get("/api/v1/wallet/ledger")
@@ -464,14 +466,48 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         return Response(content=row.data,media_type=row.content_type,headers={"X-Content-Type-Options":"nosniff","Cache-Control":"no-store","Content-Security-Policy":"default-src 'none'; sandbox","Referrer-Policy":"no-referrer"})
 
     @app.get("/api/v1/plans")
+    def payment_plans(_user: User = Depends(current_user)):
+        return payments.plans()
+
     @app.get("/api/v1/payment-methods")
-    def empty_catalog(_user: User = Depends(current_user)):
-        # New product starts empty. No APIX user records or payment methods copied.
-        return []
+    def payment_methods(_user: User = Depends(current_user)):
+        return [{"key":"lava","label":"Карта / СБП"}] if payments.plans() else []
 
     @app.get("/api/v1/payment-options")
     def payment_options(_user: User = Depends(current_user)):
-        return {"methods": [], "lava_plan_keys": [], "enabled": False}
+        plans=payments.plans()
+        return {"methods":["lava"] if plans else [],"lava_plan_keys":[row["plan_key"] for row in plans],"enabled":bool(plans)}
+
+    def payment_call(method,*args):
+        try:return method(*args)
+        except PaymentMissing as exc:raise HTTPException(404,str(exc)) from None
+        except PaymentDisabled as exc:raise HTTPException(503,str(exc)) from None
+        except PaymentConflict as exc:raise HTTPException(409,str(exc)) from None
+        except ValueError:raise HTTPException(422,"Проверьте данные счёта") from None
+
+    @app.post("/api/v1/payments/quote")
+    def quote_payment(data:PaymentQuote,_user:User=Depends(current_user)):
+        return payment_call(payments.quote,data)
+
+    @app.post("/api/v1/payments/invoices",status_code=202)
+    def submit_payment(data:PaymentSubmit,user:User=Depends(current_user)):
+        return payment_call(payments.submit,user.id,data)
+
+    @app.get("/api/v1/payments/active")
+    def active_payment(user:User=Depends(current_user)):
+        return payment_call(payments.active,user.id)
+
+    @app.get("/api/v1/payments/intents/{request_key}")
+    def payment_intent(request_key:str,user:User=Depends(current_user)):
+        return payment_call(payments.by_request,user.id,request_key)
+
+    @app.get("/api/v1/payments/invoices/{invoice_id}")
+    def get_payment(invoice_id:str,user:User=Depends(current_user)):
+        return payment_call(payments.get,user.id,invoice_id)
+
+    @app.post("/api/v1/payments/invoices/{invoice_id}/cancel")
+    def cancel_payment(invoice_id:str,user:User=Depends(current_user)):
+        return payment_call(payments.cancel,user.id,invoice_id)
 
     @app.post("/api/max/webhook")
     async def webhook(request: Request, x_max_bot_api_secret: str = Header(default="", alias="X-Max-Bot-Api-Secret")):

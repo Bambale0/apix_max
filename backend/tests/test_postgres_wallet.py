@@ -263,3 +263,28 @@ def test_pg_bot_result_materialize_and_send_once(monkeypatch):
         with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(lambda _:drain_result_once(store,tr,enabled=True),range(8)))
     assert results.count('sent')==1 and calls==['/messages']
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_payment_single_active_and_exact_credit(monkeypatch):
+    from test_payments import setup,Adapter,proof,due
+    from apix_max.payments import PaymentConflict
+    parsed=urlparse(URL)
+    assert parsed.hostname in ('localhost','127.0.0.1') and parsed.path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    config=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    config.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(config,'head')
+    store=Store(URL);svc,uid,p=setup(store,'pg-pay-'+uuid.uuid4().hex)
+    def admit(i):
+        try:return svc.submit(uid,p.model_copy(update={'request_key':str(i)}))['id']
+        except PaymentConflict:return None
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        ids=[i for i in pool.map(admit,range(8)) if i]
+    assert len(ids)==1
+    adapter=Adapter()
+    with ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(lambda _:svc.create_once(adapter),range(8)))
+    assert adapter.calls==1
+    adapter.result=proof(store,ids[0],adapter.external);due(store,ids[0])
+    with ThreadPoolExecutor(max_workers=8) as pool:list(pool.map(lambda _:svc.reconcile_once(adapter),range(8)))
+    assert Wallet(store).balance(uid)==1500 and len(Wallet(store).entries(uid))==1
+    store.engine.dispose()
