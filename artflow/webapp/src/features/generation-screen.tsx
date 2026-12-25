@@ -1,3 +1,4 @@
+import { nativeHappyWanDefaults } from "@/lib/max-generation";
 import { HappyWanTopup } from "@/features/happywan-topup";
 import { HappyWanMaterials } from "@/components/happywan-materials";
 import { defaultHappyWan, HAPPYWAN, HAPPYWAN_PROMPT_MAX_CHARS, happyWanPromptLength, happyWanPromptTooLong, happyWanBody, happyWanMissingAssets, hasHappyWanPrice, type HappyWanPrice } from "@/lib/happywan";
@@ -212,7 +213,8 @@ function GenerationScreen({
   );
   const kling4Selected = isKling4(selectedModel?.key || "");
   const happyWanSelected = selectedModel?.key === HAPPYWAN;
-  const happyWan = draft.happywan || defaultHappyWan();
+  const nativeHappyWan = happyWanSelected && selectedModel?.native_generation ? selectedModel : undefined;
+  const happyWan = draft.happywan || (nativeHappyWan ? nativeHappyWanDefaults(nativeHappyWan) : defaultHappyWan());
   const isWan30 = kind === "video" && WAN30_MODELS.has(selectedModel?.key || "");
   const [wanQuote, setWanQuote] = useState<{
     key: string;
@@ -339,12 +341,12 @@ function GenerationScreen({
   };
 
   const missingHappyWanAssets = happyWanMissingAssets(happyWan);
-  const happyQuoteKey = JSON.stringify({ model: HAPPYWAN, prompt: "Проверка стоимости", happywan: happyWanBody(happyWan) });
+  const happyQuoteKey = JSON.stringify({ model: HAPPYWAN, prompt: nativeHappyWan ? draft.prompt : "Проверка стоимости", happywan: nativeHappyWan ? happyWan : happyWanBody(happyWan) });
   const [happyQuoteRefresh, setHappyQuoteRefresh] = useState(0);
   const [happyQuoteState, setHappyQuoteState] = useState<{ key: string; owner: number; quote?: HappyWanPrice; error?: string } | null>(null);
   const happyQuote = happyQuoteState?.owner === user.id && happyQuoteState.key === happyQuoteKey ? happyQuoteState : null;
   useEffect(() => {
-    if (!happyWanSelected || !onQuoteHappyWan || missingHappyWanAssets || happyWanUploading) return;
+    if (!happyWanSelected || !onQuoteHappyWan || missingHappyWanAssets || happyWanUploading || (nativeHappyWan && (!draft.prompt.trim() || happyPromptTooLong))) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       void onQuoteHappyWan(JSON.parse(happyQuoteKey) as Record<string, unknown>, controller.signal)
@@ -358,9 +360,9 @@ function GenerationScreen({
         });
     }, 280);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [happyWanSelected, onQuoteHappyWan, missingHappyWanAssets, happyWanUploading, happyQuoteKey, user.id, user.credits, happyQuoteRefresh]);
+  }, [happyWanSelected, onQuoteHappyWan, missingHappyWanAssets, happyWanUploading, happyQuoteKey, user.id, user.credits, happyQuoteRefresh, nativeHappyWan, draft.prompt, happyPromptTooLong]);
   const disabled = submitting || mediaUploading || !selectedModel || missingPrompt || (happyWanSelected
-    ? happyPromptTooLong || missingHappyWanAssets || !happyQuote || happyQuote.quote?.can_run === false
+    ? happyPromptTooLong || missingHappyWanAssets || !happyQuote?.quote || happyQuote.quote.can_run === false
     : missingReference || missingVideo || tooManyRefs || advancedInvalid || unsupportedSettings || !quoteReady || (preserveMedia && mediaInspection.issues.length > 0));
   const showReferenceUploader = !happyWanSelected && !kling4Selected && (kind === "image" || draft.mode === "image" || kind === "motion" || (isWan30 && draft.mode === "video") || selectedModel?.key === SEEDANCE_25_MODEL || (preserveMedia && (allReferences.length > 0 || (mediaInspection.referenceInputsSupported && (selectedModel?.auto_route_by_inputs === true || modes.includes("multimodal"))))));
   const showVideoUploader = !happyWanSelected && !kling4Selected && (draft.mode === "video" || kind === "motion" || Boolean(selectedModel?.supports_video_input && !isWan30) || (preserveMedia && Boolean(draft.videoUrl)));
@@ -524,7 +526,7 @@ function GenerationScreen({
 
             {happyWanSelected && onUploadHappyWan ? <HappyWanMaterials key={user.id}
               onBusyChange={setHappyWanUploading} busy={happyWanUploading || submitting}
-              value={happyWan} prompt={draft.prompt} onChange={(options, prompt) =>
+              value={happyWan} nativeModel={nativeHappyWan} prompt={draft.prompt} onChange={(options, prompt) =>
                 onChange({ happywan: options, ...(prompt !== undefined ? { prompt } : {}) })}
               onUpload={onUploadHappyWan}/> : null}
             {kling4Selected && onUploadKling4 ? <Kling4Materials key={`${user.id}:${draft.model}`} onBusyChange={setKling4Uploading} model={draft.model} value={draft.kling4 || {}} onChange={kling4 => onChange({ kling4, prompt: renameKling4Mentions(draft.kling4 || {}, kling4, draft.prompt) })} onUpload={onUploadKling4} /> : null}
@@ -843,6 +845,7 @@ function GenerationScreen({
                     : isWan30 && !quoteReady ? "Проверяем цену…" :
                       referenceVideoPricePending ? "После проверки видео" : `${formatCredits(estimate)} кр.`}
                 </p>
+                {happyWanSelected && happyQuote?.quote ? <p className="mt-1 text-[10px] text-muted-foreground">{happyQuote.quote.billable_seconds} сек к оплате</p> : null}
                 {isWan30 && quoteReady ? <p className="mt-1 text-[10px] text-muted-foreground">
                   {wanQuote?.billableSeconds} сек к оплате
                   {wanQuote?.inputSeconds ? ` · включая ${wanQuote.inputSeconds} сек исходного видео` : ""}

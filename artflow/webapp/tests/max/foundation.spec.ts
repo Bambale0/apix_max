@@ -244,3 +244,64 @@ test("native trend deep link displays custom ordered slots and submits only afte
   expect(submitted[0]).toMatchObject({recipe_key:recipe,reference_ids:refIds,quote_revision:1,quoted_minor:100});
   expect(submitted[0]).not.toHaveProperty("prompt");
 });
+
+test("native HappyWan uploads typed refs and confirms exact measured seconds before admission", async ({page}) => {
+  const submitted:any[]=[];const uploads:string[]=[];let quoteCalls=0;
+  const ids=["00000000-0000-4000-8000-000000000011","00000000-0000-4000-8000-000000000012","00000000-0000-4000-8000-000000000013"];
+  const model={key:"happywan",display_name:"HappyWan",credits:10,native_generation:true,native_omni:true,generate_audio_option:true,
+    available_in_studio:true,modes:["text","image","video","audio"],aspect_ratios:["9:16"],resolution_options:["720p"],
+    duration_options:Array.from({length:44},(_,i)=>i+2),counts:[1],max_refs:50,reference_limits:{image:50,video:10,audio:10},is_per_second:true};
+  await page.route("https://st.max.ru/js/max-web-app.js", r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/web/**",route=>route.fulfill({status:500,json:{error:"legacy API must not be used"}}));
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:1000,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/models/video")return route.fulfill({json:[model]});
+    if(path==="/api/v1/catalog")return route.fulfill({json:{cards:{image:[],video:["HappyWan"],music:[]},variants:[],generation_enabled:true}});
+    if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/media/reference"){
+      expect(route.request().method()).toBe("PUT");
+      const kind=route.request().headers()["content-type"].split("/")[0];const index=uploads.length;uploads.push(kind);
+      return route.fulfill({status:201,json:{id:ids[index],kind}});
+    }
+    if(path==="/api/v1/generate/video/quote"){
+      const body=route.request().postDataJSON();quoteCalls++;
+      const us=body.reference_ids?.includes(ids[1])?7250000:5000000;
+      return route.fulfill({json:{quote_revision:4,cost_minor:us===7250000?7250:5000,cost_credits:us===7250000?72.5:50,balance_credits:1000,can_run:true,billable_duration_us:us}});
+    }
+    if(path.startsWith("/api/v1/generation-intents/"))return route.fulfill({status:404,json:{error:"not found"}});
+    if(path==="/api/v1/generate/video"&&route.request().method()==="POST"){
+      const body=route.request().postDataJSON();submitted.push(body);
+      return route.fulfill({status:202,json:{id:202,model:model.key,gen_type:"video",status:"pending",native_generation:true,publication_allowed:false,prompt:body.prompt}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:/Оживить фото/}).first().click();
+  await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Сцена @Image 1 @Video 1 @Audio 1");
+  await page.getByLabel("Режим HappyWan").selectOption("reference");
+  await expect(page.getByRole("option",{name:/редактирование видео/})).toHaveAttribute("disabled","");
+  await page.getByLabel("Загрузить фото HappyWan").setInputFiles({name:"ref.png",mimeType:"image/png",buffer:Buffer.from("synthetic image")});
+  await expect(page.getByText("@Image 1",{exact:true})).toBeVisible();
+  await page.getByLabel("Загрузить видео HappyWan").setInputFiles({name:"ref.mp4",mimeType:"video/mp4",buffer:Buffer.from("synthetic video")});
+  await expect(page.getByText("@Video 1",{exact:true})).toBeVisible();
+  await page.getByLabel("Загрузить аудио HappyWan").setInputFiles({name:"ref.wav",mimeType:"audio/wav",buffer:Buffer.from("synthetic audio")});
+  await expect(page.getByText("@Audio 1",{exact:true})).toBeVisible();
+  await page.getByLabel("Видео со звуком").uncheck();
+  await expect(page.getByText("7.25 сек к оплате")).toBeVisible();
+  expect(submitted).toHaveLength(0);
+  await page.getByRole("complementary").getByRole("button",{name:"Создать видео",exact:true}).click();
+  await expect(page.getByText("Видеореференсы: 2.25 сек")).toBeVisible();
+  expect(submitted).toHaveLength(0);
+  await page.getByRole("button",{name:/Запустить за 72.5/}).click();
+  await expect.poll(()=>submitted.length).toBe(1);
+  expect(uploads).toEqual(["image","video","audio"]);
+  expect(quoteCalls).toBeGreaterThan(1);
+  expect(submitted[0]).toMatchObject({model:"happywan",mode:"video",prompt:"Сцена @Image 1 @Video 1 @Audio 1",reference_ids:ids,generate_audio:false,duration:5,aspect_ratio:"9:16",quoted_minor:7250,quote_revision:4});
+});

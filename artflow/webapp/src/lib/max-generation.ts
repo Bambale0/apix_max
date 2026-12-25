@@ -1,8 +1,9 @@
 import type { GenerationDraft, GenerationTask, ModelInfo } from "./types";
+import { decodeHappyWan, defaultHappyWan, happyWanPromptTooLong, type HappyWanOptions } from "./happywan.ts";
 
 export type NativeInput = { model:string; prompt:string; mode:"text"|"image"|"video"|"audio"; count:number;
-  duration?:number; aspect_ratio?:string; quality?:string; resolution?:string; reference_ids:string[] };
-export type NativeQuote = { quote_revision:number; cost_minor:number; cost_credits:number; balance_credits:number; can_run:boolean };
+  duration?:number; aspect_ratio?:string; quality?:string; resolution?:string; generate_audio?:boolean; reference_ids:string[] };
+export type NativeQuote = { quote_revision:number; cost_minor:number; cost_credits:number; balance_credits:number; can_run:boolean; billable_duration_us?:number|null };
 export type NativeKind = "image" | "video";
 export type IntentKind = NativeKind | "repeat" | "trend";
 export type NativeRepeatInput = { source_id:number;recipe_key:string;reference_ids:string[] };
@@ -14,9 +15,48 @@ export function privateMediaId(raw:string,origin=window.location.origin):string|
   }catch{return null;}
 }
 
+/** First opening uses the actual advertised MAX ratio, not the Telegram default. */
+export function nativeHappyWanDefaults(model:ModelInfo):HappyWanOptions {
+  const d=defaultHappyWan();
+  return {...d,aspect_ratio:(model.aspect_ratios?.[0]??d.aspect_ratio) as HappyWanOptions["aspect_ratio"],
+    resolution:(model.resolution_options?.includes(d.resolution)?d.resolution:model.resolution_options?.[0]??d.resolution) as HappyWanOptions["resolution"]};
+}
+export function nativeHappyWanInput(raw:unknown,prompt:string,model:ModelInfo,origin=window.location.origin):NativeInput {
+  if(model.key!=="happywan"||!model.native_generation||!model.native_omni||!model.generate_audio_option)
+    throw new Error("Расширенный HappyWan пока не подключён к MAX.");
+  const value=decodeHappyWan(raw);
+  if(!value)throw new Error("Проверьте параметры HappyWan.");
+  if(value.scenario==="edit")throw new Error("Редактирование видео пока недоступно в MAX. Материалы сохранены.");
+  if(!prompt.trim()||happyWanPromptTooLong(prompt))throw new Error("Введите промпт до 20 000 символов.");
+  if(!model.aspect_ratios?.includes(value.aspect_ratio)||!model.resolution_options?.includes(value.resolution)||!model.duration_options?.includes(value.duration))
+    throw new Error("Выберите доступные формат, разрешение и длительность.");
+  const groups=[["image",value.image_urls],["video",value.video_urls],["audio",value.audio_urls]] as const;
+  const refs:string[]=[];
+  if(value.scenario==="reference")for(const [kind,urls] of groups){
+    if(urls.length>(model.reference_limits?.[kind]??0))throw new Error("Превышен лимит референсов.");
+    for(const url of urls){const id=privateMediaId(url,origin);if(!id)throw new Error("Загрузите референс с устройства в MAX.");refs.push(id);}
+  }
+  if(value.scenario==="reference"&&(!refs.length||refs.length>(model.max_refs??0)))throw new Error("Проверьте общее число референсов.");
+  const mode=value.scenario==="text"?"text":value.video_urls.length?"video":value.image_urls.length?"image":"audio";
+  if(!model.modes.includes(mode))throw new Error("Выбранный режим недоступен.");
+  return {model:model.key,prompt:prompt.trim(),mode,count:1,duration:value.duration,aspect_ratio:value.aspect_ratio,resolution:value.resolution,generate_audio:value.generate_audio,reference_ids:refs};
+}
+export function nativeVideoDisplayQuote(input:NativeInput,quote:NativeQuote,model:ModelInfo){
+  const output=input.duration??0;
+  const us=quote.billable_duration_us;
+  if(model.native_omni&&(!Number.isSafeInteger(us)||Number(us)<output*1_000_000))
+    throw new Error("Сервер не подтвердил тарифицируемую длительность.");
+  const billable=us==null?output:us/1_000_000;
+  return {...quote,output_seconds:input.duration??null,reference_seconds:us==null?0:(us-output*1_000_000)/1_000_000,billable_seconds:billable};
+}
+
 /** Do not silently drop advanced controls or external media on native routes. */
 export function nativeInput(kind:NativeKind,draft:GenerationDraft,model:ModelInfo,origin=window.location.origin):NativeInput {
   if(!model.native_generation||draft.promptId!==null||draft.model!==model.key)throw new Error("Этот сценарий пока не подключён к MAX.");
+  if(kind==="video"&&model.key==="happywan"){
+    if(draft.taskCount>1)throw new Error("Пакетный запуск отдельных задач пока не подключён к MAX.");
+    return nativeHappyWanInput(draft.happywan??nativeHappyWanDefaults(model),draft.prompt,model,origin);
+  }
   if(draft.videoUrl||draft.audioIds.length||draft.characterIds.length||draft.seedanceControlIds?.length||draft.seedanceVideoRefs?.length||draft.seed!==null||draft.grokMode!=="normal"||draft.wanFirstFrameUrl||draft.wanLastFrameUrl||draft.wanReferenceAudioUrls?.length||draft.wanReferenceVideoUrls?.length||draft.wanReferenceFileUrls?.length||draft.wanReferenceLinkUrls?.length||draft.wanAudio===false||draft.wanNsfwChecker===false)
     throw new Error("Расширенные параметры этой модели пока не подключены к MAX. Материалы сохранены.");
   if(draft.taskCount>1)throw new Error("Пакетный запуск отдельных задач пока не подключён к MAX.");

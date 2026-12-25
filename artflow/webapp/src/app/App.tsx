@@ -1,6 +1,6 @@
 import { NativeTrendManager } from "@/features/lilac/native-trend-manager";
 import { NativeRepeatSheet } from "@/components/native-repeat-sheet";
-import { nativeInput } from "@/lib/max-generation";
+import { nativeInput, nativeHappyWanInput, nativeVideoDisplayQuote, privateMediaId } from "@/lib/max-generation";
 import { HappyWanPermissions } from "@/features/happywan-permissions";
 import { acceptsHappyWanPrice, decodeHappyWan, defaultHappyWan, HAPPYWAN, happyWanBody, singleHappyWanPhoto } from "@/lib/happywan";
 import { isKling4, kling4Body, kling4Intent } from "@/lib/kling4";
@@ -81,7 +81,7 @@ import { saveDownload, saveVideoDownload } from "@/lib/download";
 window.__APIX_MINIAPP_BUILD_ID__ = "20261029-visual-creation-studio-r1";
 
 type FeedSource = "recent" | "top_day" | "top";
-type VideoQuote = Awaited<ReturnType<MiniAppApi["quoteVideo"]>> & { quote_revision?:number; cost_minor?:number };
+type VideoQuote = Awaited<ReturnType<MiniAppApi["quoteVideo"]>> & { quote_revision?:number; cost_minor?:number; billable_duration_us?:number|null };
 type VideoConfirmation = { kind: "video" | "motion"; bodyKey: string; owner: number; quote: VideoQuote; count: number };
 
 function modelDurations(model?: ModelInfo): number[] {
@@ -802,8 +802,14 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
 
   const quoteHappyWan = useCallback(async (body: Record<string, unknown>, signal: AbortSignal) => {
     if (!api) throw new Error("Стоимость недоступна.");
+    const model=data?.videoModels.find(item=>item.key===HAPPYWAN&&item.native_generation);
+    if(model){
+      const input=nativeHappyWanInput(body.happywan,String(body.prompt??""),model);
+      const quote=await api.quoteNative("video",input,signal);
+      return nativeVideoDisplayQuote(input,quote,model);
+    }
     return api.quoteVideo(body, signal);
-  }, [api]);
+  }, [api,data?.videoModels]);
 
   const submitGeneration = useCallback(async (kind: "image" | "video" | "motion", confirmed?: VideoConfirmation, shownHappyWanPrice?: number) => {
     if (!api || !data || submitting || submissionLock.current) return;
@@ -889,8 +895,8 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
           if(latestActor.current!==data.user.id||JSON.stringify(latestGenerationContext.current.drafts[kind])!==JSON.stringify(sourceDraft))return;
           if(kind==="video"){
             const bodyKey=JSON.stringify(input);
-            const displayQuote:VideoQuote={...quote,output_seconds:input.duration??null,reference_seconds:0,billable_seconds:input.duration??0};
-            if(!confirmed||confirmed.owner!==data.user.id||confirmed.bodyKey!==bodyKey||confirmed.quote.quote_revision!==quote.quote_revision||confirmed.quote.cost_minor!==quote.cost_minor||!quote.can_run){
+            const displayQuote:VideoQuote=nativeVideoDisplayQuote(input,quote,nativeModel);
+            if(!confirmed||confirmed.owner!==data.user.id||confirmed.bodyKey!==bodyKey||confirmed.quote.quote_revision!==quote.quote_revision||confirmed.quote.cost_minor!==quote.cost_minor||confirmed.quote.billable_duration_us!==quote.billable_duration_us||!quote.can_run){
               setVideoConfirmation({kind,bodyKey,owner:data.user.id,quote:displayQuote,count:1});return;
             }
             setVideoConfirmation(null);
@@ -1512,7 +1518,14 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       return <GenerationScreen checkReference={ux2 ? checkReference : undefined} ux2={ux2} kind="image" user={data.user} models={data.imageModels} draft={imageDraft} submitting={submitting} referenceUploading={referenceUploadingKind === "image" || photoUploading(imageDraft)} photoUploads={ux2 && imageDraft.promptId === null ? photoQueue.controls("image") : undefined} videoUploading={videoUploadingKind === "image"} onChange={(patch) => setImageDraft((current) => applyDraftPatch(current, patch))} onUploadReferenceFiles={(files) => void uploadReferenceFiles("image", files)} onUploadVideoFile={(file) => void uploadVideoFile("image", file)} onSubmit={() => void submitGeneration("image")} onResetPreset={() => resetPreset("image")} />;
     }
     if (activeTab === "video") {
-      return <GenerationScreen checkReference={ux2 ? checkReference : undefined} ux2={ux2} kind="video" user={data.user} models={data.videoModels} draft={videoDraft} submitting={submitting} referenceUploading={referenceUploadingKind === "video" || photoUploading(videoDraft)} photoUploads={ux2 && videoDraft.promptId === null ? photoQueue.controls("video") : undefined} videoUploading={videoUploadingKind === "video"} onChange={(patch) => setVideoDraft((current) => applyDraftPatch(current, patch))} onUploadReferenceFiles={(files) => void uploadReferenceFiles("video", files)} onUploadVideoFile={(file) => void uploadVideoFile("video", file)} onUploadKling4={file => api!.uploadKling4Asset(file, data.user.id)} onUploadHappyWan={(file, signal) => api!.uploadHappyWanAsset(file, data.user.id, signal)}
+      return <GenerationScreen checkReference={ux2 ? checkReference : undefined} ux2={ux2} kind="video" user={data.user} models={data.videoModels} draft={videoDraft} submitting={submitting} referenceUploading={referenceUploadingKind === "video" || photoUploading(videoDraft)} photoUploads={ux2 && videoDraft.promptId === null ? photoQueue.controls("video") : undefined} videoUploading={videoUploadingKind === "video"} onChange={(patch) => setVideoDraft((current) => applyDraftPatch(current, patch))} onUploadReferenceFiles={(files) => void uploadReferenceFiles("video", files)} onUploadVideoFile={(file) => void uploadVideoFile("video", file)} onUploadKling4={file => api!.uploadKling4Asset(file, data.user.id)} onUploadHappyWan={async (file, signal) => {
+        if(data.videoModels.some(model=>model.key===HAPPYWAN&&model.native_generation)){
+          const actor=data.user.id;const asset=await api!.uploadMedia(file,signal);
+          if(latestActor.current!==actor||!asset.kind||!privateMediaId(asset.url))throw new Error("Сервер не подтвердил загрузку в MAX.");
+          return {url:asset.url,kind:asset.kind};
+        }
+        return api!.uploadHappyWanAsset(file,data.user.id,signal);
+      }}
         onUploadSeedanceAudio={async file => {
           if (latestActor.current !== data.user.id) throw new Error("Аккаунт изменился. Выберите аудио заново.");
           const audioId = await api!.uploadSeedanceAudio(file);
@@ -1588,7 +1601,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         if (!signal.aborted && latestActor.current === data.user.id) saveDownload(file);
       } : undefined}
       onCopyLink={lilac && api ? async (task, signal) => { if (!task.is_public_feed) throw new Error("Сначала опубликуйте работу явно."); const result = await api.request<{ link: string }>(`/feed/${task.id}/link`, {}, signal); const link = safeExternalUrl(result.link); if (!link) throw new Error("Сервер не вернул ссылку на работу."); if (!signal.aborted && latestActor.current === data.user.id) await navigator.clipboard.writeText(link); } : undefined}
-      onAnimateHappyWan={api && data.videoModels.some(model => model.key === HAPPYWAN) ? async (task, signal) => {
+      onAnimateHappyWan={api && !selectedTask?.native_generation && data.videoModels.some(model => model.key === HAPPYWAN && !model.native_generation) ? async (task, signal) => {
         const owner = data.user.id;
         const initial = latestGenerationContext.current.drafts.video;
         const source = singleHappyWanPhoto(task);
@@ -1622,6 +1635,13 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       } : undefined} onReuse={lilac || selectedTask?.model === HAPPYWAN || selectedTask?.model === "bytedance/seedance-2-5" ? async task => {
         if (photoQueue.hasPending()) { toast.info("Дождитесь завершения загрузки фото."); return; }
         if (!task.prompt || task.prompt_hidden || task.prompt_actions_allowed === false) return;
+        if (task.model === HAPPYWAN && task.native_generation) {
+          if (hasDraftInput(latestGenerationContext.current.drafts.video)) { toast.info("Сначала завершите текущую работу. Черновик сохранён."); return; }
+          const model=data.videoModels.find(item=>item.key===HAPPYWAN&&item.native_generation);
+          if(!model){toast.info("HappyWan сейчас недоступен.");return;}
+          setVideoDraft({...emptyDraft("video"),model:HAPPYWAN,prompt:task.prompt});
+          setTaskOpen(false);setActiveTab("video");toast.info("Промпт перенесён. Добавьте исходные материалы и проверьте параметры.");return;
+        }
         if (task.model === HAPPYWAN && api) {
           if (videoUploadingKind || referenceUploadingKind || submitting) return;
           const actor = data.user.id;
