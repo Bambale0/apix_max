@@ -64,3 +64,12 @@ request can also be cancelled from the owner's history. The Mini App stores
 only an operation request UUID before submission and recovers it after an
 uncertain result. Reviewer UI requires a separate deliberate review
 confirmation; no transfer endpoint exists.
+
+Verified cumulative refund accounting now records separate proportional
+reversal events against original accruals (half-up kopeck rounding) and
+subtracts them from net lifetime earnings. If the recipient no longer has
+available RUB, the remaining reversal becomes debt; outstanding held funds
+remain reserved and approval rejects indebted accounts. The original first
+payment bonus is retained per source behavior and cannot be reissued after
+a full refund. Actual payout/admissions remain closed: disputed/partial status
+evidence and separate verified payout settlement and anti-fraud remain pending.

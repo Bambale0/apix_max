@@ -38,7 +38,7 @@ class CashoutService:
 
     def _account(self,s,user_id,lock=False,allow_blocked=False):
         statement=select(User).where(User.id==user_id)
-        actor=s.scalar(statement.with_for_update() if lock else statement)
+        actor=s.scalar(statement.with_for_update(key_share=True) if lock else statement)
         if not actor or (actor.is_blocked and not allow_blocked):raise ReferralDenied("Доступ ограничен")
         account=s.get(ReferralAccount,user_id)
         if not account:raise ReferralDenied("Партнёрский баланс недоступен")

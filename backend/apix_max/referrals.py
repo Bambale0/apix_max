@@ -6,7 +6,7 @@ import secrets
 from sqlalchemy import select,update,func,case
 from pydantic import BaseModel,ConfigDict,Field
 from .db import (User,ReferralAccount,ReferralLineage,ReferralPolicy,ReferralCommission,ReferralFirstReward,
-                 ReferralAdminRole,ReferralPolicyChange,PaymentInvoice)
+                 ReferralAdminRole,ReferralPolicyChange,PaymentInvoice,ReferralRefundEvent,PaymentRefundEvent)
 from .wallet import Wallet
 
 DEFAULT_POLICY={"revision":1,"enabled":False,"l1_bps":4000,"l2_bps":700,"l3_bps":300,"first_bonus_minor":300,
@@ -105,7 +105,7 @@ class ReferralService:
         snap=self._snapshot(s,invoice)
         if snap:
             ids=sorted({invoice.user_id,*[i for i in snap["recipients"] if i is not None]})
-            list(s.scalars(select(User.id).where(User.id.in_(ids)).order_by(User.id).with_for_update()))
+            list(s.scalars(select(User.id).where(User.id.in_(ids)).order_by(User.id).with_for_update(key_share=True)))
 
     def settle_in(self,s,invoice):
         if invoice.status!="paid" or not invoice.paid_at:raise ReferralConflict("Payment not verified")
@@ -131,7 +131,7 @@ class ReferralService:
             s.get(ReferralCommission,entry).balance_after_minor=balance
         bonus=snap["first_bonus_minor"]
         if not bonus:return
-        previous=s.scalar(select(PaymentInvoice.id).where(PaymentInvoice.user_id==invoice.user_id,PaymentInvoice.status=="paid",PaymentInvoice.id!=invoice.id).limit(1))
+        previous=s.scalar(select(PaymentInvoice.id).where(PaymentInvoice.user_id==invoice.user_id,PaymentInvoice.paid_at.is_not(None),PaymentInvoice.id!=invoice.id).limit(1))
         if previous:return
         claim=self.store.insert(ReferralFirstReward).values(payer_id=invoice.user_id,invoice_id=invoice.id,recipient_id=ids[0],credits_minor=bonus,created_at=now()
             ).on_conflict_do_nothing(index_elements=[ReferralFirstReward.payer_id])
@@ -145,12 +145,20 @@ class ReferralService:
         counts={f"l{i}":s.scalar(select(func.count()).select_from(ReferralLineage).where(column==user_id)) for i,column in enumerate((ReferralLineage.l1_id,ReferralLineage.l2_id,ReferralLineage.l3_id),1)}
         rows=s.scalars(select(ReferralCommission).where(ReferralCommission.recipient_id==user_id).order_by(ReferralCommission.id.desc()).limit(100)).all()
         total=s.scalar(select(func.coalesce(func.sum(ReferralCommission.amount_minor),0)).where(ReferralCommission.recipient_id==user_id)) or 0
+        reversals=s.execute(select(ReferralRefundEvent,ReferralCommission,PaymentRefundEvent).join(ReferralCommission,ReferralCommission.id==ReferralRefundEvent.accrual_id)
+            .join(PaymentRefundEvent,PaymentRefundEvent.id==ReferralRefundEvent.refund_event_id)
+            .where(ReferralRefundEvent.recipient_id==user_id).order_by(ReferralRefundEvent.id.desc()).limit(100)).all()
+        total-=s.scalar(select(func.coalesce(func.sum(ReferralRefundEvent.amount_minor),0)).where(ReferralRefundEvent.recipient_id==user_id)) or 0
+        ledger=[{"id":r.id,"invoice_id":r.invoice_id,"level":r.level,"rate_bps":r.rate_bps,"payment_minor":r.payment_minor,
+                "amount_minor":r.amount_minor,"event":r.event,"created_at":r.created_at.isoformat()} for r in rows]
+        ledger.extend({"id":-r.id,"invoice_id":a.invoice_id,"level":a.level,"rate_bps":a.rate_bps,"payment_minor":p.refund_minor,
+            "amount_minor":-r.amount_minor,"event":"reversal","created_at":r.created_at.isoformat()} for r,a,p in reversals)
+        ledger.sort(key=lambda r:r["created_at"],reverse=True)
         base="https://max.ru/"+self.username if re.fullmatch(r"[A-Za-z0-9_]{3,64}",self.username or "") else ""
         return {"enabled":True,"commissions_enabled":active,"code":account.code,"bot_link":base+"?start=ref_"+account.code if base else None,
             "miniapp_link":base+"?startapp=ref_"+account.code if base else None,"counts":counts,
             "policy":policy if active else None,"balance_minor":account.balance_minor,"available_minor":account.balance_minor if account.debt_minor==0 else 0,"held_minor":account.held_minor,"debt_minor":account.debt_minor,"earned_minor":total,
-            "ledger":[{"id":r.id,"invoice_id":r.invoice_id,"level":r.level,"rate_bps":r.rate_bps,"payment_minor":r.payment_minor,
-                "amount_minor":r.amount_minor,"event":r.event,"created_at":r.created_at.isoformat()} for r in rows]}
+            "ledger":ledger[:100]}
 
     def stats(self,user_id):
         with self.store.transaction() as s:return self.stats_in(s,user_id)

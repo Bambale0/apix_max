@@ -5,8 +5,9 @@ Only a future verified payment or generation controller may invoke it.
 """
 from dataclasses import dataclass
 import re
+from datetime import datetime, timezone
 from sqlalchemy import select, update
-from .db import Store, User, WalletEntry, WalletReservation
+from .db import Store, User, WalletEntry, WalletReservation, WalletDebtEntry
 
 MAX_AMOUNT = 10**12
 MAX_BALANCE = 10**14
@@ -54,7 +55,17 @@ class Wallet:
             return [{"id":r.id,"kind":r.kind,"amount_minor":r.amount_minor,
                      "balance_after":r.balance_after,"created_at":r.created_at.isoformat()} for r in rows]
 
+    def debt_entries(self,user_id,limit=100):
+        if not 1<=limit<=100:raise ValueError("Invalid limit")
+        with self.store.transaction() as s:
+            rows=s.scalars(select(WalletDebtEntry).where(WalletDebtEntry.user_id==user_id).order_by(WalletDebtEntry.id.desc()).limit(limit)).all()
+            return [{"id":r.id,"kind":r.kind,"amount_minor":r.amount_minor,"debt_after":r.debt_after,"created_at":r.created_at.isoformat()} for r in rows]
+
     def _apply(self, s, user_id, kind, key, delta):
+        # FOR NO KEY UPDATE serializes monetary writes without conflicting with
+        # the KEY SHARE locks taken by concurrent reservation/job FK inserts.
+        account=s.scalar(select(User).where(User.id==user_id).with_for_update(key_share=True).execution_options(populate_existing=True))
+        if not account:raise WalletConflict("Account not found")
         # Claim before mutation; the row and balance update commit or rollback together.
         claim = self.store.insert(WalletEntry).values(
             user_id=user_id,kind=kind,operation_key=key,amount_minor=delta,balance_after=0,
@@ -68,20 +79,41 @@ class Wallet:
             if row.amount_minor != delta:
                 raise WalletConflict("Operation already used with a different amount")
             return row.balance_after
-        predicate=(User.id==user_id,)
+        predicate=(User.id==user_id,User.credit_debt_minor==account.credit_debt_minor)
+        repaid=0
+        if delta>0:
+            repaid=min(delta,account.credit_debt_minor)
+        net=delta-repaid
         if delta < 0:
-            predicate += (User.credits_minor >= -delta, User.is_blocked.is_(False))
+            predicate += (User.credits_minor >= -delta, User.is_blocked.is_(False), User.credit_debt_minor==0)
         else:
             upper = (2**53-1) if kind == "refund" else MAX_BALANCE
-            predicate += (User.credits_minor <= upper-delta,)
-        balance=s.scalar(update(User).where(*predicate).values(credits_minor=User.credits_minor+delta)
-                         .returning(User.credits_minor))
+            predicate += (User.credits_minor <= upper-net,)
+        result=s.execute(update(User).where(*predicate).values(credits_minor=User.credits_minor+net,credit_debt_minor=User.credit_debt_minor-repaid)
+                         .returning(User.credits_minor,User.credit_debt_minor)).one_or_none()
+        balance=result[0] if result else None
         if balance is None:
             if delta < 0:
                 raise InsufficientCredits("Insufficient credits or account unavailable")
             raise WalletConflict("Account unavailable or balance limit exceeded")
         row.balance_after=balance
+        if repaid:
+            s.add(WalletDebtEntry(user_id=user_id,kind=kind,operation_key=key,amount_minor=-repaid,
+                debt_after=result[1],created_at=datetime.now(timezone.utc)))
         return balance
+
+    def reverse_payment_in(self,s,user_id,key,amount):
+        """Internal refund delta; caller holds its unique cumulative receipt and account lock."""
+        validate_key(key);validate_amount(amount)
+        account=s.scalar(select(User).where(User.id==user_id).with_for_update(key_share=True).execution_options(populate_existing=True))
+        if not account:raise WalletConflict("Account not found")
+        actual=min(amount,account.credits_minor);owed=amount-actual
+        if account.credit_debt_minor>MAX_BALANCE-owed:raise WalletConflict("Debt limit exceeded")
+        if s.scalar(select(WalletEntry.id).where(WalletEntry.user_id==user_id,WalletEntry.kind=="payment_reversal",WalletEntry.operation_key==key)) or s.scalar(select(WalletDebtEntry.id).where(WalletDebtEntry.user_id==user_id,WalletDebtEntry.kind=="payment_reversal",WalletDebtEntry.operation_key==key)):
+            raise WalletConflict("Refund delta already applied")
+        account.credits_minor-=actual;account.credit_debt_minor+=owed
+        if actual:s.add(WalletEntry(user_id=user_id,kind="payment_reversal",operation_key=key,amount_minor=-actual,balance_after=account.credits_minor))
+        if owed:s.add(WalletDebtEntry(user_id=user_id,kind="payment_reversal",operation_key=key,amount_minor=owed,debt_after=account.credit_debt_minor,created_at=datetime.now(timezone.utc)))
 
     def credit(self, user_id: int, key: str, amount: int) -> int:
         with self.store.transaction() as s:

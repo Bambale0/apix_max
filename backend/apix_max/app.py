@@ -154,7 +154,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/wallet/ledger")
     def user_ledger(limit: int = Query(default=100, ge=1, le=100), user: User = Depends(current_user)):
-        return {"balance_minor": wallet.balance(user.id), "entries": wallet.entries(user.id, limit)}
+        return {"balance_minor": wallet.balance(user.id), "entries": wallet.entries(user.id, limit), "credit_debt_minor":user.credit_debt_minor,"debt_entries":wallet.debt_entries(user.id,limit)}
 
     @app.get("/api/v1/public/models")
     def public_model_summary():
@@ -660,7 +660,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
                     return {"ok": True, "queued": False}
                 if bot_flows_enabled:queued=bot_flow.process(session,user,command)
                 else:queued = store.queue_reply(session, command.event_key, user,
-                                           reply_payload(command.name, settings.bot_username, user.credits_minor))
+                                           reply_payload(command.name, settings.bot_username, user.credits_minor, user.credit_debt_minor))
             return {"ok": True, "queued": queued}
         return await run_in_threadpool(handle_update)
 

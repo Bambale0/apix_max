@@ -7,7 +7,7 @@ import {revokePaymentAccess} from "@/lib/topup-recovery";
 import {readStudioActor} from "@/lib/studio-balance";
 import {checkoutLink,claimIntent,clearIntent,exactMoney,readIntent,readInvoice,readQuote,type PaymentInvoice,type PaymentQuote} from "@/lib/max-payments";
 import type {UserProfile} from "@/lib/types";
-const labels:Record<PaymentInvoice["status"],string>={pending_create:"Счёт в очереди на создание",creating:"Создаём счёт",awaiting_payment:"Ожидает оплаты",unknown_create:"Создание счёта проверяется. Не оплачивайте повторно.",unknown_payment:"Статус платежа проверяется. Не оплачивайте повторно.",paid:"Оплата подтверждена",failed:"Оплата не прошла",cancelled:"Счёт отменён",expired:"Неотправленный счёт просрочен"};
+const labels:Record<PaymentInvoice["status"],string>={pending_create:"Счёт в очереди на создание",creating:"Создаём счёт",awaiting_payment:"Ожидает оплаты",unknown_create:"Создание счёта проверяется. Не оплачивайте повторно.",unknown_payment:"Статус платежа проверяется. Не оплачивайте повторно.",paid:"Оплата подтверждена",refunded:"Платёж полностью возвращён",failed:"Оплата не прошла",cancelled:"Счёт отменён",expired:"Неотправленный счёт просрочен"};
 type Props={open:boolean;user:UserProfile;api:MiniAppApi;onOpenChange:(open:boolean)=>void;onPaid:()=>void;onHistory:()=>void};
 export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid,onHistory}:Props){
   const actor=user.id;
@@ -82,7 +82,10 @@ export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid,onHistory}
   const link=invoice?checkoutLink(invoice):null;
   return <Sheet balanceSheet title="Баланс" description={exactMoney(Math.round(user.credits*100))+" 💋"} open={open} onOpenChange={onOpenChange}>
     <div className="grid gap-3">
+      {!!user.credit_debt_minor&&<p role="status">Долг после возврата: {exactMoney(user.credit_debt_minor)} 💋. Новые начисления сначала погасят его.</p>}
       {invoice&&<section className="rounded-xl border p-3 grid gap-2" role="status"><h3 className="font-semibold">{labels[invoice.status]}</h3><p>{exactMoney(invoice.credits_minor)} 💋 · {exactMoney(invoice.price_rub_minor)} ₽</p><p className="text-xs break-all">Счёт: {invoice.id}</p>
+      {!!invoice.refunded_minor&&<p>Возвращено: {exactMoney(invoice.refunded_minor)} ₽</p>}
+      {invoice.refund_review&&<p className="text-xs">Возврат требует сверки.</p>}
       {link&&<Button disabled={busy} onClick={()=>{if(safe()&&invoiceRef.current){const verified=checkoutLink(invoiceRef.current);if(verified)openExternalUrl(verified);}}}>Перейти к оплате</Button>}
       {invoice.can_cancel&&<Button variant="outline" disabled={busy} onClick={cancel}>Отменить неотправленный счёт</Button>}
       {invoice.active&&!link&&invoice.status!=="pending_create"&&<p className="text-xs">Новый счёт недоступен до подтверждения текущего.</p>}

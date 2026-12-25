@@ -53,3 +53,10 @@ Separate manager role and draft/edit/publish/archive lifecycle with revision che
 
 ## Advanced reference transport slice
 Reference duration metadata from bounded local ffprobe; byte storage unchanged. Pinned SDK media-ticket POST and credential-free, no-redirect storage PUT; explicit host allowlist and expiration guard. Offline HappyWan mixed reference candidate plus exact measured duration quote and upstream usage comparison; mismatches stay held for reconciliation. Seedance 2.5 transport-only candidate, no guessed edit or input-video billing. No real routes enabled. Full native special-model editor bindings, large-file object storage and verified production billing remain further work.
+
+### Refund reconciliation
+Independent, disabled-by-default T-Bank full refund read-only status worker,
+source-based monotonic proportional accounting, original immutable payment
+ledger proof and separate credit/referral debt events. Missing exact partial
+or chargeback evidence remains review-only; Lava authenticated v3 event
+adapter pending. No real refunds/settlement/deployment.
