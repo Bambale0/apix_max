@@ -1,8 +1,8 @@
 export type PaymentQuote = {plan_key:string;provider:string;label:string;credits_minor:number;price_rub_minor:number;currency:"RUB";quote:string};
-export type InvoiceStatus = "pending_create"|"creating"|"awaiting_payment"|"unknown_create"|"unknown_payment"|"paid"|"failed"|"cancelled"|"expired";
-export type PaymentInvoice = {id:string;plan_key:string;label:string;provider:string;credits_minor:number;price_rub_minor:number;currency:"RUB";status:InvoiceStatus;active:boolean;created_at?:string;expires_at:string;checkout_url:string|null;can_cancel:boolean};
-const statuses:InvoiceStatus[]=["pending_create","creating","awaiting_payment","unknown_create","unknown_payment","paid","failed","cancelled","expired"];
-const terminal=["paid","failed","cancelled","expired"];
+export type InvoiceStatus = "pending_create"|"creating"|"awaiting_payment"|"unknown_create"|"unknown_payment"|"paid"|"refunded"|"failed"|"cancelled"|"expired";
+export type PaymentInvoice = {id:string;plan_key:string;label:string;provider:string;credits_minor:number;price_rub_minor:number;currency:"RUB";status:InvoiceStatus;active:boolean;created_at?:string;expires_at:string;checkout_url:string|null;can_cancel:boolean;refunded_minor?:number;refunded_credits_minor?:number;refund_review?:string|null};
+const statuses:InvoiceStatus[]=["pending_create","creating","awaiting_payment","unknown_create","unknown_payment","paid","refunded","failed","cancelled","expired"];
+const terminal=["paid","refunded","failed","cancelled","expired"];
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 function validAmount(x:unknown):x is number{return Number.isSafeInteger(x)&&Number(x)>0&&Number(x)<=1e12;}
 function object(x:unknown):Record<string,unknown>{return x&&typeof x==="object"&&!Array.isArray(x)?x as Record<string,unknown>:{};}
@@ -15,6 +15,8 @@ export function readInvoice(value:unknown):PaymentInvoice {
   const x=object(value);
   if(!base(x)||typeof x.id!=="string"||!uuid.test(x.id)||!statuses.includes(x.status as InvoiceStatus)||
      typeof x.active!=="boolean"||x.active===terminal.includes(String(x.status))||typeof x.can_cancel!=="boolean"||x.can_cancel!==(x.status==="pending_create")||
+     (x.refunded_minor!==undefined&&(!Number.isSafeInteger(x.refunded_minor)||Number(x.refunded_minor)<0||Number(x.refunded_minor)>Number(x.price_rub_minor)))||
+     (x.refunded_credits_minor!==undefined&&(!Number.isSafeInteger(x.refunded_credits_minor)||Number(x.refunded_credits_minor)<0||Number(x.refunded_credits_minor)>Number(x.credits_minor)))||
      typeof x.expires_at!=="string"||!Number.isFinite(Date.parse(x.expires_at))||!(x.checkout_url===null||typeof x.checkout_url==="string"))
     throw Error("Статус счёта не подтверждён.");
   return x as PaymentInvoice;

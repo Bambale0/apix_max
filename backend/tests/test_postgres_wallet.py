@@ -408,3 +408,28 @@ def test_pg_referral_cashout_hold_against_concurrent_exchange(monkeypatch):
     with store.transaction() as s:
         assert s.scalar(select(func.count(ReferralCashout.id)).where(ReferralCashout.user_id==uid))==len(results)
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_cumulative_refund_exact_once_and_wallet_debt(monkeypatch):
+    from test_refunds import paid_referral
+    from apix_max.refunds import RefundService
+    from apix_max.db import PaymentRefundEvent,ReferralRefundEvent,PaymentInvoice
+    from sqlalchemy import select,func
+    parsed=urlparse(URL)
+    assert parsed.hostname in ('localhost','127.0.0.1') and parsed.path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    config=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    config.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(config,'head')
+    store=Store(URL);(a,b,c,d),refs,svc,receipt=paid_referral(store,'refund-'+uuid.uuid4().hex,'pg-refund-'+uuid.uuid4().hex)
+    w=Wallet(store);w.reserve(d,'used',1000);w.capture(d,'used')
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results=list(pool.map(lambda _:RefundService(store).apply(receipt),range(8)))
+    assert results.count('refunded')==1 and results.count('duplicate')==7
+    with store.transaction() as s:
+        assert s.get(User,d).credits_minor==0 and s.get(User,d).credit_debt_minor==1000
+        event=s.scalar(select(PaymentRefundEvent).where(PaymentRefundEvent.invoice_id==receipt.invoice_id))
+        assert event.credits_minor==1500
+        assert s.scalar(select(func.count(ReferralRefundEvent.id)).where(ReferralRefundEvent.refund_event_id==event.id))==3
+    assert w.credit(d,'debt-pay',1100)==100 and w.credit(d,'debt-pay',1100)==100
+    store.engine.dispose()

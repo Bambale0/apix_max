@@ -117,3 +117,34 @@ the same independent PaymentAdminRole and a separate /max-admin/tbank route;
 its offer UUID is a local binding identifier, not a bank product identifier.
 The common package price is shared by methods; editing either invalidates old
 quotes, but already accepted invoices retain their own terms and fiscal snapshot.
+
+## Cumulative refunds (offline candidate)
+Source at c310c499: artflow/db/payment_refunds.py derives cumulative credits
+and commission reversals from original paid amounts, rounds half up and
+ignores duplicate/stale cumulative receipts. MAX uses integer kopecks and
+0.01 credit precision, immutable receipt/reversal events, invoice lock and
+atomic original-credit verification. A reversal consumes available credits;
+spent credits become explicit nonnegative debt, and new credits or reservation
+releases first repay debt. Paid generation reservations aren't edited.
+Original accrual records remain unchanged; referral reversals consume available
+RUB then create debt, never release an outstanding withdrawal hold automatically.
+No second first-paid bonus after any refund; source does not reverse the bonus.
+
+Official T-Bank docs https://developer.tbank.ru/eacq/scenarios/cancel_confirm/
+distinguish REFUNDED (full return), PARTIAL_REFUNDED, and in-progress refunds;
+https://developer.tbank.ru/eacq/api/get-state defines the authenticated status
+read. Only a paid invoice's exact terminal/order/payment identity and a full
+REFUNDED status (Amount 0 or the original paid amount) are admitted by the
+new separate read-only worker. A partial response, ambiguous amount,
+unconfirmed payment, mismatched terminal or chargeback without exact proof
+does not reverse funds. The public GetState response does not establish a
+safe partial Amount interpretation here. The original source's signed partial
+notification uses remaining amount; no equivalent MAX notification is active.
+Lava.TOP OpenAPI reviewed 2026-12-25 (SHA256
+de0bf6289e94c053bc3cbdec9da06a0807253c0da236c0d6316dc1697ea61323)
+explicitly excludes refunds from invoice listing; authenticated v3 HMAC refund
+events exist, but exact incremental/cumulative reconciliation and dispute finality
+are a separate adapter task. No unverified notification changes financial state.
+Both MAX_PAYMENT_TBANK_REFUND_REVIEWED and MAX_PAYMENT_TBANK_REFUND_WORKER_ENABLED
+are default 0. No external refund/cancel/transfer request, no webhook registration,
+no real money, no deployment. Actual activation requires provider/accountant review.

@@ -81,12 +81,13 @@ def parse_command(data: dict, *, native=False) -> Command | None:
         return None
 
 
-def reply_payload(command: str, bot_username: str, credits_minor: int) -> dict:
+def reply_payload(command: str, bot_username: str, credits_minor: int, credit_debt_minor: int = 0) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_]{3,64}", bot_username):
         raise ValueError("Configure MAX bot username")
     message = "APIX MAX. Откройте студию для фото, видео, музыки и своих работ."
     if command == "/balance":
         message = f"Баланс: {credits_minor // 100}.{credits_minor % 100:02d} кредитов."
+        if credit_debt_minor:message+=f" Долг после возврата: {credit_debt_minor//100}.{credit_debt_minor%100:02d} кредитов."
     elif command == "/help":
         message = "Команды: /menu — студия, /balance — баланс. Статус работ доступен в мини-приложении."
     return {

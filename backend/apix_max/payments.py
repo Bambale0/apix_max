@@ -131,7 +131,7 @@ class PaymentService:
     def view(self,row):
         return {"id":row.id,"plan_key":row.plan_key,"label":row.label,"provider":row.provider,
                 "price_rub_minor":row.price_rub_minor,"credits_minor":row.credits_minor,"currency":"RUB",
-                "status":row.status,"active":row.active,"created_at":utc(row.created_at).isoformat(),"expires_at":utc(row.expires_at).isoformat(),
+                "status":row.status,"active":row.active,"refunded_minor":row.refunded_minor,"refunded_credits_minor":row.refunded_credits_minor,"refund_review":row.refund_review,"created_at":utc(row.created_at).isoformat(),"expires_at":utc(row.expires_at).isoformat(),
                 "checkout_url":checkout_url(row.checkout_url,self.checkout_hosts) if row.provider==self.provider and row.merchant_ref==self.merchant_ref and row.status=="awaiting_payment" and row.active and utc(row.expires_at)>now() else None,
                 "can_cancel":row.status=="pending_create"}
 

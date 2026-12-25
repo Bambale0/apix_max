@@ -23,6 +23,7 @@ class User(Base):
     username: Mapped[str | None] = mapped_column(String(128))
     language: Mapped[str] = mapped_column(String(2), default="ru")
     credits_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    credit_debt_minor: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"), nullable=False)
     is_blocked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
@@ -111,6 +112,19 @@ class WalletEntry(Base):
     amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     balance_after: Mapped[int] = mapped_column(BigInteger, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class WalletDebtEntry(Base):
+    __tablename__="max_wallet_debt_entries"
+    __table_args__=(UniqueConstraint("user_id","kind","operation_key",name="uq_max_wallet_debt_op"),
+        CheckConstraint("amount_minor != 0 AND debt_after >= 0",name="ck_max_wallet_debt_amount"),)
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    kind:Mapped[str]=mapped_column(String(24),nullable=False)
+    operation_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    amount_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    debt_after:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
 class WalletReservation(Base):
@@ -212,6 +226,38 @@ class PaymentInvoice(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refunded_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    refunded_credits_minor: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    refund_next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refund_review: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class PaymentRefundEvent(Base):
+    __tablename__="max_payment_refund_events"
+    __table_args__=(UniqueConstraint("invoice_id","cumulative_minor",name="uq_max_refund_cumulative"),
+        CheckConstraint("refund_minor > 0 AND cumulative_minor >= refund_minor AND credits_minor >= 0",name="ck_max_refund_amount"),)
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    invoice_id:Mapped[str]=mapped_column(ForeignKey("max_payment_invoices.id"),nullable=False,index=True)
+    cumulative_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    refund_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    credits_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    proof_kind:Mapped[str]=mapped_column(String(32),nullable=False)
+    proof_digest:Mapped[str]=mapped_column(String(64),nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class ReferralRefundEvent(Base):
+    __tablename__="max_referral_refund_events"
+    __table_args__=(UniqueConstraint("refund_event_id","accrual_id",name="uq_max_referral_refund_accrual"),
+        CheckConstraint("amount_minor > 0 AND balance_after_minor >= 0 AND debt_after_minor >= 0",name="ck_max_referral_refund_amount"),)
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    refund_event_id:Mapped[int]=mapped_column(ForeignKey("max_payment_refund_events.id"),nullable=False)
+    accrual_id:Mapped[int]=mapped_column(ForeignKey("max_referral_commissions.id"),nullable=False,index=True)
+    recipient_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    amount_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    balance_after_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    debt_after_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
 class ReferralAccount(Base):
@@ -567,5 +613,6 @@ def profile(user: User) -> dict:
         "full_name": " ".join(filter(None, (user.first_name, user.last_name))),
         "username": user.username, "language": user.language,
         "credits": float(Decimal(user.credits_minor) / Decimal(100)),
+        "credit_debt_minor": user.credit_debt_minor,
         "is_admin": False, "miniapp_ux2_available": True,
     }

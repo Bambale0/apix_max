@@ -253,8 +253,11 @@ class BotFlow:
         if invoice:
             labels={'pending_create':'Счёт в очереди','creating':'Создаём счёт','awaiting_payment':'Ожидает оплаты',
                 'unknown_create':'Создание проверяется. Не оплачивайте повторно.','unknown_payment':'Оплата проверяется. Не оплачивайте повторно.',
-                'paid':'Оплата подтверждена','failed':'Оплата не прошла','cancelled':'Счёт отменён','expired':'Неотправленный счёт просрочен'}
+                'paid':'Оплата подтверждена','refunded':'Платёж полностью возвращён','failed':'Оплата не прошла','cancelled':'Счёт отменён','expired':'Неотправленный счёт просрочен'}
             text=labels.get(invoice['status'],'Статус проверяется')+'\n'+self._pay_amount(invoice)+'\nСчёт: '+invoice['id']
+            if invoice.get('refunded_minor'):
+                text+=f'\nВозвращено: {invoice["refunded_minor"]//100}.{invoice["refunded_minor"]%100:02d} ₽'
+            if invoice.get('refund_review') in {'partial_unknown','refund_pending','unknown'}:text+='\nВозврат требует сверки.'
             if invoice['checkout_url']:
                 # Only the server-validated, unexpired URL for this owner's invoice.
                 text+='\nОплата: '+invoice['checkout_url']
