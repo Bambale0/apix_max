@@ -110,20 +110,34 @@ def test_api_reference_access_and_private_result_download(env):
     with TestClient(create_app(settings,store)) as closed:
         assert closed.post('/api/v1/generate/image/quote',headers=auth(1),json={'model':'synthetic-image','prompt':'test'}).status_code==503
         assert closed.put('/api/v1/media/reference',headers=auth(1),content=SAMPLE).status_code==503
+        assert closed.get('/api/v1/models/image',headers=auth(1)).json()==[]
     with TestClient(create_app(settings,store,generation_enabled=True)) as c:
+        models=c.get('/api/v1/models/image',headers=auth(1)).json()
+        assert len(models)==1 and models[0]['native_generation'] and 'generation' not in models[0]
         h1={**auth(1),'X-File-Name':'%D0%A4%D0%B0%D0%B9%D0%BB.png','Content-Type':'image/png'}
         up=c.put('/api/v1/media/reference',headers=h1,content=SAMPLE)
         assert up.status_code==201; ref=up.json()['id']; assert up.json()['filename']=='Файл.png'
         assert c.get('/api/v1/media/'+ref,headers=auth(1)).content==SAMPLE
         assert c.get('/api/v1/media/'+ref,headers=auth(2)).status_code==404
+        assert c.post('/api/web/upload-media/check',headers=auth(1),json={'url':'/api/v1/media/'+ref}).json()=={'status':'available'}
+        assert c.post('/api/web/upload-media/check',headers=auth(2),json={'url':'/api/v1/media/'+ref}).json()=={'status':'missing'}
+        assert c.post('/api/web/upload-media/check',headers=auth(1),json={'url':'https://evil.example/api/v1/media/'+ref}).json()=={'status':'forbidden'}
         body={'model':'synthetic-image','prompt':'test','mode':'image','reference_ids':[ref]}
         quote=c.post('/api/v1/generate/image/quote',headers=auth(1),json=body); assert quote.status_code==200
         assert c.post('/api/v1/generate/image/quote',headers=auth(2),json=body).status_code==422
+        stale=c.post('/api/v1/generate/image',headers=auth(1),json=body|{'request_key':'stale-api','quote_revision':1,'quoted_minor':99})
+        assert stale.status_code==409 and stale.json()['error']['details']['admission']=='not_admitted'
+        assert c.get('/api/v1/generation-intents/stale-api',headers=auth(1)).status_code==404
         launch=c.post('/api/v1/generate/image',headers=auth(1),json=body|{'request_key':'api-test','quote_revision':1,'quoted_minor':100})
         assert launch.status_code==202; jid=launch.json()['id']
+        assert c.get('/api/v1/generation-intents/api-test',headers=auth(1)).json()['id']==jid
+        assert c.get('/api/v1/generation-intents/api-test',headers=auth(2)).status_code==404
+        assert launch.json()['native_generation'] and launch.json()['publication_allowed'] is False
         assert c.get(f'/api/v1/generations/{jid}',headers=auth(2)).status_code==404
         assert c.get('/api/v1/history',headers=auth(2)).json()==[]
         assert service.run_once(MockProvider(ProviderOutcome('done',media=(Output(SAMPLE,'result.png','image/png'),))))
+        view=c.get(f'/api/v1/generations/{jid}',headers=auth(1)).json()
+        assert view['result_url'].startswith('/api/v1/media/') and view['result_urls']==[view['result_url']]
         result=c.get(f'/api/web/generations/{jid}/download',headers=auth(1)); assert result.content==SAMPLE
         assert result.headers['X-Content-Type-Options']=='nosniff'
         assert c.get(f'/api/web/generations/{jid}/download',headers=auth(2)).status_code==404

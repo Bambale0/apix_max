@@ -53,6 +53,7 @@ export interface ModelOption {
 }
 
 export interface ModelInfo {
+  native_generation?: boolean;
   auto_route_by_inputs?: boolean;
   key: string;
   display_name: string;
@@ -92,6 +93,10 @@ export interface ModelInfo {
 }
 
 export interface GenerationTask {
+  native_generation?: boolean;
+  publication_allowed?: boolean;
+  recovery_required?: boolean;
+  result?: { text?: string; media_ids?: string[] } | null;
   id: number;
   task_id?: string | null;
   model: string;

@@ -1,3 +1,4 @@
+import { usePrivateMediaSource } from "@/lib/private-media";
 import { useEffect, useMemo, useState } from "react";
 import { AlertCircle, Film, ImageIcon, LoaderCircle, Music2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -50,17 +51,18 @@ export function WorksScreen({ tasks, models, language, unavailable, refreshing, 
 function WorkTile({ task, model, en, onOpen }: { task: GenerationTask; model?: ModelInfo; en: boolean; onOpen: (task: GenerationTask) => void }) {
   const [broken, setBroken] = useState(false);
   const media = firstMedia(task);
-  useEffect(() => setBroken(false), [media]);
   const isVideo = task.gen_type === "video";
+  const preview=usePrivateMediaSource(media,!task.native_generation||task.gen_type==="image");
+  useEffect(() => setBroken(false), [preview]);
   const Icon = isVideo ? Film : ["music", "audio"].includes(task.gen_type) ? Music2 : ImageIcon;
   const running = isPendingTask(task);
   const status = en ? (done(task) ? "Ready" : running ? "In progress" : task.status === "failed" ? "Error" : "Checking status") : generationStatusLabel(task.status);
   const title = (!task.prompt_hidden && task.prompt_actions_allowed !== false && task.prompt?.trim()) || model?.display_name || (isVideo ? (en ? "Video" : "Видео") : (en ? "Work" : "Работа"));
   return <button type="button" className="ux2-work-tile apix-focus-ring" onClick={() => onOpen(task)} aria-label={`${title} — ${status}`}>
     <span className="ux2-work-preview">
-      {media && !broken ? (/\.(mp4|webm|mov)(\?|$)/i.test(media)
-        ? <video src={media} muted playsInline preload="none" onError={() => setBroken(true)} />
-        : <img src={media} alt="" loading="lazy" onError={() => setBroken(true)} />)
+      {preview && !broken ? (isVideo || /\.(mp4|webm|mov)(\?|$)/i.test(media)
+        ? <video src={preview} muted playsInline preload="none" onError={() => setBroken(true)} />
+        : <img src={preview} alt="" loading="lazy" onError={() => setBroken(true)} />)
         : <Icon size={32} aria-hidden="true" />}
       <span className="ux2-work-status" data-status={task.status === "failed" ? "failed" : done(task) ? "done" : "pending"}>
         {running && <LoaderCircle size={14} className="animate-spin" aria-hidden="true" />}{status}

@@ -1,4 +1,5 @@
 import { ArrowRight, Bot, Film, Flame, ImageIcon, Library, LifeBuoy, Music2, Orbit, Shapes, Sparkles, WandSparkles } from "lucide-react";
+import { usePrivateMediaSource } from "@/lib/private-media";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { WinterHero } from "@/features/winter/winter-hero";
 import { WinterCardFrost } from "@/features/winter/winter-decor";
@@ -81,7 +82,7 @@ function useViewportVisibility(enabled: boolean) {
 }
 
 function HomeThumbnail({ url, kind, reducedMotion, poster, fallback = null }: { url?: string | null; kind: "image" | "video"; reducedMotion: boolean; poster?: string; fallback?: ReactNode }) {
-  const src = safeExternalUrl(url);
+  const src = usePrivateMediaSource(safeExternalUrl(url),kind==="image");
   const [failed, setFailed] = useState("");
   const active = kind === "video" && Boolean(src) && failed !== src;
   const { ref: frameRef, visible } = useViewportVisibility(active);

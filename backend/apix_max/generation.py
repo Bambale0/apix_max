@@ -23,6 +23,8 @@ class GenerationDisabled(GenerationError):
     pass
 class GenerationConflict(GenerationError):
     pass
+class QuoteChanged(GenerationConflict):
+    pass
 class GenerationMissing(GenerationError):
     pass
 
@@ -126,7 +128,9 @@ class GenerationService:
     def _view(row):
         # Only own history/read paths call this serializer. No provider IDs/raw
         # responses exposed. Unknown means held awaiting reconciliation.
-        return {'id':row.id,'model':row.model_key,'gen_type':row.kind,'prompt':row.payload['prompt'],
+        media_ids=(row.result or {}).get('media_ids',[]) if row.status=='done' else []
+        urls=['/api/v1/media/'+item for item in media_ids]
+        return {'native_generation':True,'publication_allowed':False,'result_url':urls[0] if urls else None,'result_urls':urls,'id':row.id,'model':row.model_key,'gen_type':row.kind,'prompt':row.payload['prompt'],
                 'status': 'processing' if row.status in ('submitting','unknown') else row.status,
                 'recovery_required':row.status=='unknown','credits_spent':row.cost_minor/100 if row.status=='done' else 0,
                 'cost_minor':row.cost_minor,'result':row.result if row.status=='done' else None,
@@ -144,7 +148,7 @@ class GenerationService:
                 return self._view(prior)
             quote=self._quote_in(s,user_id,kind,params,lock=True)
             if quote.revision!=params.quote_revision or quote.cost_minor!=params.quoted_minor:
-                raise GenerationConflict('Цена изменилась. Подтвердите новый расчёт')
+                raise QuoteChanged('Цена изменилась. Подтвердите новый расчёт')
             payload['provider_route_version']=quote.provider_route_version
             claim=self.store.insert(GenerationJob).values(user_id=user_id,request_key=params.request_key,
                 request_hash=fingerprint,kind=kind,model_key=params.model,catalog_revision=quote.revision,
@@ -162,6 +166,13 @@ class GenerationService:
         with self.store.transaction() as s:
             row=s.scalar(select(GenerationJob).where(GenerationJob.user_id==user_id,GenerationJob.id==job_id))
             if row is None: raise GenerationMissing('Задача не найдена')
+            return self._view(row)
+
+    def by_request(self,user_id,key):
+        validate_key(key)
+        with self.store.transaction() as s:
+            row=s.scalar(select(GenerationJob).where(GenerationJob.user_id==user_id,GenerationJob.request_key==key))
+            if row is None:raise GenerationMissing('Задача не найдена')
             return self._view(row)
 
     def history(self,user_id,limit=100,offset=0):
