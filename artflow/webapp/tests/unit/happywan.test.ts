@@ -49,3 +49,11 @@ test("HappyWan native maximum counts Unicode codepoints, not UTF-16 units", () =
   assert.equal(happyWanPromptTooLong(prompt), false);
   assert.equal(happyWanPromptTooLong(prompt + "x"), true);
 });
+
+test("owner-scoped media IDs survive the native HappyWan draft round trip",()=>{
+ const ref="/api/v1/media/00000000-0000-4000-8000-000000000001";
+ const d={...defaultHappyWan(),scenario:"reference" as const,image_urls:[ref],video_urls:[ref],audio_urls:[ref]};
+ assert.deepEqual(decodeHappyWan(d),d);
+ assert.deepEqual(happyWanBody(d).video_urls,[ref]);
+ assert.equal(decodeHappyWan({...d,audio_urls:[ref+"?x=1"]}),undefined);
+});

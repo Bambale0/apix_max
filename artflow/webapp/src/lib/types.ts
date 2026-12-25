@@ -58,6 +58,9 @@ export interface ModelOption {
 
 export interface ModelInfo {
   native_generation?: boolean;
+  native_omni?: boolean;
+  reference_limits?: Record<string,number>;
+  generate_audio_option?: boolean;
   auto_route_by_inputs?: boolean;
   key: string;
   display_name: string;

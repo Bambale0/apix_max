@@ -54,7 +54,7 @@ export function decodeHappyWan(raw: unknown): HappyWanOptions | undefined {
   for (const field of Object.keys(happyWanSlots) as HappyWanSlot[]) {
     const urls = item[field];
     if (!Array.isArray(urls) || urls.length > happyWanSlots[field]
-      || urls.some(url => typeof url !== "string" || url.length > 2048 || !url.startsWith("https://"))) return;
+      || urls.some(url => typeof url !== "string" || url.length > 2048 || !(url.startsWith("https://") || /^\/api\/v1\/media\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(url)))) return;
     draft[field] = [...urls];
   }
   return draft;

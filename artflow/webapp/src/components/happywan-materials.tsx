@@ -1,3 +1,6 @@
+import { privateMediaId } from "@/lib/max-generation";
+import { usePrivateMediaSource } from "@/lib/private-media";
+import type { ModelInfo } from "@/lib/types";
 import { useEffect, useRef, useState } from "react";
 import { Select } from "@/components/ui/select";
 import {
@@ -7,6 +10,7 @@ import {
 
 type Props = {
   value: HappyWanOptions;
+  nativeModel?: ModelInfo;
   prompt: string;
   busy: boolean;
   onBusyChange: (value: boolean) => void;
@@ -20,7 +24,17 @@ const slotData = {
   audio_urls: ["Аудио", "Audio", happyWanAudioAccept, "audio"],
 } as const;
 
-export function HappyWanMaterials({value, prompt, busy, onBusyChange, onChange, onUpload}: Props) {
+function NativePreview({url,kind}:{url:string;kind:"image"|"video"|"audio"}){
+  const [open,setOpen]=useState(false);
+  const preview=usePrivateMediaSource(url,open);
+  return <div className="min-w-0"><button type="button" className="underline" onClick={()=>setOpen(!open)}>{open?"Скрыть":"Просмотреть"}</button>
+    {open && (preview ? kind==="image"?<img src={preview} alt="Фотореференс" className="max-h-28 rounded"/>:kind==="video"?<video src={preview} controls playsInline className="max-h-36 max-w-full"/>:<audio src={preview} controls className="max-w-full"/>:<span>Загрузка превью…</span>)}</div>;
+}
+export function HappyWanMaterials({value, nativeModel, prompt, busy, onBusyChange, onChange, onUpload}: Props) {
+  const limits=nativeModel?{image_urls:nativeModel.reference_limits?.image??0,video_urls:nativeModel.reference_limits?.video??0,audio_urls:nativeModel.reference_limits?.audio??0}:happyWanSlots;
+  const total=value.image_urls.length+value.video_urls.length+value.audio_urls.length;
+  const ratios=nativeModel?happyWanRatios.filter(r=>nativeModel.aspect_ratios?.includes(r)):happyWanRatios;
+  const resolutions=nativeModel?happyWanResolutions.filter(r=>nativeModel.resolution_options?.includes(r)):happyWanResolutions;
   const transfer = useRef<AbortController | null>(null);
   const [notice, setNotice] = useState("");
   useEffect(() => () => {
@@ -30,8 +44,8 @@ export function HappyWanMaterials({value, prompt, busy, onBusyChange, onChange, 
 
   async function upload(slot: HappyWanSlot, files: File[]) {
     if (!files.length || transfer.current) return;
-    if (files.length + value[slot].length > happyWanSlots[slot]) {
-      setNotice(`Лимит: ${happyWanSlots[slot]}. Выберите меньше файлов.`);
+    if (files.length + value[slot].length > limits[slot] || (nativeModel && files.length+total>(nativeModel.max_refs??0))) {
+      setNotice(`Лимит: ${limits[slot]} этого типа${nativeModel ? `, всего ${nativeModel.max_refs??0}` : ""}. Выберите меньше файлов.`);
       return;
     }
     const controller = new AbortController();
@@ -46,7 +60,7 @@ export function HappyWanMaterials({value, prompt, busy, onBusyChange, onChange, 
         try {
           const asset = await onUpload(files[index], controller.signal);
           if (controller.signal.aborted) return;
-          if (asset.kind !== slotData[slot][3] || !asset.url.startsWith("https://")) {
+          if (asset.kind !== slotData[slot][3] || !(nativeModel ? privateMediaId(asset.url) : asset.url.startsWith("https://"))) {
             throw new Error("Сервер не подтвердил нужный тип файла.");
           }
           next = { ...next, [slot]: [...next[slot], asset.url] };
@@ -85,14 +99,14 @@ export function HappyWanMaterials({value, prompt, busy, onBusyChange, onChange, 
           ...value, scenario: event.target.value as HappyWanOptions["scenario"],
         })}>
           <option value="text">Быстро · по описанию</option>
-          <option value="reference">PRO · с референсами</option>
-          <option value="edit">PRO · редактирование видео</option>
+          <option value="reference" disabled={Boolean(nativeModel&&!nativeModel.native_omni)}>PRO · с референсами</option>
+          <option value="edit" disabled={Boolean(nativeModel)}>PRO · редактирование видео{nativeModel ? " (пока недоступно)" : ""}</option>
         </Select>
       </label>
       <label className="grid gap-1 text-xs">Разрешение
         <Select value={value.resolution} onChange={event => onChange({
           ...value, resolution: event.target.value as HappyWanOptions["resolution"],
-        })}>{happyWanResolutions.map(item => <option key={item}>{item}</option>)}</Select>
+        })}>{!resolutions.includes(value.resolution) ? <option value={value.resolution} disabled>Выберите разрешение</option>:null}{resolutions.map(item => <option key={item}>{item}</option>)}</Select>
       </label>
       {value.scenario !== "edit" ? <div className="grid gap-3">
         <div className="grid gap-1 rounded-lg border border-border p-3">
@@ -119,7 +133,7 @@ export function HappyWanMaterials({value, prompt, busy, onBusyChange, onChange, 
         <label className="grid gap-1 text-xs">Формат
           <Select value={value.aspect_ratio} onChange={event => onChange({
             ...value, aspect_ratio: event.target.value as HappyWanOptions["aspect_ratio"],
-          })}>{happyWanRatios.map(item => <option key={item} value={item}>{item === "adaptive" ? "Авто" : item}</option>)}</Select>
+          })}>{!ratios.includes(value.aspect_ratio) ? <option value={value.aspect_ratio} disabled>Выберите формат</option>:null}{ratios.map(item => <option key={item} value={item}>{item === "adaptive" ? "Авто" : item}</option>)}</Select>
         </label>
       </div> : <p className="text-xs text-muted-foreground">Формат и длительность результата задаёт первое видео.</p>}
       <label className="flex items-center gap-2 text-xs">
@@ -129,8 +143,8 @@ export function HappyWanMaterials({value, prompt, busy, onBusyChange, onChange, 
       {value.scenario !== "text" ? (Object.keys(slotData) as HappyWanSlot[]).map(slot => {
         const [label, token, accept] = slotData[slot];
         return <div key={slot} className="grid gap-1 rounded-lg border border-border p-2 text-xs">
-          <label className="grid gap-1">{label} · {value[slot].length}/{happyWanSlots[slot]}
-            <input aria-label={`Загрузить ${label.toLowerCase()} HappyWan`} type="file" accept={accept} multiple
+          <label className="grid gap-1">{label} · {value[slot].length}/{limits[slot]}
+            <input aria-label={`Загрузить ${label.toLowerCase()} HappyWan`} type="file" accept={accept} multiple disabled={Boolean(nativeModel&&(!nativeModel.native_omni||value[slot].length>=limits[slot]||total>=(nativeModel.max_refs??0)))}
               onChange={event => {
                 const files = Array.from(event.target.files || []);
                 event.currentTarget.value = "";
@@ -138,7 +152,7 @@ export function HappyWanMaterials({value, prompt, busy, onBusyChange, onChange, 
               }}/>
           </label>
           {value[slot].map((url, index) => <div key={`${url}:${index}`} className="flex justify-between gap-2">
-            <code>@{token} {index + 1}</code>
+            <code>@{token} {index + 1}</code>{nativeModel&&privateMediaId(url)?<NativePreview url={url} kind={slotData[slot][3]}/>:null}
             <button type="button" onClick={() => remove(slot, index)}>Убрать</button>
           </div>)}
         </div>;
@@ -146,6 +160,7 @@ export function HappyWanMaterials({value, prompt, busy, onBusyChange, onChange, 
     </fieldset>
     {busy ? <button className="text-left text-xs" type="button" onClick={() => transfer.current?.abort()}>Отменить загрузку</button> : null}
     {notice ? <p aria-live="polite" className="text-xs">{notice}</p> : null}
+    {nativeModel&&!nativeModel.native_omni?<p role="status" className="text-xs">Расширенный контракт HappyWan пока недоступен.</p>:null}
     <p className="text-xs text-muted-foreground">В цену входят секунды результата и входных видео. Фото и аудио не добавляют тарифицируемых секунд.</p>
   </section>;
 }
