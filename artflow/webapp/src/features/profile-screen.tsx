@@ -71,7 +71,7 @@ function ProfileScreen({
               <div className="min-w-0">
                 <p className="studio-profile-eyebrow">Личный кабинет</p>
                 <h1 className="truncate text-2xl font-bold tracking-tight">{name}</h1>
-                <p className="truncate text-xs text-muted-foreground">{user.username ? `@${user.username}` : "Telegram-профиль"}</p>
+                <p className="truncate text-xs text-muted-foreground">{user.username ? `@${user.username}` : "MAX-профиль"}</p>
               </div>
             </div>
           </div>

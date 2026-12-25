@@ -10,7 +10,7 @@ import { Card } from "@/components/ui/card";
 import { isPinterestServiceTrend } from "@/features/pinterest-service";
 import { copyTrendLink, openTrendRunner } from "@/features/trend-runner";
 import { ApiError, MiniAppApi } from "@/lib/api";
-import { readTelegramInitData } from "@/lib/telegram";
+import { readMaxInitData } from "@/lib/max";
 import type { AdminTrendCategory, AdminTrendCategoryCatalog, ModelInfo, TrendCategoryItemsPage, TrendCategoryPage, TrendCategoryShelf, TrendItem, TrendUserField } from "@/lib/types";
 import { cn, safeExternalUrl } from "@/lib/utils";
 
@@ -713,7 +713,7 @@ function CategoryManager({ client, onChanged, catalog, onCatalog }: { client: Mi
 }
 
 function TrendsScreen({ filter, loading, onFilterChange, onRefresh }: TrendsScreenProps) {
-  const client = useMemo(() => new MiniAppApi(readTelegramInitData()), []);
+  const client = useMemo(() => new MiniAppApi(readMaxInitData()), []);
   const initialFolder = typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("trendCategory") || "";
   const [isAdmin, setIsAdmin] = useState(false);
   const [shelves, setShelves] = useState<TrendCategoryShelf[]>([]);

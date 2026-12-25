@@ -14,7 +14,7 @@ import {
   type PinterestServiceInfo,
 } from "@/features/pinterest-service-runner";
 import { t } from "@/lib/i18n";
-import { readTelegramInitData } from "@/lib/telegram";
+import { readMaxInitData } from "@/lib/max";
 import type { AppTab, AssistantMessage, GenerationTask, PhotoPromptResult, VideoPromptResult } from "@/lib/types";
 import { formatKisses } from "@/lib/utils";
 import type { MiniAppApi } from "@/lib/api";
@@ -53,7 +53,7 @@ type SunoVoice = {
 function miniappHeaders(json = true): HeadersInit {
   return {
     ...(json ? { "Content-Type": "application/json" } : {}),
-    "X-Telegram-Init-Data": readTelegramInitData(),
+    "X-Max-Init-Data": readMaxInitData(),
   };
 }
 

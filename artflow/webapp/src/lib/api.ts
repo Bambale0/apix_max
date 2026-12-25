@@ -19,7 +19,7 @@ import type {
   TrendCategoryPage,
   UserProfile,
 } from "@/lib/types";
-import { parseStartTarget, readStartParam, readTelegramInitData, telegramInitDataIsFresh } from "@/lib/telegram";
+import { parseStartTarget, readStartParam, readMaxInitData } from "@/lib/max";
 import { asArray, asRecord } from "@/lib/utils";
 import { attachmentName } from "@/lib/download";
 
@@ -155,11 +155,11 @@ export class MiniAppApi {
   private currentInitData(): string {
     // SSR/test callers have no Telegram WebView; browsers must never revive stale credentials.
     if (typeof window === "undefined") return this.initData;
-    return readTelegramInitData() || (telegramInitDataIsFresh(this.initData) ? this.initData : "");
+    return readMaxInitData();
   }
 
   async downloadGeneration(id: number, signal?: AbortSignal): Promise<{ blob: Blob; filename: string }> {
-    const response = await fetch(`/api/web/generations/${id}/download`, { signal, credentials: "same-origin", headers: { "X-Telegram-Init-Data": this.currentInitData() } });
+    const response = await fetch(`/api/web/generations/${id}/download`, { signal, credentials: "same-origin", headers: { "X-Max-Init-Data": this.currentInitData() } });
     if (!response.ok) throw await readApiError(response);
     const contentType = response.headers.get("Content-Type") || "";
     if (/text\/html|application\/json/i.test(contentType)) throw new Error("Сервер не вернул файл. Обновите результат и попробуйте снова.");
@@ -172,7 +172,7 @@ export class MiniAppApi {
     const response = await fetch(`/api/web${path}`, {
       ...init, signal: signal ?? init.signal, credentials: "same-origin",
       headers: { ...(init.body instanceof FormData ? {} : { "Content-Type": "application/json" }),
-        "X-Telegram-Init-Data": this.currentInitData(), ...(init.headers || {}) },
+        "X-Max-Init-Data": this.currentInitData(), ...(init.headers || {}) },
     });
     if (!response.ok) throw await readApiError(response);
     const payload = asRecord(await response.json());
@@ -202,7 +202,7 @@ export class MiniAppApi {
       signal: signal ?? init.signal,
       headers: {
         ...(isForm ? {} : { "Content-Type": "application/json" }),
-        "X-Telegram-Init-Data": this.currentInitData(),
+        "X-Max-Init-Data": this.currentInitData(),
         ...(init.headers || {}),
       },
     });
@@ -352,7 +352,7 @@ export class MiniAppApi {
   async checkReferenceAvailability(url: string, signal?: AbortSignal): Promise<unknown> {
     const response = await fetch("/api/web/upload-media/check", {
       method: "POST", cache: "no-store", signal,
-      headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": this.currentInitData() },
+      headers: { "Content-Type": "application/json", "X-Max-Init-Data": this.currentInitData() },
       body: JSON.stringify({ url }),
     });
     if (!response.ok) throw await readApiError(response);
@@ -362,7 +362,7 @@ export class MiniAppApi {
 
   async getPhotoUploadPolicy(signal?: AbortSignal): Promise<unknown> {
     const response = await fetch("/api/web/upload-media/policy", {
-      cache: "no-store", signal, headers: { "X-Telegram-Init-Data": this.currentInitData() },
+      cache: "no-store", signal, headers: { "X-Max-Init-Data": this.currentInitData() },
     });
     if (!response.ok) throw await readApiError(response);
     const payload = asRecord(await response.json());
@@ -374,7 +374,7 @@ export class MiniAppApi {
     form.append("file", file);
     form.append("owner_id", String(ownerId));
     const response = await fetch("/api/web/happywan/assets", {
-      method: "POST", body: form, signal, headers: { "X-Telegram-Init-Data": this.currentInitData() },
+      method: "POST", body: form, signal, headers: { "X-Max-Init-Data": this.currentInitData() },
     });
     if (!response.ok) throw await readApiError(response);
     const payload = asRecord(await response.json());
@@ -385,7 +385,7 @@ export class MiniAppApi {
 
   async uploadKling4Asset(file: File, ownerId: number): Promise<{ url: string; kind?: string }> {
     const form = new FormData(); form.append("file", file); form.append("owner_id", String(ownerId));
-    const response = await fetch("/api/web/kling4/assets", { method: "POST", body: form, headers: { "X-Telegram-Init-Data": this.currentInitData() } });
+    const response = await fetch("/api/web/kling4/assets", { method: "POST", body: form, headers: { "X-Max-Init-Data": this.currentInitData() } });
     if (!response.ok) throw await readApiError(response);
     const payload = asRecord(await response.json()); const data = asRecord(payload.data || payload);
     return { url: String(data.url || ""), kind: typeof data.kind === "string" ? data.kind : undefined };
@@ -398,7 +398,7 @@ export class MiniAppApi {
       method: "POST",
       signal,
       body: form,
-      headers: { "X-Telegram-Init-Data": this.currentInitData() },
+      headers: { "X-Max-Init-Data": this.currentInitData() },
     });
     if (!response.ok) throw await readApiError(response);
     const payload = asRecord(await response.json());
@@ -445,7 +445,7 @@ export class MiniAppApi {
       body: "{}",
       headers: {
         "Content-Type": "application/json",
-        "X-Telegram-Init-Data": this.currentInitData(),
+        "X-Max-Init-Data": this.currentInitData(),
       },
     });
     if (!response.ok) throw await readApiError(response);

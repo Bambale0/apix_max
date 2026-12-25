@@ -7,7 +7,7 @@ import { TaskDetailSheet } from "@/components/task-detail-sheet";
 import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/sheet";
 import type { GenerationTask } from "@/lib/types";
-import { notifyHaptic } from "@/lib/telegram";
+import { readMaxInitData, notifyHaptic } from "@/lib/max";
 
 const API_BASE = "/api/v1";
 const PINTEREST_SERVICE_EVENT = "apix:open-pinterest-service";
@@ -60,9 +60,9 @@ let serviceMounted = false;
 
 function initDataHeader(): string {
   try {
-    return window.Telegram?.WebApp?.initData || window.sessionStorage.getItem("apix:telegram-init-data:v2") || "";
+    return readMaxInitData();
   } catch {
-    return window.Telegram?.WebApp?.initData || "";
+    return readMaxInitData();
   }
 }
 
@@ -73,7 +73,7 @@ async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...init,
     headers: {
       ...(isForm ? {} : { "Content-Type": "application/json" }),
-      "X-Telegram-Init-Data": initDataHeader(),
+      "X-Max-Init-Data": initDataHeader(),
       ...(init.headers || {}),
     },
   });

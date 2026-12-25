@@ -29,8 +29,8 @@ export type AppLanguage = "ru" | "en";
 export interface UserProfile {
   miniapp_ux2_available?: boolean;
   id: number;
-  tg_id?: number;
-  telegram_id?: number;
+  max_user_id?: string;
+
   username?: string | null;
   full_name?: string | null;
   first_name?: string | null;

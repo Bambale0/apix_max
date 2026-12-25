@@ -16,7 +16,7 @@ const apiModule = { exports: {} };
 new Function("exports", "require", compiled)(apiModule.exports, (name: string) => {
   if (name === "@/lib/utils") return { asArray, asRecord };
   if (name === "@/lib/download") return download;
-  if (name === "@/lib/telegram" || name === "@/features/feed-remix-runner") return {};
+  if (name === "@/lib/max" || name === "@/features/feed-remix-runner") return {};
   throw new Error(`Unexpected API dependency: ${name}`);
 });
 const { MiniAppApi } = apiModule.exports as { MiniAppApi: new (data: string) => {
@@ -40,7 +40,7 @@ test("video prompt accepts the exact 100 MiB file cap and preserves multipart au
   const fetch = t.mock.method(globalThis, "fetch", async (_url, init) => {
     assert.equal(_url, "/api/v1/video-prompt");
     assert.equal(init?.method, "POST");
-    assert.equal(new Headers(init?.headers).get("X-Telegram-Init-Data"), "fixture");
+    assert.equal(new Headers(init?.headers).get("X-Max-Init-Data"), "fixture");
     assert.ok(init?.body instanceof FormData);
     assert.equal((init.body.get("file") as File).name, "clip.mp4");
     return new Response(JSON.stringify({ prompt: "valid prompt" }));

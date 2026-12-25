@@ -6,8 +6,8 @@ Scope: independent MAX bot and Mini App, no server deployment. The existing Reac
 
 ## Milestones
 - [x] Inventory and import exact full frontend (including all tests, assets and lock file).
-- [ ] MAX-only backend identity, verified WebAppData, webhook intake, bot navigation, local API bootstrap; replace Telegram launch and bridge.
-- [ ] Separate PostgreSQL schema, migrations, ledger and admin-configurable catalog/pricing, payments off until separate contract.
+- [x] MAX-only identity foundation, verified WebAppData, secret-protected webhook intake, explicit reply worker, local API bootstrap, separate MAX bridge. Production/device checks remain deferred.
+- [ ] Initial schema/migration exists for independent users, reply outbox and catalog. PostgreSQL integration, ledger, catalog admin and pricing still needed; payments remain off.
 - [ ] Image, video, music, analysis, assistant: unified provider routes, durable tasks and settlement, owner-scoped references.
 - [ ] User works, media delivery, feed, trends, repeat plans, Pinterest, prompt library.
 - [ ] Partners, settings, moderation, admin operations, full parity of flows and permissions.
@@ -17,3 +17,6 @@ Scope: independent MAX bot and Mini App, no server deployment. The existing Reac
 No Telegram identity, keys or shared databases. MAX initData verified server side; platform chat ID separate from user ID; no unsolicited notification or broadcast. No real generation, real provider credentials, payment, webhook registration, cloud hosting or server actions during development.
 
 Source docs: https://dev.max.ru/docs/webapps/validation, https://dev.max.ru/docs/webapps/bridge, https://dev.max.ru/docs-api/objects/Update, https://dev.max.ru/docs/legal/requirements. Existing frontend's Telegram transport, old URLs and pricing paths are pending migration and must not be used in a real MAX release.
+
+## Foundation implementation
+Secret-validated MAX launch payloads only; no unsafe client identity. HMAC issued within 1 hour, duplicate keys rejected. Original UI sources retained, new active entry point uses MAX SDK and same-origin APIs, old standalone entry points inactive. Reply outbox claims before send; timeout unknown, no auto retry. Initial migration is explicit, never automatically applied to the server.

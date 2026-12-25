@@ -14,7 +14,7 @@ import { isPinterestServiceTrend } from "@/features/pinterest-service";
 import { openPinterestService } from "@/features/pinterest-service-runner";
 import { HappyWanCuratedTrend } from "@/features/happywan-curated-trend";
 import type { GenerationTask, TrendItem, TrendUserField } from "@/lib/types";
-import { notifyHaptic, openExternalUrl, readStartParam, readTelegramInitData } from "@/lib/telegram";
+import { notifyHaptic, openExternalUrl, readStartParam, readMaxInitData } from "@/lib/max";
 import { clearPendingTrendRun, parseRecoverableTrendRuns, readPendingTrendRun, savePendingTrendRun, trendRunNeedsReadOnlyRecovery, TREND_RUN_UNCERTAIN_MESSAGE, type PendingTrendRun, type RecoverableTrendRun } from "@/lib/trend-run-recovery";
 import { safeExternalUrl } from "@/lib/utils";
 
@@ -110,7 +110,7 @@ async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
     ...init,
     headers: {
       ...(isForm ? {} : { "Content-Type": "application/json" }),
-      "X-Telegram-Init-Data": readTelegramInitData(),
+      "X-Max-Init-Data": readMaxInitData(),
       ...(init.headers || {}),
     },
   });

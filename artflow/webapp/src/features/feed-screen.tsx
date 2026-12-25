@@ -25,7 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { openTrendRunner } from "@/features/trend-runner";
 import type { FeedItem, TrendItem } from "@/lib/types";
-import { notifyHaptic, readTelegramInitData } from "@/lib/telegram";
+import { notifyHaptic, readMaxInitData } from "@/lib/max";
 import { cn, safeExternalUrl } from "@/lib/utils";
 
 type FeedSource = "recent" | "top_day" | "top";
@@ -129,8 +129,8 @@ function trendCategoryTitle(trend: TrendItem): string {
 }
 
 function authHeaders(): Record<string, string> {
-  const initData = readTelegramInitData();
-  return initData ? { "X-Telegram-Init-Data": initData } : {};
+  const initData = readMaxInitData();
+  return initData ? { "X-Max-Init-Data": initData } : {};
 }
 
 async function apiErrorMessage(response: Response): Promise<string> {

@@ -9,7 +9,7 @@ import { Sheet } from "@/components/ui/sheet";
 import { readStudioActor, readStudioBalance, subscribeStudioActor, subscribeStudioBalance } from "@/lib/studio-balance";
 import { clearPendingTopup, readPendingTopup, savePendingTopup, sameTopupAttempt, revokePaymentAccess, subscribePaymentAccessRevoked } from "@/lib/topup-recovery";
 import type { FeedItem, GenerationTask, ModelInfo } from "@/lib/types";
-import { notifyHaptic, openExternalUrl } from "@/lib/telegram";
+import { readMaxInitData, notifyHaptic, openExternalUrl } from "@/lib/max";
 import { cn, firstMedia, safeExternalUrl } from "@/lib/utils";
 import { feedUserReferenceCapacity } from "@/features/feed-repeat-references";
 import {
@@ -105,15 +105,15 @@ function ensureFeedRemixRunnerPortal(): void {
 
 function initDataHeader(): string {
   try {
-    return window.Telegram?.WebApp?.initData || window.sessionStorage.getItem("apix:telegram-init-data:v2") || "";
+    return readMaxInitData();
   } catch {
-    return window.Telegram?.WebApp?.initData || "";
+    return readMaxInitData();
   }
 }
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const initData = initDataHeader();
-  return { ...(initData ? { "X-Telegram-Init-Data": initData } : {}), ...extra };
+  return { ...(initData ? { "X-Max-Init-Data": initData } : {}), ...extra };
 }
 
 async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -454,13 +454,11 @@ function FeedRemixRunnerPortal() {
       void loadModels();
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 15_000);
-      void apiJson<{ id: number; tg_id?: number }>("/me", { signal: controller.signal }).then((viewer) => {
+      void apiJson<{ id: number }>("/me", { signal: controller.signal }).then((viewer) => {
         if (sequence !== openSequence.current) return;
         if (!Number.isSafeInteger(viewer.id) || viewer.id <= 0) throw new Error("Не удалось подтвердить аккаунт");
         activeScope.current = { actorId: viewer.id, sourceId: detail.item.id };
-        const telegramId = window.Telegram?.WebApp?.initDataUnsafe?.user?.id;
-        const legacyId = telegramId && viewer.tg_id === telegramId ? telegramId : undefined;
-        const draft = readRepeatDraft(draftStorage(), viewer.id, detail.item.id, Date.now(), legacyId);
+        const draft = readRepeatDraft(draftStorage(), viewer.id, detail.item.id, Date.now());
         const shared = readPendingTopup(draftStorage(), viewer.id);
         if (draft?.payment?.sharedGuard && !shared) {
           // The common payment cabinet reconciled or explicitly acknowledged this attempt.

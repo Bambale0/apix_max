@@ -18,7 +18,7 @@ import {
   isPendingTask,
   safeExternalUrl,
 } from "@/lib/utils";
-import { openExternalUrl } from "@/lib/telegram";
+import { openExternalUrl } from "@/lib/max";
 
 interface TaskDetailSheetProps {
   feedPermissions?: React.ReactNode;
