@@ -103,7 +103,7 @@ function TaskDetailSheet({
       title={`Задача #${task.id}`}
       description={`${task.model} · ${formatRelativeDate(task.created_at)}`}
       footer={
-        publicAction ? <div className="grid gap-2"><p role="status">{publicAction === "library" ? "Задание станет доступно другим пользователям." : task.model === "happywan" ? "Работа появится в ленте. Оригинальный сценарий можно будет повторить со своими материалами. Твои исходные файлы и текст промпта останутся закрытыми." : "Результат появится в общей ленте и будет виден другим пользователям."}</p><div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={() => setPublicAction(null)}>Отмена</Button><Button disabled={busy} onClick={() => { if (publicAction === "library") onToggleLibrary(task); else onShare(task); setPublicAction(null); }}>Подтвердить публикацию</Button></div></div> : <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+        publicAction ? <div className="grid gap-2"><p role="status">{publicAction === "library" ? (task.native_generation ? "Промпт будет опубликован после проверки модератором." : "Задание станет доступно другим пользователям.") : task.model === "happywan" ? "Работа появится в ленте. Оригинальный сценарий можно будет повторить со своими материалами. Твои исходные файлы и текст промпта останутся закрытыми." : "Результат появится в общей ленте и будет виден другим пользователям."}</p><div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={() => setPublicAction(null)}>Отмена</Button><Button disabled={busy} onClick={() => { if (publicAction === "library") onToggleLibrary(task); else onShare(task); setPublicAction(null); }}>Подтвердить публикацию</Button></div></div> : <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
           {media && !task.native_generation ? (
             <Button className="w-full justify-center" size="sm" onClick={() => openExternalUrl(media)}>
               <ExternalLink /> Открыть
@@ -122,7 +122,7 @@ function TaskDetailSheet({
             className="w-full justify-center"
             size="sm"
             variant="outline"
-            disabled={busy || !promptVisible || task.native_generation || task.publication_allowed===false}
+            disabled={busy || !promptVisible || (task.native_generation ? task.library_allowed!==true : task.publication_allowed===false)}
             onClick={() => confirmPublicActions && !task.is_prompt_library ? setPublicAction("library") : onToggleLibrary(task)}
           >
             {task.is_prompt_library ? <Trash2 /> : <Library />}

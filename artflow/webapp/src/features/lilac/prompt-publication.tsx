@@ -6,7 +6,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Sheet } from "@/components/ui/sheet";
 import type { MiniAppApi } from "@/lib/api";
 import type { ModelInfo } from "@/lib/types";
-import { consumerMediaUrl, publicationTags, uploadedImage } from "./consumer-forms";
+import { privateMediaId } from "@/lib/max-generation";
+import { publicationTags, uploadedImage } from "./consumer-forms";
 import { useConsumerWrite } from "./use-consumer-write";
 
 export function LilacPromptPublication({ api, onClose, onPublished }: { api: MiniAppApi; onClose: () => void; onPublished: () => void }) {
@@ -29,7 +30,7 @@ export function LilacPromptPublication({ api, onClose, onPublished }: { api: Min
     if (!file.size || !file.type.startsWith("image/")) { write.setError("Выберите непустое изображение для обложки."); return; }
     void write.run(signal => api.uploadMedia(file, signal).then(uploadedImage), url => { setCover(url); setCoverFailed(false); setCoverUploaded(true); });
   };
-  const validCover = !cover || Boolean(consumerMediaUrl(cover));
+  const validCover = !cover || Boolean(privateMediaId(cover));
   const valid = title.trim().length >= 3 && prompt.trim().length >= 10 && consent && models.some(row => row.key === model) && validCover && !coverFailed && !catalogLoading && !catalogError;
   const submit = () => {
     if (!valid) return;
@@ -37,7 +38,7 @@ export function LilacPromptPublication({ api, onClose, onPublished }: { api: Min
       // The catalog can change while the form is open; never publish an unavailable model.
       const current = await Promise.all(["image", "video", "music"].map(kind => api.request<ModelInfo[]>(`/models/${kind}`, {}, signal)));
       if (!current.flat().some(row => row.key === model)) throw new Error("Модель больше недоступна. Закройте форму и обновите каталог.");
-      return api.requestWeb<{ id: number }>("/prompts", { method: "POST", body: JSON.stringify({ title: title.trim(), description: description.trim(), prompt_text: prompt.trim(), model, tags: publicationTags(tags), preview_url: cover ? consumerMediaUrl(cover) : null }) }, signal);
+      return api.requestWeb<{ id: number }>("/prompts", { method: "POST", body: JSON.stringify({ title: title.trim(), description: description.trim(), prompt_text: prompt.trim(), model, tags: publicationTags(tags), preview_url: cover ? "/api/v1/media/"+privateMediaId(cover) : null, consent: true }) }, signal);
     }, result => { if (!Number.isSafeInteger(result.id) || result.id <= 0) throw new Error("Сервер не подтвердил публикацию. Проверьте список своих публикаций."); onPublished(); });
   };
   return <Sheet open className="lilac-consumer-form" title="Опубликовать промпт" description="Публикация будет доступна другим пользователям после проверки." onOpenChange={open => { if (!open) onClose(); }} footer={<Button className="w-full" disabled={!valid || write.busy || write.unauthorized} onClick={submit}>{write.busy ? "Отправляем…" : "Отправить на проверку"}</Button>}>
@@ -50,8 +51,7 @@ export function LilacPromptPublication({ api, onClose, onPublished }: { api: Min
         <label>Теги через запятую<Input value={tags} onChange={e => setTags(e.target.value)} placeholder="портрет, свет" /></label>
         <p className="lilac-note">Категория определяется по заданию и тегам.</p>
         <label>Обложка публикации<Input type="file" accept="image/*" onChange={e => { upload(e.target.files?.[0]); e.target.value = ""; }} /></label>
-        <label>Ссылка на обложку (необязательно)<Input type="url" value={cover} maxLength={2048} onChange={e => { setCover(e.target.value); setCoverFailed(false); setCoverUploaded(false); }} /></label>
-        {!validCover && <p role="alert">Укажите безопасную HTTPS-ссылку на изображение или уберите обложку.</p>}
+        {!validCover && <p role="alert">Загрузите обложку в MAX или уберите её.</p>}
         {cover && validCover && <p role="status">{coverUploaded ? "Обложка загружена" : "Обложка добавлена по ссылке"}</p>}
         {(cover || coverFailed) && <Button variant="outline" onClick={() => { setCover(""); setCoverFailed(false); write.setError(""); }}>Убрать обложку</Button>}
         <label className="lilac-consent"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} />Я понимаю, что публикую задание и обложку для других пользователей.</label>
