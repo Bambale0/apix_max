@@ -50,3 +50,6 @@ Separate manager role and draft/edit/publish/archive lifecycle with revision che
 
 ## Model registry slice
 10 version-pinned Neironych candidate base models/26 tiers staged via a catalog-admin-only local CLI, never enabled. Source credits and public upstream RUB rates tracked independently. Exact tier quotes, complete optimistic tariff updates, per-resolution video costs, quality-to-resolution mapping and bounded ordered input bytes; all candidates exercised using mock HTTP transport. Live provider billing finality, account entitlements/margin and advanced model reference contracts remain blockers for real activation, without blocking offline development.
+
+## Advanced reference transport slice
+Reference duration metadata from bounded local ffprobe; byte storage unchanged. Pinned SDK media-ticket POST and credential-free, no-redirect storage PUT; explicit host allowlist and expiration guard. Offline HappyWan mixed reference candidate plus exact measured duration quote and upstream usage comparison; mismatches stay held for reconciliation. Seedance 2.5 transport-only candidate, no guessed edit or input-video billing. No real routes enabled. Full native special-model editor bindings, large-file object storage and verified production billing remain further work.

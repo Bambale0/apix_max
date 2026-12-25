@@ -36,8 +36,10 @@ class VerifiedModel(BaseModel):
     max_prompt: int = Field(ge=1,le=20000,strict=True)
     max_refs: int = Field(ge=0,le=50,strict=True)
     reference_kinds: list[Literal['image','video','audio','file']]
+    generate_audio_option: bool = False
+    reference_limits: dict[str,StrictInt] = Field(default_factory=dict)
     max_reference_bytes: int | None = Field(default=None,ge=1,le=256*1024*1024,strict=True)
-    pricing: Literal['fixed','per_second']
+    pricing: Literal['fixed','per_second','per_second_with_video_refs']
     provider_route_version: str | None = Field(default=None,max_length=128)
     aspect_ratio: list[str] = Field(default_factory=list)
     quality: list[str] = Field(default_factory=list)
@@ -48,6 +50,8 @@ class VerifiedModel(BaseModel):
 
     @model_validator(mode='after')
     def tier_contract(self):
+        if any(k not in self.reference_kinds or not 1<=v<=self.max_refs for k,v in self.reference_limits.items()):raise ValueError('Invalid reference limits')
+        if self.pricing=='per_second_with_video_refs' and ('video' not in self.reference_kinds or not self.duration):raise ValueError('Video duration contract required')
         if self.quality_price_minor and self.resolution_price_minor:
             raise ValueError('Ambiguous price dimensions')
         for prices,options in ((self.quality_price_minor,self.quality),(self.resolution_price_minor,self.resolution)):
@@ -67,6 +71,7 @@ class GenerationInput(BaseModel):
     resolution: str | None = Field(default=None, max_length=32)
     # Owner-owned opaque references only. The separate upload slice will bind them.
     reference_ids: list[str] = Field(default_factory=list, max_length=50)
+    generate_audio: bool | None = Field(default=None,strict=True)
 
 class SubmitInput(GenerationInput):
     request_key: str = Field(min_length=1,max_length=128)
@@ -79,6 +84,7 @@ class Quote:
     cost_minor: int
     balance_minor: int
     provider_route_version: str | None = None
+    billable_duration_us: int | None = None
 
 @dataclass(frozen=True)
 class ProviderOutcome:
@@ -91,7 +97,7 @@ class ProviderOutcome:
 
 class Provider(Protocol):
     def submit(self, *, request_key: str, actor_id: int, kind: Kind, payload: dict) -> ProviderOutcome: ...
-    def poll(self, *, task_id: str, request_key: str, actor_id: int) -> ProviderOutcome: ...
+    def poll(self, *, task_id: str, request_key: str, actor_id: int, payload: dict | None = None) -> ProviderOutcome: ...
     def recover(self, *, request_key: str, actor_id: int, kind: Kind, payload: dict) -> ProviderOutcome: ...
 
 class GenerationService:
@@ -109,6 +115,7 @@ class GenerationService:
             raise GenerationError('Неподдерживаемые параметры')
         if not params.prompt.strip(): raise GenerationError('Введите промпт')
         if len(params.prompt)>config.get('max_prompt',0): raise GenerationError('Промпт слишком длинный')
+        if params.generate_audio is not None and not config['generate_audio_option']:raise GenerationError('Управление звуком не поддерживается')
         for name,value in [('aspect_ratio',params.aspect_ratio),('quality',params.quality),('resolution',params.resolution),('duration',params.duration)]:
             choices=config.get(name,[])
             if (choices and value not in choices) or (not choices and value is not None):
@@ -116,15 +123,23 @@ class GenerationService:
         ids=params.reference_ids
         if len(ids)>config.get('max_refs',0) or (params.mode!='text' and not ids) or (params.mode=='text' and ids):
             raise GenerationError('Недопустимое число референсов')
+        extra_us=0
         if ids:
-            rows={key:(kind,size) for key,kind,size in s.execute(select(MediaObject.id,MediaObject.kind,MediaObject.size_bytes).where(
+            rows={key:(kind,size,duration) for key,kind,size,duration in s.execute(select(MediaObject.id,MediaObject.kind,MediaObject.size_bytes,MediaObject.duration_us).where(
                 MediaObject.id.in_(ids),MediaObject.user_id==user_id,MediaObject.purpose=='reference'))}
             total=0
+            counts={}
             for media_id in ids:
                 if media_id not in rows:raise GenerationError('Референс недоступен')
-                media_kind,media_size=rows[media_id]
+                media_kind,media_size,measured_us=rows[media_id]
                 if media_kind not in config.get('reference_kinds',[]):raise GenerationError('Тип референса не поддерживается')
+                counts[media_kind]=counts.get(media_kind,0)+1
+                if media_kind in config['reference_limits'] and counts[media_kind]>config['reference_limits'][media_kind]:raise GenerationError('Превышен лимит референсов этого типа')
+                if config['pricing']=='per_second_with_video_refs' and media_kind=='video':
+                    if type(measured_us) is not int or measured_us<=0:raise GenerationError('Не удалось измерить длительность видеореференса')
+                    extra_us+=measured_us
                 total+=media_size
+            if config['reference_limits'] and params.mode not in counts:raise GenerationError('Режим не совпадает с референсами')
             if config['max_reference_bytes'] is not None and total>config['max_reference_bytes']:
                 raise GenerationError('Общий размер референсов превышает лимит')
         unit=model.contract.get('credits_minor')
@@ -132,14 +147,18 @@ class GenerationService:
         if config['resolution_price_minor']:unit=config['resolution_price_minor'].get(params.resolution)
         try: validate_amount(unit)
         except ValueError as exc: raise GenerationDisabled('Стоимость неизвестна') from exc
+        billable_us=None
         if config.get('pricing')=='fixed': cost=unit*params.count
         elif config.get('pricing')=='per_second' and params.duration: cost=unit*params.duration*params.count
+        elif config.get('pricing')=='per_second_with_video_refs' and params.duration:
+            billable_us=params.duration*1_000_000+extra_us
+            cost=(unit*billable_us*params.count+999999)//1000000
         else: raise GenerationDisabled('Стоимость неизвестна')
         try: validate_amount(cost)
         except ValueError as exc: raise GenerationError('Стоимость вне диапазона') from exc
         user=s.get(User,user_id)
         if not user or user.is_blocked: raise GenerationDisabled('Аккаунт недоступен')
-        return Quote(model.revision,cost,user.credits_minor,config.get('provider_route_version'))
+        return Quote(model.revision,cost,user.credits_minor,config.get('provider_route_version'),billable_us)
 
     def quote(self,user_id,kind,params):
         with self.store.transaction() as s: return self._quote_in(s,user_id,kind,params)
@@ -161,6 +180,7 @@ class GenerationService:
     def submit(self,user_id,kind,params:SubmitInput):
         validate_key(params.request_key)
         payload=GenerationInput.model_validate(params.model_dump(exclude={'request_key','quote_revision','quoted_minor'})).model_dump(mode='json')
+        if payload.get('generate_audio') is None:payload.pop('generate_audio',None)
         fingerprint=hashlib.sha256(json.dumps({'kind':kind,'payload':payload,'revision':params.quote_revision,'cost':params.quoted_minor},sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
         with self.store.transaction() as s:
             return self.admit_in(s,user_id,kind,params,payload,fingerprint)
@@ -180,6 +200,7 @@ class GenerationService:
         if quote.revision!=params.quote_revision or quote.cost_minor!=params.quoted_minor:
             raise QuoteChanged('Цена изменилась. Подтвердите новый расчёт')
         payload['provider_route_version']=quote.provider_route_version
+        if quote.billable_duration_us is not None:payload['billable_duration_us']=quote.billable_duration_us
         claim=self.store.insert(GenerationJob).values(user_id=user_id,request_key=params.request_key,
             request_hash=fingerprint,kind=kind,model_key=params.model,catalog_revision=quote.revision,
             cost_minor=quote.cost_minor,payload=payload,status='pending',provider_client_id=str(uuid.uuid4()),
@@ -231,7 +252,7 @@ class GenerationService:
                 else: status='unknown'; error='invalid_result'
             elif state=='rejected':
                 status='failed'; error='not_accepted'; completed=datetime.now(timezone.utc)
-            else: status='unknown'; error='outcome_unknown'
+            else: status='unknown'; error='billing_mismatch' if outcome.result=={'reason':'billing_mismatch'} else 'outcome_unknown'
             values={'status':status,'result':result,'error_code':error,'completed_at':completed}
             if task_id is not None:
                 values['provider_task_id']=task_id; values['poll_after']=datetime.now(timezone.utc)
@@ -275,15 +296,17 @@ class GenerationService:
             row=s.scalar(select(GenerationJob).where(GenerationJob.status=='processing',GenerationJob.provider_task_id.is_not(None),
                 GenerationJob.poll_after<=now).order_by(GenerationJob.poll_after,GenerationJob.id).limit(1))
             if row is None:return False
-            job_id=row.id; task_id=row.provider_task_id; operation_id=row.provider_client_id; actor_id=row.user_id
+            job_id=row.id; task_id=row.provider_task_id; operation_id=row.provider_client_id; actor_id=row.user_id;payload=row.payload
             changed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status=='processing',GenerationJob.poll_after<=now)
                 .values(poll_after=now+timedelta(seconds=10)).returning(GenerationJob.id).execution_options(synchronize_session=False))
             if changed is None:return False
         # A read-only poll timeout retains processing rather than losing the
         # recorded upstream ID. A terminal transition remains CAS-protected.
         if not operation_id:return False
-        try: outcome=provider.poll(task_id=task_id,request_key=operation_id,actor_id=actor_id)
+        try: outcome=provider.poll(task_id=task_id,request_key=operation_id,actor_id=actor_id,payload=payload)
         except Exception:return False
+        if outcome.state=='unknown' and outcome.result=={'reason':'billing_mismatch'}:
+            return self._settle(job_id,'processing',outcome)
         if outcome.state in ('accepted','unknown'):return False
         return self._settle(job_id,'processing',outcome)
 

@@ -8,6 +8,7 @@ import re
 from typing import Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import Response, JSONResponse
 from urllib.parse import quote, unquote, urlsplit
 from pydantic import BaseModel
@@ -172,7 +173,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             value=generations.quote(user.id,kind,data)
             return {"quote_revision":value.revision,"cost_minor":value.cost_minor,
                     "cost_credits":value.cost_minor/100,"balance_credits":value.balance_minor/100,
-                    "can_run":value.balance_minor>=value.cost_minor}
+                    "can_run":value.balance_minor>=value.cost_minor,"billable_duration_us":value.billable_duration_us}
         except GenerationDisabled as exc:raise HTTPException(503,str(exc)) from None
         except GenerationError as exc:raise HTTPException(422,str(exc)) from None
 
@@ -197,7 +198,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             data.extend(part)
         try:
             output=Output(bytes(data),unquote(x_file_name),request.headers.get('Content-Type','application/octet-stream').split(';',1)[0])
-            return media.create_reference(user.id,output)
+            return await run_in_threadpool(media.create_reference,user.id,output)
         except MediaError as exc:raise HTTPException(422,str(exc)) from None
 
     def download_response(row):

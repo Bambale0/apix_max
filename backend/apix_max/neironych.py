@@ -12,6 +12,8 @@ import re
 from typing import Literal
 from uuid import UUID
 import httpx
+from decimal import Decimal, InvalidOperation
+from .upload_tickets import UploadTicketTransport,UploadTicketError
 from .generation import ProviderOutcome
 from .media import MediaStore, MediaError, Output
 
@@ -30,6 +32,9 @@ class Route:
     chat_token_field:Literal['max_tokens','max_completion_tokens']='max_completion_tokens'
     version:str='v1'
     quality_as_resolution:bool=False
+    omni_refs:bool=False
+    require_billed_duration:bool=False
+    generate_audio_option:bool=False
 
     def __post_init__(self):
         if not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',self.version):raise ValueError('Invalid route version')
@@ -40,6 +45,7 @@ class Route:
         if self.endpoint in ('chat','responses') and (type(self.max_output_tokens) is not int or not 1<=self.max_output_tokens<=8192):raise ValueError('Explicit text output limit required')
         if self.image_edits and self.endpoint!='image':raise ValueError('Invalid edit route')
         if self.quality_as_resolution and (self.endpoint!='image' or 'quality' not in self.allowed_options or 'resolution' in self.allowed_options):raise ValueError('Invalid resolution mapping')
+        if (self.omni_refs or self.require_billed_duration or self.generate_audio_option) and self.endpoint!='video':raise ValueError('Invalid reference route')
 
 
 def uuid_string(value):
@@ -56,9 +62,9 @@ def image_type(data):
     return None
 
 class NeironychAdapter:
-    def __init__(self,client:httpx.Client,api_key:str,routes:dict[str,Route],media:MediaStore,*,enabled=False):
+    def __init__(self,client:httpx.Client,api_key:str,routes:dict[str,Route],media:MediaStore,*,enabled=False,upload_transport:UploadTicketTransport|None=None):
         if not api_key or '\r' in api_key or '\n' in api_key:raise ValueError('Separate provider credential required')
-        self.client=client;self._key=api_key;self.routes=dict(routes);self.media=media;self.enabled=enabled
+        self.client=client;self._key=api_key;self.routes=dict(routes);self.media=media;self.enabled=enabled;self.upload_transport=upload_transport
 
     def _json(self,method,path,*,operation=None,body=None,form=None,files=None):
         headers={'Authorization':'Bearer '+self._key,'Accept':'application/json'}
@@ -95,9 +101,9 @@ class NeironychAdapter:
 
     def _prepare(self,route,kind,payload,actor_id):
         if payload.get('provider_route_version')!=route.version:raise ValueError('Route version not confirmed')
-        if kind!=route.kind or payload.get('mode') not in ('text','image'):raise ValueError('Unsupported route')
+        if kind!=route.kind or payload.get('mode') not in (('text','image','video','audio') if route.omni_refs else ('text','image')):raise ValueError('Unsupported route')
         refs=payload.get('reference_ids') or []
-        if refs and not route.image_edits:raise ValueError('Reference route pending')
+        if refs and not (route.image_edits or route.omni_refs):raise ValueError('Reference route pending')
         if not refs and payload.get('mode')!='text':raise ValueError('Missing reference')
         body={'model':route.upstream_model,'prompt':payload['prompt']}
         for field in ('aspect_ratio','quality','resolution','duration'):
@@ -124,6 +130,22 @@ class NeironychAdapter:
         if payload['count']!=1:raise ValueError('Multiple jobs not supported by this endpoint')
         if route.endpoint=='video':
             if not body.get('duration'):raise ValueError('Duration required')
+            if payload.get('generate_audio') is not None:
+                if not route.generate_audio_option or type(payload['generate_audio']) is not bool:raise ValueError('Audio control not verified')
+                body['generate_audio']=payload['generate_audio']
+            if refs:
+                if not route.omni_refs or self.upload_transport is None:raise ValueError('Reference upload not configured')
+                files=[self.media.get(actor_id,ref,'reference') for ref in refs]
+                if any(f.kind not in ('image','video','audio') for f in files):raise ValueError('Unsupported reference type')
+                if sum(f.size_bytes for f in files)>96*1024*1024:raise ValueError('Reference bytes exceed local bound')
+                # All bytes/ownership validated before asking for any ticket.
+                for f in files:
+                    status,ticket=self._json('POST','/v1/media/uploads',body={'model':route.upstream_model,'type':f.kind,
+                        'content_type':f.content_type,'size_bytes':f.size_bytes})
+                    if not 200<=status<300:raise UploadTicketError('Upload ticket not confirmed')
+                    url=self.upload_transport.upload(ticket,data=f.data,content_type=f.content_type)
+                    field={'image':'reference_images','video':'reference_videos','audio':'reference_audios'}[f.kind]
+                    body.setdefault(field,[]).append({'url':url})
             return '/v1/videos/generations',body,None,None
         if route.endpoint=='chat':
             return '/v1/chat/completions',{'model':route.upstream_model,'messages':[{'role':'user','content':payload['prompt']}],
@@ -163,7 +185,7 @@ class NeironychAdapter:
         route=self.routes.get(payload.get('model'))
         if route is None:return ProviderOutcome('rejected')  # no POST was attempted
         try:path,body,form,files=self._prepare(route,kind,payload,actor_id)
-        except (ValueError,KeyError,TypeError,AttributeError,MediaError):return ProviderOutcome('rejected')
+        except (ValueError,KeyError,TypeError,AttributeError,MediaError,httpx.HTTPError):return ProviderOutcome('rejected')
         try:
             status,result=self._json('POST',path,operation=request_key,body=body,form=form,files=files)
             if not 200<=status<300:return self._after_rejection(request_key,expected_model=route.upstream_model)
@@ -189,13 +211,23 @@ class NeironychAdapter:
             else:return ProviderOutcome('unknown')
             return ProviderOutcome('done',media=(Output(bytes(data),'result.'+fmt[1],fmt[0]),))
 
-    def poll(self,*,task_id,request_key,actor_id):
+    def poll(self,*,task_id,request_key,actor_id,payload=None):
         if not self.enabled or not uuid_string(task_id) or not uuid_string(request_key):return ProviderOutcome('unknown')
         try:
             status,body=self._json('GET','/v1/videos/'+task_id)
             if status!=200 or body.get('request_id')!=task_id or body.get('client_request_id') not in (None,request_key):return ProviderOutcome('unknown')
             state=body.get('status')
-            if state=='done':return self._video_bytes(task_id)
+            if state=='done':
+                route=self.routes.get((payload or {}).get('model'))
+                if (payload or {}).get('billable_duration_us') is not None or route is not None and route.require_billed_duration:
+                    if route is None or payload.get('provider_route_version')!=route.version or not route.require_billed_duration:
+                        return ProviderOutcome('unknown',result={'reason':'billing_mismatch'})
+                    try:
+                        expected=payload.get('billable_duration_us')
+                        billed=Decimal(str(body.get('usage',{}).get('billed_seconds')))*1_000_000
+                        if type(expected) is not int or expected<=0 or not billed.is_finite() or billed!=expected:return ProviderOutcome('unknown',result={'reason':'billing_mismatch'})
+                    except (InvalidOperation,TypeError,AttributeError):return ProviderOutcome('unknown',result={'reason':'billing_mismatch'})
+                return self._video_bytes(task_id)
             if state in ('failed','expired','cancelled'):return self._after_rejection(request_key,task_id=task_id)
             if state in ('pending','processing','running','submitted'):return ProviderOutcome('accepted',task_id=task_id)
         except (httpx.HTTPError,ValueError,TypeError):pass

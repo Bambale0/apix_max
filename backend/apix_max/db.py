@@ -179,6 +179,7 @@ class MediaObject(Base):
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     content_type: Mapped[str] = mapped_column(String(128), nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    duration_us: Mapped[int | None] = mapped_column(BigInteger,nullable=True)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -302,10 +303,11 @@ class Store:
                 # Never expose private provider mapping details to the client.
                 value={k:v for k,v in row.contract.items() if k not in ('generation','provider','routes','candidate_evidence')}
                 value.update(key=row.key,native_generation=True,available_in_studio=True,
+                    native_omni=bool(spec.get('reference_limits')),reference_limits=spec.get('reference_limits',{}),generate_audio_option=spec.get('generate_audio_option',False),
                     modes=spec.get('modes',[]),counts=spec.get('counts',[]),max_refs=spec.get('max_refs',0),
                     aspect_ratios=spec.get('aspect_ratio',[]),duration_options=spec.get('duration',[]),
                     resolution_options=spec.get('resolution',[]),quality_options=[{'value':x,**({'credits':spec['quality_price_minor'][x]/100} if x in spec.get('quality_price_minor',{}) else {})} for x in spec.get('quality',[])],
-                    is_per_second=spec.get('pricing')=='per_second',price_per_output=spec.get('pricing')=='fixed')
+                    is_per_second=spec.get('pricing') in ('per_second','per_second_with_video_refs'),price_per_output=spec.get('pricing')=='fixed')
                 if spec.get('quality_price_minor'):value['quality_prices']={k:v/100 for k,v in spec['quality_price_minor'].items()}
                 if value['is_per_second']:
                     value['credits_per_sec']=value.get('credits')
