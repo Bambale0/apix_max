@@ -6,12 +6,14 @@ import os
 from pathlib import Path
 import re
 from typing import Literal
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from sqlalchemy import select
 from .auth import InvalidLaunch, verify_launch
 from .bot import parse_command, reply_payload
+from .catalog import Catalog, CatalogConflict, CatalogDenied, PriceChange
+from .wallet import Wallet
 from .db import Store, User, profile
 
 
@@ -43,6 +45,8 @@ class Language(BaseModel):
 def create_app(settings: Settings | None = None, store: Store | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
+    catalog = Catalog(store)
+    wallet = Wallet(store)
     app = FastAPI(title="APIX MAX", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -100,6 +104,34 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def capabilities(_user: User = Depends(current_user)):
         return {"platform": "max", "generation": False, "payments": False,
                 "feed_publication": False, "notifications": False}
+
+    @app.get("/api/v1/wallet/ledger")
+    def user_ledger(limit: int = Query(default=100, ge=1, le=100), user: User = Depends(current_user)):
+        return {"balance_minor": wallet.balance(user.id), "entries": wallet.entries(user.id, limit)}
+
+    @app.get("/api/v1/public/models")
+    def public_model_summary():
+        return catalog.summary()
+
+    @app.get("/api/v1/catalog")
+    def reference_catalog(_user: User = Depends(current_user)):
+        return {"cards": catalog.summary(), "variants": catalog.reference(), "generation_enabled": False}
+
+    @app.get("/api/v1/max-admin/catalog")
+    def admin_catalog(user: User = Depends(current_user)):
+        try:
+            return catalog.admin_list(user.id)
+        except CatalogDenied:
+            raise HTTPException(403, "Доступ ограничен") from None
+
+    @app.patch("/api/v1/max-admin/catalog/{model_key:path}")
+    def admin_price(model_key: str, change: PriceChange, user: User = Depends(current_user)):
+        try:
+            return catalog.change_price(user.id, model_key, change)
+        except CatalogDenied:
+            raise HTTPException(403, "Доступ ограничен") from None
+        except CatalogConflict:
+            raise HTTPException(409, "Каталог изменился. Обновите данные") from None
 
     @app.get("/api/v1/models/{kind}")
     def models(kind: Literal["image", "video", "music"], _user: User = Depends(current_user)):

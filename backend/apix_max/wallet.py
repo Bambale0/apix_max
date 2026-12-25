@@ -1,0 +1,129 @@
+"""Integer-credit wallet. Every mutation is transactional and idempotent.
+
+This service is internal. No caller-supplied credit/reserve endpoint exists.
+Only a future verified payment or generation controller may invoke it.
+"""
+from dataclasses import dataclass
+import re
+from sqlalchemy import select, update
+from .db import Store, User, WalletEntry, WalletReservation
+
+MAX_AMOUNT = 10**12
+MAX_BALANCE = 10**14
+
+class WalletConflict(ValueError):
+    pass
+
+class InsufficientCredits(WalletConflict):
+    pass
+
+@dataclass(frozen=True)
+class Reservation:
+    operation_key: str
+    amount_minor: int
+    status: str
+
+
+def validate_key(key):
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", key):
+        raise ValueError("Invalid operation key")
+
+
+def validate_amount(amount):
+    if type(amount) is not int or not 1 <= amount <= MAX_AMOUNT:
+        raise ValueError("Invalid credit minor units")
+
+
+class Wallet:
+    def __init__(self, store: Store):
+        self.store = store
+
+    def balance(self, user_id: int) -> int:
+        with self.store.transaction() as s:
+            value = s.scalar(select(User.credits_minor).where(User.id == user_id))
+            if value is None:
+                raise WalletConflict("Account not found")
+            return value
+
+    def entries(self, user_id: int, limit: int = 100) -> list[dict]:
+        if not 1 <= limit <= 100:
+            raise ValueError("Invalid limit")
+        with self.store.transaction() as s:
+            rows = s.scalars(select(WalletEntry).where(WalletEntry.user_id == user_id)
+                             .order_by(WalletEntry.id.desc()).limit(limit)).all()
+            return [{"id":r.id,"kind":r.kind,"amount_minor":r.amount_minor,
+                     "balance_after":r.balance_after,"created_at":r.created_at.isoformat()} for r in rows]
+
+    def _apply(self, s, user_id, kind, key, delta):
+        # Claim before mutation; the row and balance update commit or rollback together.
+        claim = self.store.insert(WalletEntry).values(
+            user_id=user_id,kind=kind,operation_key=key,amount_minor=delta,balance_after=0,
+        ).on_conflict_do_nothing(index_elements=[WalletEntry.user_id,WalletEntry.kind,WalletEntry.operation_key])
+        inserted=s.scalar(claim.returning(WalletEntry.id)) is not None
+        row=s.scalar(select(WalletEntry).where(WalletEntry.user_id==user_id, WalletEntry.kind==kind,
+                                             WalletEntry.operation_key==key))
+        if row is None:
+            raise WalletConflict("Missing ledger claim")
+        if not inserted:
+            if row.amount_minor != delta:
+                raise WalletConflict("Operation already used with a different amount")
+            return row.balance_after
+        predicate=(User.id==user_id,)
+        if delta < 0:
+            predicate += (User.credits_minor >= -delta, User.is_blocked.is_(False))
+        else:
+            upper = (2**53-1) if kind == "refund" else MAX_BALANCE
+            predicate += (User.credits_minor <= upper-delta,)
+        balance=s.scalar(update(User).where(*predicate).values(credits_minor=User.credits_minor+delta)
+                         .returning(User.credits_minor))
+        if balance is None:
+            if delta < 0:
+                raise InsufficientCredits("Insufficient credits or account unavailable")
+            raise WalletConflict("Account unavailable or balance limit exceeded")
+        row.balance_after=balance
+        return balance
+
+    def credit(self, user_id: int, key: str, amount: int) -> int:
+        validate_key(key); validate_amount(amount)
+        with self.store.transaction() as s:
+            if s.get(User,user_id) is None:
+                raise WalletConflict("Account not found")
+            return self._apply(s,user_id,"credit",key,amount)
+
+    @staticmethod
+    def _view(row):
+        return Reservation(row.operation_key,row.amount_minor,row.status)
+
+    def reserve(self,user_id: int,key: str,amount:int)->Reservation:
+        validate_key(key); validate_amount(amount)
+        with self.store.transaction() as s:
+            if s.get(User,user_id) is None:
+                raise WalletConflict("Account not found")
+            claim=self.store.insert(WalletReservation).values(user_id=user_id,operation_key=key,
+                amount_minor=amount,status="held").on_conflict_do_nothing(index_elements=[WalletReservation.user_id,WalletReservation.operation_key])
+            inserted=s.scalar(claim.returning(WalletReservation.id)) is not None
+            row=s.scalar(select(WalletReservation).where(WalletReservation.user_id==user_id,WalletReservation.operation_key==key))
+            if row is None or row.amount_minor!=amount:
+                raise WalletConflict("Reservation identity mismatch")
+            if inserted:
+                self._apply(s,user_id,"reserve",key,-amount)
+            return self._view(row)
+
+    def _transition(self,user_id,key,target):
+        validate_key(key)
+        with self.store.transaction() as s:
+            changed=s.scalar(update(WalletReservation).where(WalletReservation.user_id==user_id,
+                WalletReservation.operation_key==key,WalletReservation.status=="held").values(status=target).returning(WalletReservation.id)) is not None
+            row=s.scalar(select(WalletReservation).where(WalletReservation.user_id==user_id,
+                                                        WalletReservation.operation_key==key))
+            if row is None or row.status!=target:
+                raise WalletConflict("Invalid reservation transition")
+            if changed and target=="refunded":
+                self._apply(s,user_id,"refund",key,row.amount_minor)
+            return self._view(row)
+
+    def capture(self,user_id,key):
+        return self._transition(user_id,key,"captured")
+
+    def refund(self,user_id,key):
+        return self._transition(user_id,key,"refunded")

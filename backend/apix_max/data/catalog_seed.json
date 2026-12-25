@@ -1,0 +1,1874 @@
+{
+  "schema_version": 1,
+  "source": "APIX public catalog, 2026-12-25",
+  "cards": {
+    "image": [
+      "⚡ Grok Imagine",
+      "🌊 WAN 2.7 Image",
+      "🌊 WAN 2.7 Image Pro",
+      "🌸 Seedream 4.5",
+      "🔥 HOT · Seedream 5 Pro",
+      "🍌 Nano Banana 2",
+      "⚡ Nano Banana 2 Lite",
+      "🍌 Nano Banana 2.1",
+      "🍌 Nano Banana 3",
+      "🍌 Nano Banana Pro",
+      "🍌 Нана Банано Про ВИП",
+      "🎨 Muse Image 2",
+      "🟣 Qwen Image",
+      "🟣 Qwen 2 Image",
+      "🟣 Qwen Image Edit Pro",
+      "🤖 GPT Image 2",
+      "🤖 GPT Image 2.5",
+      "🤖 ГПТ 2 ВИП"
+    ],
+    "video": [
+      "⚡ Kling V3 Turbo",
+      "🚀 Seedance 2 Mini",
+      "🎞 Veo 3 Lite",
+      "🎬 Kling 2.6",
+      "⚡ Grok Imagine Video",
+      "🎬 Kling 3.0",
+      "⚡ Wan 3.0 Prime",
+      "✨ Gemini Omni Video",
+      "🌊 WAN 2.7 Video",
+      "🌊 Wan 3.0",
+      "🌱 Seedance 2",
+      "⚡ Seedance 2 Fast",
+      "🌱 Seedance 2.5",
+      "🎞 MiniMax H3",
+      "🎬 Kling 4 · Ключевые кадры",
+      "🎬 Kling 4",
+      "🎞 Veo 3",
+      "🎞 Veo 3 Fast",
+      "🐎 HappyHorse Video",
+      "🎥 Kling 3.0 Motion Control",
+      "🎥 Kling 2.6 Motion Control",
+      "🥷 Genjutsu · Замена объекта",
+      "🥷 Genjutsu · Перенос движения",
+      "HappyWan"
+    ],
+    "music": [
+      "🎵 Suno 4.5",
+      "🎵 Suno 5.5"
+    ]
+  },
+  "variants": [
+    {
+      "key": "gpt-image-2-image-to-image",
+      "kind": "image",
+      "display_name": "🤖 GPT Image 2",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "gpt-image-2-text-to-image",
+      "kind": "image",
+      "display_name": "🤖 GPT Image 2",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "gpt-image-2-vip",
+      "kind": "image",
+      "display_name": "🤖 ГПТ 2 ВИП",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "gpt-image-2.5-sunburst",
+      "kind": "image",
+      "display_name": "🤖 GPT Image 2.5",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "grok-imagine/image-to-image",
+      "kind": "image",
+      "display_name": "⚡ Grok Imagine",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "grok-imagine/text-to-image",
+      "kind": "image",
+      "display_name": "⚡ Grok Imagine",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "midjourney-action",
+      "kind": "image",
+      "display_name": "🖌 Midjourney Action",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "midjourney-blend",
+      "kind": "image",
+      "display_name": "🖼 Midjourney Blend",
+      "credits_minor": 1200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "midjourney-describe",
+      "kind": "image",
+      "display_name": "🔍 Midjourney Describe",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "midjourney-imagine",
+      "kind": "image",
+      "display_name": "🖌 Midjourney Imagine",
+      "credits_minor": 1000,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "muse-image-2",
+      "kind": "image",
+      "display_name": "🎨 Muse Image 2",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "muse-image-2__quality=2K",
+      "kind": "image",
+      "display_name": "🎨 Muse Image 2 · 2K",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-2",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana 2",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-2-lite",
+      "kind": "image",
+      "display_name": "⚡ Nano Banana 2 Lite",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-2.1",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana 2.1",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-2.1__quality=2K",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana 2.1 · 2K",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-2.1__quality=4K",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana 2.1 · 4K",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-2__quality=2K",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana 2 · 2K",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-2__quality=4K",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana 2 · 4K",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-3",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana 3",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-3__quality=2K",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana 3 · 2K",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-3__quality=4K",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana 3 · 4K",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-pro",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana Pro",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-pro-vip",
+      "kind": "image",
+      "display_name": "🍌 Нана Банано Про ВИП",
+      "credits_minor": 250,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-pro-vip__quality=1K",
+      "kind": "image",
+      "display_name": "🍌 Нана Банано Про ВИП · 1K",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-pro-vip__quality=2K",
+      "kind": "image",
+      "display_name": "🍌 Нана Банано Про ВИП · 2K",
+      "credits_minor": 250,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-pro__quality=2K",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana Pro · 2K",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "nano-banana-pro__quality=4K",
+      "kind": "image",
+      "display_name": "🍌 Nano Banana Pro · 4K",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "qwen/image-edit",
+      "kind": "image",
+      "display_name": "🟣 Qwen Image Edit Pro",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "qwen/image-to-image",
+      "kind": "image",
+      "display_name": "🟣 Qwen Image",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "qwen/text-to-image",
+      "kind": "image",
+      "display_name": "🟣 Qwen Image",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "qwen2/image-edit",
+      "kind": "image",
+      "display_name": "🟣 Qwen 2 Image",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "qwen2/text-to-image",
+      "kind": "image",
+      "display_name": "🟣 Qwen 2 Image",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/4.5-edit",
+      "kind": "image",
+      "display_name": "🌸 Seedream 4.5",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/4.5-edit__quality=basic",
+      "kind": "image",
+      "display_name": "🌸 Seedream 4.5 Edit · 2K",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/4.5-edit__quality=high",
+      "kind": "image",
+      "display_name": "🌸 Seedream 4.5 Edit · 4K",
+      "credits_minor": 250,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/4.5-text-to-image",
+      "kind": "image",
+      "display_name": "🌸 Seedream 4.5",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/4.5-text-to-image__quality=basic",
+      "kind": "image",
+      "display_name": "🌸 Seedream 4.5 · 2K",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/4.5-text-to-image__quality=high",
+      "kind": "image",
+      "display_name": "🌸 Seedream 4.5 · 4K",
+      "credits_minor": 250,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/5-pro-image-to-image",
+      "kind": "image",
+      "display_name": "🔥 HOT · Seedream 5 Pro",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/5-pro-image-to-image__quality=basic",
+      "kind": "image",
+      "display_name": "🌸 Seedream 5.0 Pro Edit · 1K",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/5-pro-image-to-image__quality=high",
+      "kind": "image",
+      "display_name": "🌸 Seedream 5.0 Pro Edit · 2K",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/5-pro-text-to-image",
+      "kind": "image",
+      "display_name": "🔥 HOT · Seedream 5 Pro",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/5-pro-text-to-image__quality=basic",
+      "kind": "image",
+      "display_name": "🌸 Seedream 5.0 Pro · 1K",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "seedream/5-pro-text-to-image__quality=high",
+      "kind": "image",
+      "display_name": "🌸 Seedream 5.0 Pro · 2K",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "wan/2-7-image",
+      "kind": "image",
+      "display_name": "🌊 WAN 2.7 Image",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "wan/2-7-image-pro",
+      "kind": "image",
+      "display_name": "🌊 WAN 2.7 Image Pro",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "wan/2-7-image-pro__quality=1K",
+      "kind": "image",
+      "display_name": "🌊 WAN 2.7 Image Pro · 1K",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "wan/2-7-image-pro__quality=2K",
+      "kind": "image",
+      "display_name": "🌊 WAN 2.7 Image Pro · 2K",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "wan/2-7-image-pro__quality=4K",
+      "kind": "image",
+      "display_name": "🌊 WAN 2.7 Image Pro · 4K",
+      "credits_minor": 250,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "wan/2-7-image__quality=1K",
+      "kind": "image",
+      "display_name": "🌊 WAN 2.7 Image · 1K",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "wan/2-7-image__quality=2K",
+      "kind": "image",
+      "display_name": "🌊 WAN 2.7 Image · 2K",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image"
+      ]
+    },
+    {
+      "key": "suno/v4.5",
+      "kind": "music",
+      "display_name": "🎵 Suno 4.5",
+      "credits_minor": 1000,
+      "modes": [
+        "text",
+        "audio"
+      ]
+    },
+    {
+      "key": "suno/v5.5",
+      "kind": "music",
+      "display_name": "🎵 Suno 5.5",
+      "credits_minor": 1000,
+      "modes": [
+        "text",
+        "audio"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2",
+      "kind": "video",
+      "display_name": "🌱 Seedance 2",
+      "credits_minor": 900,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2-5",
+      "kind": "video",
+      "display_name": "🌱 Seedance 2.5",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2-5__resolution=1080p",
+      "kind": "video",
+      "display_name": "🌱 Seedance 2.5 · 1080p · за сек",
+      "credits_minor": 1300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2-5__resolution=480p",
+      "kind": "video",
+      "display_name": "🌱 Seedance 2.5 · 480p · за сек",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2-5__resolution=720p",
+      "kind": "video",
+      "display_name": "🌱 Seedance 2.5 · 720p · за сек",
+      "credits_minor": 700,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2-fast",
+      "kind": "video",
+      "display_name": "⚡ Seedance 2 Fast",
+      "credits_minor": 900,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2-fast__resolution=480p",
+      "kind": "video",
+      "display_name": "🌱 Seedance 2 Fast · 480p · за сек",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2-fast__resolution=720p",
+      "kind": "video",
+      "display_name": "🌱 Seedance 2 Fast · 720p · за сек",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2-mini",
+      "kind": "video",
+      "display_name": "🚀 Seedance 2 Mini",
+      "credits_minor": 900,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2-mini__resolution=480p",
+      "kind": "video",
+      "display_name": "Seedance 2 Mini 480p",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2-mini__resolution=720p",
+      "kind": "video",
+      "display_name": "Seedance 2 Mini 720p",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2__resolution=1080p",
+      "kind": "video",
+      "display_name": "🌱 Seedance 2 · 1080p · за сек",
+      "credits_minor": 900,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2__resolution=480p",
+      "kind": "video",
+      "display_name": "🌱 Seedance 2 · 480p · за сек",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "bytedance/seedance-2__resolution=720p",
+      "kind": "video",
+      "display_name": "🌱 Seedance 2 · 720p · за сек",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni Video",
+      "credits_minor": 1200,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=10__resolution=1080p",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 10 сек · 1080p",
+      "credits_minor": 3000,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=10__resolution=4k",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 10 сек · 4K",
+      "credits_minor": 4800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=10__resolution=720p",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 10 сек · 720p",
+      "credits_minor": 2400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=4__resolution=1080p",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 4 сек · 1080p",
+      "credits_minor": 1800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=4__resolution=4k",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 4 сек · 4K",
+      "credits_minor": 3600,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=4__resolution=720p",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 4 сек · 720p",
+      "credits_minor": 1200,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=6__resolution=1080p",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 6 сек · 1080p",
+      "credits_minor": 2200,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=6__resolution=4k",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 6 сек · 4K",
+      "credits_minor": 4000,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=6__resolution=720p",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 6 сек · 720p",
+      "credits_minor": 1800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=8__resolution=1080p",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 8 сек · 1080p",
+      "credits_minor": 2600,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=8__resolution=4k",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 8 сек · 4K",
+      "credits_minor": 4400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__duration=8__resolution=720p",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · 8 сек · 720p",
+      "credits_minor": 2000,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · видео-референс · 1080p",
+      "credits_minor": 3800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__resolution=4k",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · видео-референс · 4K",
+      "credits_minor": 5400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "gemini-omni-video__resolution=720p",
+      "kind": "video",
+      "display_name": "✨ Gemini Omni · видео-референс · 720p",
+      "credits_minor": 3200,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "grok-imagine-video-1-5-preview",
+      "kind": "video",
+      "display_name": "🆕 NEW · Grok Imagine Video 1.5",
+      "credits_minor": 60,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "grok-imagine-video-1-5-preview__resolution=480p",
+      "kind": "video",
+      "display_name": "🆕 NEW · Grok Imagine Video 1.5 · 480p · за сек",
+      "credits_minor": 60,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "grok-imagine-video-1-5-preview__resolution=720p",
+      "kind": "video",
+      "display_name": "🆕 NEW · Grok Imagine Video 1.5 · 720p · за сек",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "grok-imagine/image-to-video",
+      "kind": "video",
+      "display_name": "⚡ Grok Imagine Video",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "grok-imagine/image-to-video__resolution=480p",
+      "kind": "video",
+      "display_name": "⚡ Grok Animate · 480p · за сек",
+      "credits_minor": 60,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "grok-imagine/image-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "⚡ Grok Animate · 720p · за сек",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "grok-imagine/text-to-video",
+      "kind": "video",
+      "display_name": "⚡ Grok Imagine Video",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "grok-imagine/text-to-video__resolution=480p",
+      "kind": "video",
+      "display_name": "⚡ Grok Video · 480p · за сек",
+      "credits_minor": 60,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "grok-imagine/text-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "⚡ Grok Video · 720p · за сек",
+      "credits_minor": 100,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "happyhorse/image-to-video",
+      "kind": "video",
+      "display_name": "🐎 HappyHorse Video",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "happyhorse/image-to-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "🐎 HappyHorse Animate · 1080p · за сек",
+      "credits_minor": 1000,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "happyhorse/image-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "🐎 HappyHorse Animate · 720p · за сек",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "happyhorse/text-to-video",
+      "kind": "video",
+      "display_name": "🐎 HappyHorse Video",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "happyhorse/text-to-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "🐎 HappyHorse Video · 1080p · за сек",
+      "credits_minor": 800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "happyhorse/text-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "🐎 HappyHorse Video · 720p · за сек",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "happywan",
+      "kind": "video",
+      "display_name": "HappyWan",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "happywan__resolution=1080p",
+      "kind": "video",
+      "display_name": "HappyWan 1080p",
+      "credits_minor": 600,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "happywan__resolution=480p",
+      "kind": "video",
+      "display_name": "HappyWan 480p",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "happywan__resolution=720p",
+      "kind": "video",
+      "display_name": "HappyWan 720p",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "higgsfield/genjutsu/motion-transfer",
+      "kind": "video",
+      "display_name": "🥷 Genjutsu · Перенос движения",
+      "credits_minor": 800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "higgsfield/genjutsu/motion-transfer__resolution=480p",
+      "kind": "video",
+      "display_name": "🥷 Genjutsu · Перенос движения · 480p · за сек",
+      "credits_minor": 800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "higgsfield/genjutsu/motion-transfer__resolution=720p",
+      "kind": "video",
+      "display_name": "🥷 Genjutsu · Перенос движения · 720p · за сек",
+      "credits_minor": 1600,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "higgsfield/genjutsu/object-swap",
+      "kind": "video",
+      "display_name": "🥷 Genjutsu · Замена объекта",
+      "credits_minor": 800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "higgsfield/genjutsu/object-swap__resolution=480p",
+      "kind": "video",
+      "display_name": "🥷 Genjutsu · Замена объекта · 480p · за сек",
+      "credits_minor": 800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "higgsfield/genjutsu/object-swap__resolution=720p",
+      "kind": "video",
+      "display_name": "🥷 Genjutsu · Замена объекта · 720p · за сек",
+      "credits_minor": 1600,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-2.6/image-to-video",
+      "kind": "video",
+      "display_name": "🎬 Kling 2.6",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-2.6/image-to-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "⚙️ Kling 2.6 Animate · 1080p · за сек",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-2.6/image-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "⚙️ Kling 2.6 Animate · 720p · за сек",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-2.6/motion-control",
+      "kind": "video",
+      "display_name": "🎥 Kling 2.6 Motion Control",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-2.6/motion-control__resolution=1080p",
+      "kind": "video",
+      "display_name": "🕺 Kling 2.6 Motion · 1080p · за сек",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-2.6/motion-control__resolution=720p",
+      "kind": "video",
+      "display_name": "🕺 Kling 2.6 Motion · 720p · за сек",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-2.6/text-to-video",
+      "kind": "video",
+      "display_name": "🎬 Kling 2.6",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-2.6/text-to-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "⚙️ Kling 2.6 · 1080p · за сек",
+      "credits_minor": 700,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-2.6/text-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "⚙️ Kling 2.6 · 720p · за сек",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-3.0/motion-control",
+      "kind": "video",
+      "display_name": "🎥 Kling 3.0 Motion Control",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-3.0/motion-control__resolution=1080p",
+      "kind": "video",
+      "display_name": "🕺 Kling 3.0 Motion · 1080p · за сек",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-3.0/motion-control__resolution=2K",
+      "kind": "video",
+      "display_name": "🕺 Kling 3.0 Motion · 2K · за сек",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-3.0/motion-control__resolution=4K",
+      "kind": "video",
+      "display_name": "🕺 Kling 3.0 Motion · 4K · за сек",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-3.0/motion-control__resolution=720p",
+      "kind": "video",
+      "display_name": "🕺 Kling 3.0 Motion · 720p · за сек",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-3.0/video",
+      "kind": "video",
+      "display_name": "🎬 Kling 3.0",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-3.0/video__resolution=2K",
+      "kind": "video",
+      "display_name": "⚡ Kling 3.0 · 2K · за сек",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-3.0/video__resolution=4K",
+      "kind": "video",
+      "display_name": "⚡ Kling 3.0 · 4K · за сек",
+      "credits_minor": 1000,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-3.0/video__resolution=pro",
+      "kind": "video",
+      "display_name": "⚡ Kling 3.0 · Pro · за сек",
+      "credits_minor": 800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-3.0/video__resolution=std",
+      "kind": "video",
+      "display_name": "⚡ Kling 3.0 · Std · за сек",
+      "credits_minor": 600,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-4.0/keyframe-to-video",
+      "kind": "video",
+      "display_name": "🎬 Kling 4 · Ключевые кадры",
+      "credits_minor": 2850,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-4.0/keyframe-to-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "Kling 4 · Ключевые кадры · 1080p · за сек",
+      "credits_minor": 4250,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-4.0/keyframe-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "Kling 4 · Ключевые кадры · 720p · за сек",
+      "credits_minor": 2850,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-4.0/reference-to-video",
+      "kind": "video",
+      "display_name": "🎬 Kling 4",
+      "credits_minor": 2850,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-4.0/reference-to-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "Kling 4 · Референсы · 1080p · за сек",
+      "credits_minor": 4250,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-4.0/reference-to-video__resolution=1080p__video_input=true",
+      "kind": "video",
+      "display_name": "Kling 4 · 1080p · видеовход · за сек",
+      "credits_minor": 2550,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-4.0/reference-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "Kling 4 · Референсы · 720p · за сек",
+      "credits_minor": 2850,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling-4.0/reference-to-video__resolution=720p__video_input=true",
+      "kind": "video",
+      "display_name": "Kling 4 · 720p · видеовход · за сек",
+      "credits_minor": 1700,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling/v3-turbo-image-to-video",
+      "kind": "video",
+      "display_name": "⚡ Kling V3 Turbo",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling/v3-turbo-image-to-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "Kling V3 Turbo I2V 1080p",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling/v3-turbo-image-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "Kling V3 Turbo I2V 720p",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling/v3-turbo-text-to-video",
+      "kind": "video",
+      "display_name": "⚡ Kling V3 Turbo",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling/v3-turbo-text-to-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "Kling V3 Turbo T2V 1080p",
+      "credits_minor": 700,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "kling/v3-turbo-text-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "Kling V3 Turbo T2V 720p",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "llm.video-prompt",
+      "kind": "video",
+      "display_name": "🎬 Видео → промпт",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "midjourney-video",
+      "kind": "video",
+      "display_name": "🎞 Midjourney Video",
+      "credits_minor": 1500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "minimax-h3/text-to-video",
+      "kind": "video",
+      "display_name": "🎞 MiniMax H3",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "minimax-h3/text-to-video__resolution=2K",
+      "kind": "video",
+      "display_name": "🎞 MiniMax H3 Text · 2K · за сек",
+      "credits_minor": 700,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "minimax-h3/text-to-video__resolution=768P",
+      "kind": "video",
+      "display_name": "🎞 MiniMax H3 Text · 768P · за сек",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "veo3",
+      "kind": "video",
+      "display_name": "🎞 Veo 3",
+      "credits_minor": 350,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "veo3__resolution=1080p",
+      "kind": "video",
+      "display_name": "🎬 Veo 3 · 1080p · за сек",
+      "credits_minor": 700,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "veo3__resolution=720p",
+      "kind": "video",
+      "display_name": "🎬 Veo 3 · 720p · за сек",
+      "credits_minor": 350,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "veo3_fast",
+      "kind": "video",
+      "display_name": "🎞 Veo 3 Fast",
+      "credits_minor": 250,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "veo3_fast__resolution=1080p",
+      "kind": "video",
+      "display_name": "🎬 Veo 3 Fast · 1080p · за сек",
+      "credits_minor": 5000,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "veo3_fast__resolution=720p",
+      "kind": "video",
+      "display_name": "🎬 Veo 3 Fast · 720p · за сек",
+      "credits_minor": 4000,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "veo3_lite",
+      "kind": "video",
+      "display_name": "🎞 Veo 3 Lite",
+      "credits_minor": 150,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "veo3_lite__resolution=1080p",
+      "kind": "video",
+      "display_name": "🎬 Veo 3 Lite · 1080p · за сек",
+      "credits_minor": 3500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "veo3_lite__resolution=720p",
+      "kind": "video",
+      "display_name": "🎬 Veo 3 Lite · 720p · за сек",
+      "credits_minor": 2800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/2-7-image-to-video",
+      "kind": "video",
+      "display_name": "🌊 WAN 2.7 Video",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/2-7-image-to-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "🌊 WAN Animate · 1080p · за сек",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/2-7-image-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "🌊 WAN Animate · 720p · за сек",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/2-7-text-to-video",
+      "kind": "video",
+      "display_name": "🌊 WAN 2.7 Video",
+      "credits_minor": 250,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/2-7-text-to-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "🌊 WAN Video · 1080p · за сек",
+      "credits_minor": 500,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/2-7-text-to-video__resolution=720p",
+      "kind": "video",
+      "display_name": "🌊 WAN Video · 720p · за сек",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/3-0-video",
+      "kind": "video",
+      "display_name": "🌊 Wan 3.0",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/3-0-video-prime",
+      "kind": "video",
+      "display_name": "⚡ Wan 3.0 Prime",
+      "credits_minor": 900,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/3-0-video-prime__resolution=1080p",
+      "kind": "video",
+      "display_name": "⚡ Wan 3.0 Prime · 1080p · за сек",
+      "credits_minor": 3600,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/3-0-video-prime__resolution=480p",
+      "kind": "video",
+      "display_name": "⚡ Wan 3.0 Prime · 480p · за сек",
+      "credits_minor": 300,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/3-0-video-prime__resolution=720p",
+      "kind": "video",
+      "display_name": "⚡ Wan 3.0 Prime · 720p · за сек",
+      "credits_minor": 1800,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/3-0-video__resolution=1080p",
+      "kind": "video",
+      "display_name": "🌊 Wan 3.0 · 1080p · за сек",
+      "credits_minor": 600,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/3-0-video__resolution=480p",
+      "kind": "video",
+      "display_name": "🌊 Wan 3.0 · 480p · за сек",
+      "credits_minor": 200,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    },
+    {
+      "key": "wan/3-0-video__resolution=720p",
+      "kind": "video",
+      "display_name": "🌊 Wan 3.0 · 720p · за сек",
+      "credits_minor": 400,
+      "modes": [
+        "text",
+        "image",
+        "video"
+      ]
+    }
+  ]
+}
