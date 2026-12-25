@@ -32,8 +32,21 @@ class BotReply(Base):
     event_key: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     max_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
     payload: Mapped[dict] = mapped_column(JSON, nullable=False)
+    callback_id: Mapped[str | None] = mapped_column(String(256),nullable=True)
     status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class BotFlowState(Base):
+    __tablename__="max_bot_flow_states"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    data:Mapped[dict]=mapped_column(JSON,nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+class BotDispatchGate(Base):
+    __tablename__="max_bot_dispatch_gates"
+    max_user_id:Mapped[int]=mapped_column(BigInteger,primary_key=True)
+    not_before:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
 class CatalogModel(Base):

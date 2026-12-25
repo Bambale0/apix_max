@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from .auth import InvalidLaunch, verify_launch
 from .bot import parse_command, reply_payload
+from .bot_flow import BotFlow
 from .catalog import Catalog, CatalogConflict, CatalogDenied, PriceChange
 from .wallet import Wallet, InsufficientCredits, WalletConflict
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
@@ -51,12 +52,13 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
     wallet = Wallet(store)
     generations = GenerationService(store, enabled=generation_enabled)
+    bot_flow=BotFlow(store,generations,settings.bot_username)
     media = MediaStore(store)
     feed = FeedService(store,enabled=publication_enabled,repeat_enabled=repeat_enabled and generation_enabled)
     repeats = RepeatService(store,generations,enabled=repeat_enabled and publication_enabled)
@@ -487,16 +489,19 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             raise HTTPException(400, "Invalid update") from None
         if not isinstance(data, dict):
             raise HTTPException(400, "Invalid update")
-        command = parse_command(data)
+        command = parse_command(data,native=bot_flows_enabled)
         if command is None:
             return {"ok": True, "queued": False}
-        with store.transaction() as session:
-            user = store.get_or_create(session, command.identity)
-            if user.is_blocked:
-                return {"ok": True, "queued": False}
-            queued = store.queue_reply(session, command.event_key, user,
-                                       reply_payload(command.name, settings.bot_username, user.credits_minor))
-        return {"ok": True, "queued": queued}
+        def handle_update():
+            with store.transaction() as session:
+                user = store.get_or_create(session, command.identity)
+                if user.is_blocked:
+                    return {"ok": True, "queued": False}
+                if bot_flows_enabled:queued=bot_flow.process(session,user,command)
+                else:queued = store.queue_reply(session, command.event_key, user,
+                                           reply_payload(command.name, settings.bot_username, user.credits_minor))
+            return {"ok": True, "queued": queued}
+        return await run_in_threadpool(handle_update)
 
     # Only the separately-built MAX app is served. Never point at Telegram production.
     dist = Path(__file__).resolve().parents[2] / "artflow" / "webapp" / "dist"

@@ -1,0 +1,112 @@
+import time
+from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select,func
+from apix_max.app import Settings,create_app
+from apix_max.auth import Identity
+from apix_max.db import Store,CatalogModel,BotReply,BotFlowState,GenerationJob
+from apix_max.generation import GenerationService,ProviderOutcome
+from apix_max.wallet import Wallet
+from apix_max.worker import drain_once
+from test_foundation import TOKEN,SECRET,auth
+H={'X-Max-Bot-Api-Secret':SECRET}
+def stamp():return int(time.time()*1000)
+def message(text,uid=1,mid=None,chat_type='dialog',attachments=None):
+    return {'update_type':'message_created','timestamp':stamp(),'message':{'sender':{'user_id':uid,'is_bot':False},
+        'recipient':{'chat_id':uid+50,'chat_type':chat_type},'body':{'mid':mid or uuid4().hex,'text':text,'attachments':attachments or []}}}
+def callback(payload,uid=1,cid=None,chat_type='dialog'):
+    return {'update_type':'message_callback','timestamp':stamp(),'callback':{'timestamp':stamp(),'callback_id':cid or uuid4().hex,
+        'payload':payload,'user':{'user_id':uid,'is_bot':False}},'message':{'sender':{'user_id':333,'is_bot':True},
+        'recipient':{'chat_id':uid+50,'chat_type':chat_type,'user_id':uid},'body':{'mid':'bot-message'}}}
+
+@pytest.fixture
+def env(tmp_path):
+    url='sqlite:///'+str(tmp_path/'bot.db');store=Store(url);store.initialize_local_schema()
+    with store.transaction() as s:
+        uid=store.get_or_create(s,Identity(1,'QA','',None,'ru')).id
+        s.add(CatalogModel(key='qa-image',kind='image',enabled=True,revision=1,contract={
+            'display_name':'QA Image','credits_minor':100,'credits':1,'generation':{'verified':True,'modes':['text'],
+            'counts':[1],'max_prompt':10000,'max_refs':0,'reference_kinds':[],'pricing':'fixed','aspect_ratio':['1:1','9:16']}}))
+    Wallet(store).credit(uid,'seed',1000)
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,bot_flows_enabled=True)) as c:
+        yield store,uid,c
+
+def send(env,event):
+    store,_,c=env
+    response=c.post('/api/max/webhook',headers=H,json=event);assert response.status_code==200
+    if not response.json()['queued']:return None
+    with store.transaction() as s:return s.scalars(select(BotReply).order_by(BotReply.id.desc())).first().payload
+def choose(body,label):
+    return next(b['payload'] for row in body['attachments'][0]['payload']['buttons'] for b in row if b['text']==label)
+
+def draft_to_quote(env):
+    start=send(env,message('/start'))
+    selected=send(env,callback(choose(start,'Фото')))
+    assert 'QA Image' in [b['text'] for row in selected['attachments'][0]['payload']['buttons'] for b in row]
+    options=send(env,callback(choose(selected,'QA Image')))
+    prompt=send(env,callback(choose(options,'9:16')))
+    assert 'Промпт: 0/10000' in prompt['text']
+    event=message('a'*3000)
+    first=send(env,event);assert '3000/10000' in first['text']
+    assert send(env,event) is None
+    second=send(env,message('b'*3000));assert '6001/10000' in second['text']
+    quoted=send(env,callback(choose(second,'Проверить цену')))
+    assert '1.00 кр.' in quoted['text']
+    return quoted
+
+def test_full_text_flow_replay_concurrency_and_private_status(env):
+    store,uid,c=env;quoted=draft_to_quote(env)
+    assert Wallet(store).balance(uid)==1000
+    confirm=callback(choose(quoted,'Запустить'))
+    # A separate actor may not act on this nonce.
+    other=send(env,callback(choose(quoted,'Запустить'),uid=2))
+    assert 'устарела' in other['text'] and Wallet(store).balance(uid)==1000
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results=list(pool.map(lambda _:c.post('/api/max/webhook',headers=H,json=confirm).json()['queued'],range(6)))
+    assert results.count(True)==1
+    assert Wallet(store).balance(uid)==900
+    with store.transaction() as s:
+        job=s.scalar(select(GenerationJob));assert job.payload['prompt']=='a'*3000+'\n'+'b'*3000 and job.payload['aspect_ratio']=='9:16'
+        assert s.scalar(select(func.count(GenerationJob.id)))==1
+        jid=job.id
+    assert 'не найдена' in send(env,message('/status '+str(jid),uid=2))['text']
+    assert 'в очереди' in send(env,message('/status '+str(jid)))['text']
+    # A newly minted callback ID for an old confirmation is also stale.
+    assert 'устарела' in send(env,callback(choose(quoted,'Запустить')))['text']
+    assert Wallet(store).balance(uid)==900
+
+def test_price_change_and_cancel_never_admit(env):
+    store,uid,c=env;quoted=draft_to_quote(env)
+    with store.transaction() as s:
+        model=s.get(CatalogModel,'qa-image');model.contract={**model.contract,'credits_minor':175,'credits':1.75};model.revision+=1
+    renewed=send(env,callback(choose(quoted,'Запустить')))
+    assert '1.75 кр.' in renewed['text']
+    assert Wallet(store).balance(uid)==1000
+    assert send(env,message('/cancel'))
+    assert 'устарела' in send(env,callback(choose(renewed,'Запустить')))['text']
+    with store.transaction() as s:assert s.scalar(select(func.count(GenerationJob.id)))==0
+
+def test_group_and_attachment_no_dispatch(env):
+    store,uid,c=env
+    assert send(env,message('/photo',chat_type='chat')) is None
+    assert send(env,callback('apix:menu:image',chat_type='chat')) is None
+    assert 'не использован' in send(env,message('caption',attachments=[{'type':'image','payload':{'url':'https://external.invalid/photo'}}]))['text']
+    with store.transaction() as s:assert s.scalar(select(func.count(GenerationJob.id)))==0
+
+def test_callback_answer_transport_no_retry_and_rate_limit(env):
+    store,uid,c=env
+    send(env,callback('apix:menu:home',cid='cb-test-1'));send(env,callback('apix:menu:balance',cid='cb-test-2'))
+    calls=[]
+    def handler(r):
+        calls.append(r)
+        assert r.url.host=='platform-api2.max.ru' and r.url.path=='/answers'
+        assert r.url.params['callback_id']=='cb-test-1' and 'user_id' not in r.url.params
+        assert r.headers['Authorization']=='synthetic'
+        return httpx.Response(200,json={'success':True})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        assert drain_once(store,client,token='synthetic',enabled=True)=='sent'
+        assert drain_once(store,client,token='synthetic',enabled=True)=='rate_limited'
+    assert len(calls)==1

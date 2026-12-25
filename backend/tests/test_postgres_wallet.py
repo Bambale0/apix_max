@@ -172,3 +172,34 @@ def test_pg_sponsored_quota_serializes_all_users(monkeypatch):
     assert all(sum(a==u and job is not None for a,job in results)<=2 for u in users)
     with store.transaction() as s:assert s.scalar(select(func.count(WalletReservation.id)).where(WalletReservation.user_id.in_(users)))==0
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_bot_callback_atomic_confirmation(monkeypatch):
+    from apix_max.bot import Command
+    from apix_max.bot_flow import BotFlow
+    from apix_max.generation import GenerationService
+    from apix_max.db import CatalogModel,BotFlowState,GenerationJob
+    from sqlalchemy import select,func
+    import time
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);key='qa-bot-'+uuid.uuid4().hex;identity=Identity(uuid.uuid4().int % (2**62)+1,'QA','',None,'ru')
+    flow=BotFlow(store,GenerationService(store,enabled=True),'test_max_bot')
+    nonce=uuid.uuid4().hex[:16]
+    with store.transaction() as s:
+        uid=store.get_or_create(s,identity).id
+        s.add(CatalogModel(key=key,kind='image',enabled=True,revision=1,contract={'display_name':'QA','credits_minor':100,'credits':1,
+            'generation':{'verified':True,'modes':['text'],'counts':[1],'max_prompt':1000,'max_refs':0,'reference_kinds':[],'pricing':'fixed'}}))
+        from datetime import datetime,timezone
+        s.add(BotFlowState(user_id=uid,updated_at=datetime.now(timezone.utc),data={'step':'confirm','nonce':nonce,'kind':'image','model':key,'label':'QA','max_prompt':1000,'prompt':'synthetic','params':{'count':1},'quote':{'revision':1,'minor':100,'can_run':True,'request_key':'qa-bot:'+uuid.uuid4().hex,'issued':int(time.time())}}))
+    wallet=Wallet(store);wallet.credit(uid,'seed',100)
+    event=Command(uuid.uuid4().hex*2,identity,'callback','apix:'+nonce+':confirm','cb-qa',int(time.time()*1000))
+    def attempt(_):
+        with store.transaction() as s:return flow.process(s,s.get(User,uid),event)
+    with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(attempt,range(8)))
+    assert results.count(True)==1
+    assert wallet.balance(uid)==0
+    with store.transaction() as s:assert s.scalar(select(func.count(GenerationJob.id)).where(GenerationJob.user_id==uid))==1
+    store.engine.dispose()
