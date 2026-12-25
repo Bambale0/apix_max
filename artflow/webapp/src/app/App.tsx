@@ -31,7 +31,7 @@ import { MusicSunoPanel } from "@/features/services-screen";
 import { LilacHome, LilacCreate, LilacIdeas } from "@/features/lilac/home-screen";
 import { LilacModels } from "@/features/lilac/models-screen";
 import { LilacLibrary, type LibraryPrompt } from "@/features/lilac/library-screen";
-import { LilacAssistant } from "@/features/lilac/assistant-screen";
+import { NativeTextPanel } from "@/features/lilac/native-text-panel";
 import { LilacHelp, LilacBilling } from "@/features/lilac/account-screens";
 import { LilacOwner } from "@/features/lilac/owner-screen";
 import { LilacAdminSystemPanel } from "@/features/lilac/admin/system-panel";
@@ -1423,6 +1423,20 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     }
     setActiveTab(tab);
   };
+  const nativeTextTask=(task:GenerationTask)=>{
+    if(latestActor.current!==data.user.id)return;
+    setData(current=>current?.user.id===data.user.id?{...current,recentTasks:[task,...current.recentTasks.filter(row=>row.id!==task.id)]}:current);
+    if(task.status==="pending"||task.status==="done"||task.status==="failed")void refreshCore();
+  };
+  const useNativeText=(kind:"image"|"video",prompt:string)=>{
+    if(latestActor.current!==data.user.id)return;
+    const draft=kind==="image"?imageDraft:videoDraft;
+    if(hasDraftInput(draft)||draft.promptId!==null||submitting||photoQueue.hasPending()||videoUploadingKind||referenceUploadingKind){
+      toast.info("Сначала завершите текущую работу. Промпт анализа сохранён в истории.");return;
+    }
+    patchDraft(kind,current=>({...current,prompt,promptId:null,sourceTitle:""}));setActiveTab(kind==="image"?"photo":"video");
+  };
+  const nativeTextPanel=(mode:"assistant"|"photo"|"video")=>api?<NativeTextPanel key={`${data.user.id}:${mode}`} api={api} actor={data.user.id} mode={mode} onTask={nativeTextTask} onBalance={()=>{if(latestActor.current===data.user.id)setBalanceOpen(true);}} onUse={mode==="assistant"?undefined:prompt=>useNativeText(mode==="photo"?"image":"video",prompt)}/>:null;
   const studioWorks = <>{lilac && api && <LilacImageSeries key={data.user.id} api={api} models={data.imageModels} onContinue={series => {
         if (photoQueue.hasPending()) { toast.info("Дождитесь завершения загрузки фото."); return; }
         const model = data.imageModels.find(row => row.key === series.model);
@@ -1440,7 +1454,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       }} />;
       if (activeTab === "create") return <LilacCreate onNavigate={navigateStudio} />;
       if (activeTab === "ideas") return <><LilacIdeas onNavigate={setActiveTab} />{data.user.trend_manager&&<NativeTrendManager api={api} imageModels={data.imageModels} videoModels={data.videoModels} onChanged={()=>void loadTrends()}/>}</>;
-      if (activeTab === "assistant") return <LilacAssistant messages={assistantMessages} busy={assistantBusy} onSend={message => void sendAssistant(message)} />;
+      if (activeTab === "assistant") return <div className="lilac-page">{nativeTextPanel("assistant")}</div>;
       if (activeTab === "music") return <div className="lilac-page"><header className="lilac-title"><p>Музыка и собственные голоса</p><h1>Создать музыку</h1><span>Выберите модель, опишите звучание и проверьте стоимость.</span></header><MusicSunoPanel key={data.user.id} balanceCredits={data.user.credits} audioToolsApi={api} initialModel={musicModel} initialPrompt={musicPrompt} onInitialPromptConsumed={consumeMusicPrompt} onBalanceOpen={() => { if (latestActor.current === data.user.id) setBalanceOpen(true); }} onCreated={task => { if (latestActor.current !== data.user.id) return; setData(current => current ? { ...current, recentTasks: [task, ...current.recentTasks.filter(row => row.id !== task.id)] } : current); openTask(task); void refreshCore(); }} /></div>;
       if (activeTab === "models") return <LilacModels api={api} imageModels={data.imageModels} videoModels={data.videoModels} onSelect={(model, kind) => {
         if (photoQueue.hasPending() || referenceUploadingKind || videoUploadingKind || submitting) { toast.info("Дождитесь завершения текущей операции."); return; }
@@ -1542,7 +1556,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       return <TrendsScreen items={data.trends} filter={trendsFilter} loading={trendsLoading} preparingId={preparingTrendId} onFilterChange={setTrendsFilter} onRefresh={() => void loadTrends()} onPrepare={(trend) => void prepareTrend(trend)} />;
     }
     if (activeTab === "services") {
-      return <ServicesScreen lilac={lilac} onBalanceOpen={() => { if (latestActor.current === data.user.id) setBalanceOpen(true); }} messages={assistantMessages} assistantBusy={assistantBusy} photoPromptBusy={photoPromptBusy} photoPromptResult={photoPromptResult} videoPromptBusy={videoPromptBusy} videoPromptResult={videoPromptResult} onAssistantSend={(message) => void sendAssistant(message)} onPhotoPrompt={(file) => void createPhotoPrompt(file)} onVideoPrompt={(file) => void createVideoPrompt(file)} onUsePrompt={(prompt) => { setImageDraft((current) => ({ ...current, prompt, promptId: null, sourceTitle: "" })); setActiveTab("photo"); }} onUseVideoPrompt={(prompt) => { setVideoDraft((current) => ({ ...current, prompt, promptId: null, sourceTitle: "" })); setActiveTab("video"); }} onNavigate={setActiveTab} />;
+      return <ServicesScreen nativeText={api?<>{!lilac&&nativeTextPanel("assistant")}{nativeTextPanel("photo")}{nativeTextPanel("video")}</>:undefined} lilac={lilac} onBalanceOpen={() => { if (latestActor.current === data.user.id) setBalanceOpen(true); }} messages={assistantMessages} assistantBusy={assistantBusy} photoPromptBusy={photoPromptBusy} photoPromptResult={photoPromptResult} videoPromptBusy={videoPromptBusy} videoPromptResult={videoPromptResult} onAssistantSend={(message) => void sendAssistant(message)} onPhotoPrompt={(file) => void createPhotoPrompt(file)} onVideoPrompt={(file) => void createVideoPrompt(file)} onUsePrompt={(prompt) => { setImageDraft((current) => ({ ...current, prompt, promptId: null, sourceTitle: "" })); setActiveTab("photo"); }} onUseVideoPrompt={(prompt) => { setVideoDraft((current) => ({ ...current, prompt, promptId: null, sourceTitle: "" })); setActiveTab("video"); }} onNavigate={setActiveTab} />;
     }
     if (activeTab === "settings") {
       return <SettingsScreen previewEnabled={ux2} onPreviewChange={changePreview} user={data.user} busy={languageBusy} onLanguageChange={(language) => void changeLanguage(language)} onResetApp={() => void initialize()} />;

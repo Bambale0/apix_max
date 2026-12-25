@@ -81,3 +81,13 @@ test("native HappyWan uses ordered private typed material groups and exact measu
  assert.throws(()=>nativeHappyWanInput(options,"test",{...model,max_refs:2},"https://app.example"),/число/);
  assert.deepEqual(nativeHappyWanInput({...options,scenario:"text"},"test",model,"https://app.example").reference_ids,[]);
 });
+
+test("zero credit intent allowed only for sponsored assistant or analysis",async()=>{
+ const {deps}=fixture();const free={...quote,cost_minor:0,cost_credits:0,balance_credits:0};
+ let posts=0;const transport={lookup:async()=>null,submit:async(body:any)=>{posts++;assert.equal(body.quoted_minor,0);return task;}};
+ await assert.rejects(submitNativeIntent(1,"image",input,free,transport,deps));
+ assert.equal(posts,0);
+ assert.equal(await submitNativeIntent(1,"assistant",input,free,transport,deps),task);
+ assert.equal(await submitNativeIntent(1,"analysis",input,free,transport,deps),task);
+ assert.equal(posts,2);
+});

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bot, Camera, Film, Headphones, ImageIcon, LifeBuoy, Music2, RefreshCw, Send, Sparkles, Upload, Users } from "lucide-react";
 import { toast } from "sonner";
 
@@ -23,6 +23,7 @@ import { creditErrorToast } from "@/lib/credit-error-toast";
 
 interface ServicesScreenProps {
   onBalanceOpen?: () => void;
+  nativeText?: ReactNode;
   lilac?: boolean;
   messages: AssistantMessage[];
   assistantBusy: boolean;
@@ -80,6 +81,7 @@ async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 function ServicesScreen({
   onBalanceOpen,
+  nativeText,
   lilac = false,
   messages,
   assistantBusy,
@@ -189,6 +191,7 @@ function ServicesScreen({
 
       <div className={lilac ? "grid gap-2.5" : "grid gap-2.5 xl:grid-cols-[minmax(0,1fr)_minmax(320px,0.85fr)]"}>
         <section className="grid gap-2.5 lg:grid-cols-2">
+          {nativeText ?? <>
           {!lilac && <Card>
             <CardHeader className="pb-2">
               <div className="flex items-center justify-between gap-2">
@@ -336,6 +339,7 @@ function ServicesScreen({
               </details>
             </CardContent>
           </Card>
+          </>}
         </section>
 
         {!lilac && <MusicSunoPanel onBalanceOpen={onBalanceOpen} />}
