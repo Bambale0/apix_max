@@ -219,6 +219,8 @@ class ReferralAccount(Base):
     user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
     code:Mapped[str]=mapped_column(String(32),unique=True,nullable=False)
     balance_minor:Mapped[int]=mapped_column(BigInteger,nullable=False,default=0)
+    held_minor:Mapped[int]=mapped_column(BigInteger,nullable=False,default=0,server_default=text("0"))
+    debt_minor:Mapped[int]=mapped_column(BigInteger,nullable=False,default=0,server_default=text("0"))
     created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
@@ -283,6 +285,53 @@ class ReferralPolicyChange(Base):
     before:Mapped[dict]=mapped_column(JSON,nullable=False)
     after:Mapped[dict]=mapped_column(JSON,nullable=False)
     created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class ReferralCashout(Base):
+    __tablename__="max_referral_cashouts"
+    __table_args__=(
+        UniqueConstraint("user_id","request_key",name="uq_max_referral_cashout_intent"),
+        Index("uq_max_referral_active_withdrawal","user_id",unique=True,postgresql_where=text("active"),sqlite_where=text("active")),
+        CheckConstraint("amount_minor > 0 AND kind IN ('exchange','withdrawal')",name="ck_max_referral_cashout_kind"),
+        CheckConstraint("(kind='exchange' AND status='exchanged' AND NOT active) OR (kind='withdrawal' AND ((status IN ('requested','approved') AND active) OR (status IN ('cancelled','rejected') AND NOT active)))",name="ck_max_referral_cashout_state"),
+    )
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    fingerprint:Mapped[str]=mapped_column(String(64),nullable=False)
+    kind:Mapped[str]=mapped_column(String(16),nullable=False)
+    status:Mapped[str]=mapped_column(String(16),nullable=False)
+    active:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    version:Mapped[int]=mapped_column(Integer,nullable=False)
+    policy_revision:Mapped[int]=mapped_column(Integer,nullable=False)
+    amount_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    credits_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    rate_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    destination_method:Mapped[str|None]=mapped_column(String(16),nullable=True)
+    destination_tail:Mapped[str|None]=mapped_column(String(4),nullable=True)
+    reviewer_id:Mapped[int|None]=mapped_column(ForeignKey("max_users.id"),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class ReferralCashoutEvent(Base):
+    __tablename__="max_referral_cashout_events"
+    __table_args__=(UniqueConstraint("cashout_id","action",name="uq_max_referral_cashout_action"),)
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    cashout_id:Mapped[str]=mapped_column(ForeignKey("max_referral_cashouts.id"),nullable=False,index=True)
+    actor_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False)
+    action:Mapped[str]=mapped_column(String(16),nullable=False)
+    status:Mapped[str]=mapped_column(String(16),nullable=False)
+    amount_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    balance_after_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    held_after_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    debt_after_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class ReferralPayoutReviewer(Base):
+    __tablename__="max_referral_payout_reviewers"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
 
 
 class CatalogAdmin(Base):

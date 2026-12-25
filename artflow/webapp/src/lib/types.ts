@@ -29,6 +29,8 @@ export type AppLanguage = "ru" | "en";
 export interface UserProfile {
   native_referrals_enabled?:boolean;
   referral_admin?:boolean;
+  referral_cashouts_enabled?:boolean;
+  referral_payout_reviewer?:boolean;
   payment_admin?:boolean;
   tbank_payment_admin?:boolean;
   trend_manager?:boolean;

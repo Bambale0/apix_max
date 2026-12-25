@@ -515,5 +515,37 @@ test("MAX partner cabinet uses native signed account links and does not promise 
   await expect(page.getByLabel("Ссылка бота")).toHaveValue("https://max.ru/test_max_bot?start=ref_"+code);
   await expect(page.getByLabel("Ссылка студии")).toHaveValue("https://max.ru/test_max_bot?startapp=ref_"+code);
   await expect(page.getByText("Вывод и обмен пока закрыты.")).toBeVisible();
-  expect(partnerCalls).toEqual(["/api/v1/referrals/native"]);
+  expect(partnerCalls).toEqual(["/api/v1/referrals/native","/api/v1/referrals/operations/history"]);
+});
+
+test("MAX referral exchange requires exact quote and explicit confirmation",async({page})=>{
+  const code="abcdefghijklmnop",posts:any[]=[];
+  const id="00000000-0000-4000-8000-000000000044";
+  const operation={id,kind:"exchange",status:"exchanged",active:false,version:1,amount_minor:10000,credits_minor:1000,rate_minor:1000,created_at:new Date().toISOString()};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/**",async route=>{
+    const routePath=new URL(route.request().url()).pathname;
+    if(routePath==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(routePath==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    if(routePath==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false,native_referrals_enabled:true,referral_admin:false,referral_cashouts_enabled:true}});
+    if(routePath==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(routePath==="/api/v1/referrals/native")return route.fulfill({json:{enabled:true,commissions_enabled:true,code,bot_link:"https://max.ru/test_max_bot?start=ref_"+code,miniapp_link:null,counts:{l1:1,l2:0,l3:0},policy:{revision:1,enabled:true,l1_bps:4000,l2_bps:700,l3_bps:300,first_bonus_minor:300},balance_minor:posts.length?190000:200000,available_minor:posts.length?190000:200000,held_minor:0,debt_minor:0,earned_minor:200000,ledger:[],cashouts_enabled:true}});
+    if(routePath==="/api/v1/referrals/operations/history")return route.fulfill({json:posts.length?[operation]:[]});
+    if(routePath==="/api/v1/referrals/operations/quote")return route.fulfill({json:{kind:"exchange",amount_minor:10000,credits_minor:1000,rate_minor:1000,revision:1,minimum_minor:10000,available_minor:200000,can_submit:true}});
+    if(routePath==="/api/v1/referrals/operations"){posts.push(route.request().postDataJSON());return route.fulfill({status:202,json:operation});}
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/");const nav=page.getByRole("navigation",{name:"Основная навигация"});
+  await expect(nav).toBeVisible({timeout:15000});
+  await nav.getByRole("tab",{name:"Профиль"}).click();
+  await page.getByRole("button",{name:"Партнёрский кабинет"}).click();
+  await page.getByLabel("Сумма, ₽").fill("100");
+  await page.getByRole("button",{name:"Проверить условия"}).click();
+  await expect(page.getByText("100 ₽ → 10 💋",{exact:true})).toBeVisible();
+  expect(posts).toHaveLength(0);
+  await page.getByRole("button",{name:"Подтвердить обмен"}).click();
+  await expect(page.getByText("100 ₽ · Кредиты начислены",{exact:true})).toBeVisible();
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({kind:"exchange",amount_minor:10000,quoted_credits_minor:1000,expected_revision:1});
 });

@@ -3,7 +3,7 @@ from datetime import datetime,timezone
 from decimal import Decimal,ROUND_HALF_EVEN
 import re
 import secrets
-from sqlalchemy import select,update,func
+from sqlalchemy import select,update,func,case
 from pydantic import BaseModel,ConfigDict,Field
 from .db import (User,ReferralAccount,ReferralLineage,ReferralPolicy,ReferralCommission,ReferralFirstReward,
                  ReferralAdminRole,ReferralPolicyChange,PaymentInvoice)
@@ -123,8 +123,10 @@ class ReferralService:
                 ).on_conflict_do_nothing(index_elements=[ReferralCommission.invoice_id,ReferralCommission.level,ReferralCommission.recipient_id,ReferralCommission.event])
             entry=s.scalar(claim.returning(ReferralCommission.id))
             if entry is None:continue
+            net=case((ReferralAccount.debt_minor>=amount,0),else_=amount-ReferralAccount.debt_minor)
+            debt=case((ReferralAccount.debt_minor>=amount,ReferralAccount.debt_minor-amount),else_=0)
             balance=s.scalar(update(ReferralAccount).where(ReferralAccount.user_id==recipient,ReferralAccount.balance_minor<=LIMIT-amount)
-                .values(balance_minor=ReferralAccount.balance_minor+amount).returning(ReferralAccount.balance_minor))
+                .values(balance_minor=ReferralAccount.balance_minor+net,debt_minor=debt).execution_options(synchronize_session=False).returning(ReferralAccount.balance_minor))
             if balance is None:raise ReferralConflict("Referral account balance limit")
             s.get(ReferralCommission,entry).balance_after_minor=balance
         bonus=snap["first_bonus_minor"]
@@ -146,7 +148,7 @@ class ReferralService:
         base="https://max.ru/"+self.username if re.fullmatch(r"[A-Za-z0-9_]{3,64}",self.username or "") else ""
         return {"enabled":True,"commissions_enabled":active,"code":account.code,"bot_link":base+"?start=ref_"+account.code if base else None,
             "miniapp_link":base+"?startapp=ref_"+account.code if base else None,"counts":counts,
-            "policy":policy if active else None,"balance_minor":account.balance_minor,"earned_minor":total,
+            "policy":policy if active else None,"balance_minor":account.balance_minor,"available_minor":account.balance_minor if account.debt_minor==0 else 0,"held_minor":account.held_minor,"debt_minor":account.debt_minor,"earned_minor":total,
             "ledger":[{"id":r.id,"invoice_id":r.invoice_id,"level":r.level,"rate_bps":r.rate_bps,"payment_minor":r.payment_minor,
                 "amount_minor":r.amount_minor,"event":r.event,"created_at":r.created_at.isoformat()} for r in rows]}
 
