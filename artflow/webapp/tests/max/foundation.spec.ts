@@ -81,7 +81,7 @@ test("native image studio uses a server-confirmed intent, not the legacy submiss
   await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
   await page.getByRole("button",{name:"Создать фото — главный сценарий"}).click();
   await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Synthetic QA prompt");
-  await page.getByRole("button",{name:"Создать",exact:true}).click();
+  await page.getByRole("complementary").getByRole("button",{name:"Создать",exact:true}).click();
   await expect.poll(()=>submitted.length).toBe(1);
   expect(submitted[0]).toMatchObject({model:model.key,prompt:"Synthetic QA prompt",quoted_minor:100,quote_revision:1,mode:"text",reference_ids:[]});
   expect(submitted[0].request_key).toMatch(/^[a-f0-9-]{36}$/);
