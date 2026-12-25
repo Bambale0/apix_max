@@ -27,6 +27,8 @@ export type GenerationStatus = "pending" | "processing" | "done" | "failed" | st
 export type AppLanguage = "ru" | "en";
 
 export interface UserProfile {
+  native_referrals_enabled?:boolean;
+  referral_admin?:boolean;
   payment_admin?:boolean;
   tbank_payment_admin?:boolean;
   trend_manager?:boolean;

@@ -198,6 +198,7 @@ class PaymentInvoice(Base):
     provider: Mapped[str] = mapped_column(String(24), nullable=False)
     merchant_ref: Mapped[str] = mapped_column(String(64), nullable=False)
     provider_context: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    referral_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     offer_id: Mapped[str] = mapped_column(String(36), nullable=False)
     product_name: Mapped[str] = mapped_column(String(256), nullable=False)
     offer_name: Mapped[str] = mapped_column(String(256), nullable=False)
@@ -211,6 +212,77 @@ class PaymentInvoice(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     next_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ReferralAccount(Base):
+    __tablename__="max_referral_accounts"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    code:Mapped[str]=mapped_column(String(32),unique=True,nullable=False)
+    balance_minor:Mapped[int]=mapped_column(BigInteger,nullable=False,default=0)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class ReferralLineage(Base):
+    __tablename__="max_referral_lineage"
+    __table_args__=(CheckConstraint("user_id != l1_id AND (l2_id IS NULL OR (user_id != l2_id AND l1_id != l2_id)) AND (l3_id IS NULL OR (l2_id IS NOT NULL AND user_id != l3_id AND l1_id != l3_id AND l2_id != l3_id))",name="ck_max_referral_acyclic"),)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    l1_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    l2_id:Mapped[int|None]=mapped_column(ForeignKey("max_users.id"),nullable=True,index=True)
+    l3_id:Mapped[int|None]=mapped_column(ForeignKey("max_users.id"),nullable=True,index=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class ReferralPolicy(Base):
+    __tablename__="max_referral_policy"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    revision:Mapped[int]=mapped_column(Integer,nullable=False)
+    enabled:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    l1_bps:Mapped[int]=mapped_column(Integer,nullable=False)
+    l2_bps:Mapped[int]=mapped_column(Integer,nullable=False)
+    l3_bps:Mapped[int]=mapped_column(Integer,nullable=False)
+    first_bonus_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    withdraw_min_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    exchange_min_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    exchange_rate_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+
+
+class ReferralCommission(Base):
+    __tablename__="max_referral_commissions"
+    __table_args__=(UniqueConstraint("invoice_id","level","recipient_id","event",name="uq_max_referral_commission_event"),)
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    invoice_id:Mapped[str]=mapped_column(ForeignKey("max_payment_invoices.id"),nullable=False)
+    payer_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False)
+    recipient_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    level:Mapped[int]=mapped_column(Integer,nullable=False)
+    rate_bps:Mapped[int]=mapped_column(Integer,nullable=False)
+    payment_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    amount_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    balance_after_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    event:Mapped[str]=mapped_column(String(16),nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class ReferralFirstReward(Base):
+    __tablename__="max_referral_first_rewards"
+    payer_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    invoice_id:Mapped[str]=mapped_column(ForeignKey("max_payment_invoices.id"),nullable=False,unique=True)
+    recipient_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    credits_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class ReferralAdminRole(Base):
+    __tablename__="max_referral_admins"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+
+
+class ReferralPolicyChange(Base):
+    __tablename__="max_referral_policy_changes"
+    revision:Mapped[int]=mapped_column(Integer,primary_key=True)
+    admin_user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False)
+    before:Mapped[dict]=mapped_column(JSON,nullable=False)
+    after:Mapped[dict]=mapped_column(JSON,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
 class CatalogAdmin(Base):
@@ -386,13 +458,13 @@ class Store:
         with self.sessions.begin() as session:
             yield session
 
-    def get_or_create(self, session: Session, identity: Identity) -> User:
+    def get_or_create(self, session: Session, identity: Identity, *, referral_enabled=False) -> User:
         stmt = self.insert(User).values(
             max_user_id=identity.max_user_id, chat_id=identity.chat_id,
             first_name=identity.first_name, last_name=identity.last_name,
             username=identity.username, language=identity.language, credits_minor=0,
         ).on_conflict_do_nothing(index_elements=[User.max_user_id])
-        session.execute(stmt)
+        created=session.scalar(stmt.returning(User.id)) is not None
         user = session.scalar(select(User).where(User.max_user_id == identity.max_user_id))
         if user is None:
             raise RuntimeError("Account creation failed")
@@ -400,6 +472,9 @@ class Store:
         # saved language preferences or private chat with missing signed values.
         if identity.chat_id is not None:
             user.chat_id = identity.chat_id
+        if created and referral_enabled:
+            from .referrals import ReferralService
+            ReferralService(self,enabled=True).attribute_in(session,user.id,identity.start_param)
         return user
 
     def queue_reply(self, session: Session, event_key: str, user: User, payload: dict) -> bool:

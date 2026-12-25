@@ -13,6 +13,7 @@ from .db import CreditPlan, PaymentBinding, PaymentInvoice, User
 from .wallet import Wallet, validate_key, validate_amount
 from .payment_runtime import checkout_url
 from . import tbank_contract as tb
+from .referrals import ReferralService
 
 PROVIDER = "lava"
 TTL = timedelta(minutes=30)
@@ -81,13 +82,14 @@ class PaymentSubmit(PaymentQuote):
 
 
 class PaymentService:
-    def __init__(self,store,*,enabled=False,merchant_ref=None,checkout_hosts=None,provider=PROVIDER,provider_context=None):
+    def __init__(self,store,*,enabled=False,merchant_ref=None,checkout_hosts=None,provider=PROVIDER,provider_context=None,referral_commissions_enabled=False):
         self.store=store
         self.wallet=Wallet(store)
         self.merchant_ref=merchant_ref
         self.checkout_hosts=checkout_hosts
         self.provider=provider
         self.provider_context=provider_context
+        self.referrals=ReferralService(store,enabled=referral_commissions_enabled,commissions_enabled=referral_commissions_enabled)
         self.enabled=bool(enabled and merchant_ref and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}",merchant_ref)
             and (provider==PROVIDER or provider==tb.TBANK and tb.context_valid(provider_context)))
 
@@ -186,7 +188,7 @@ class PaymentService:
         stamp=now();invoice_id=str(uuid4())
         claim=self.store.insert(PaymentInvoice).values(id=invoice_id,user_id=user_id,request_key=data.request_key,fingerprint=fingerprint,
             plan_key=plan.key,label=plan.label,credits_minor=plan.credits_minor,price_rub_minor=plan.price_rub_minor,provider=binding.provider,
-            merchant_ref=binding.merchant_ref,provider_context=self.provider_context if self.provider==tb.TBANK else None,offer_id=binding.offer_id,product_name=binding.product_name,offer_name=binding.offer_name,email=email,email_hash=email_hash,
+            merchant_ref=binding.merchant_ref,provider_context=self.provider_context if self.provider==tb.TBANK else None,referral_snapshot=self.referrals.snapshot_in(s,user_id),offer_id=binding.offer_id,product_name=binding.product_name,offer_name=binding.offer_name,email=email,email_hash=email_hash,
             status="pending_create",active=True,created_at=stamp,expires_at=stamp+TTL,next_at=stamp).on_conflict_do_nothing()
         inserted=s.scalar(claim.returning(PaymentInvoice.id))
         if inserted:return self.view(s.get(PaymentInvoice,invoice_id))
@@ -276,8 +278,11 @@ class PaymentService:
             exact=tb.amount_matches(current,proof) if self.provider==tb.TBANK else exact_amount(current,proof)
             valid_nonpaid=exact or (self.provider==PROVIDER and proof.get("receipt") is None)
             if status=="COMPLETED" and exact:
+                self.referrals.lock_in(s,current)
                 self.wallet.credit_in(s,current.user_id,"payment:"+current.id,current.credits_minor)
                 current.status="paid";current.paid_at=now();current.active=False;current.checkout_url=None;current.email=None
+                # Accepted snapshot is settled with the exact receipt, even if future admissions are paused.
+                self.referrals.settle_in(s,current)
             elif status=="FAILED" and valid_nonpaid:
                 current.status="failed";current.active=False;current.checkout_url=None;current.email=None
             elif status in ("NEW","IN_PROGRESS") and valid_nonpaid:
