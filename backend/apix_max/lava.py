@@ -2,9 +2,9 @@
 from datetime import timedelta
 from decimal import Decimal
 import json
-from urllib.parse import urlsplit
 import httpx
 from .payments import exact_amount, receipt_identity, uuid_string, utc, now
+from .payment_runtime import checkout_url
 
 BASE="https://gate.lava.top"
 
@@ -33,13 +33,7 @@ class LavaAdapter:
             return None
 
     def _checkout(self,value):
-        if not isinstance(value,str) or len(value)>2048 or any(ord(c)<33 for c in value) or "\\" in value:return None
-        try:
-            url=urlsplit(value)
-            if url.scheme=="https" and url.hostname in self.hosts and url.netloc==url.hostname and url.path and not url.fragment:
-                return value
-        except ValueError:pass
-        return None
+        return checkout_url(value,self.hosts)
 
     def create(self,row):
         if not self.enabled or row.merchant_ref!=self.merchant_ref:return None,None

@@ -145,6 +145,7 @@ class CreditPlan(Base):
     price_rub_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     position: Mapped[int] = mapped_column(Integer, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
 
 
 class PaymentBinding(Base):
@@ -157,6 +158,24 @@ class PaymentBinding(Base):
     offer_id: Mapped[str] = mapped_column(String(36), nullable=False)
     product_name: Mapped[str] = mapped_column(String(256), nullable=False)
     offer_name: Mapped[str] = mapped_column(String(256), nullable=False)
+
+
+class PaymentAdminRole(Base):
+    __tablename__ = "max_payment_admins"
+    user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"), primary_key=True)
+
+
+class PaymentConfigChange(Base):
+    __tablename__ = "max_payment_config_changes"
+    __table_args__ = (UniqueConstraint("plan_key","provider","revision",name="uq_payment_config_revision"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    plan_key: Mapped[str] = mapped_column(ForeignKey("max_credit_plans.key"), nullable=False)
+    provider: Mapped[str] = mapped_column(String(24), nullable=False)
+    admin_user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    before: Mapped[dict] = mapped_column(JSON, nullable=False)
+    after: Mapped[dict] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class PaymentInvoice(Base):
@@ -345,7 +364,7 @@ class Store:
     def __init__(self, database_url: str):
         if not database_url or not database_url.startswith(("sqlite://", "postgresql+psycopg://")):
             raise ValueError("A separate MAX database URL is required")
-        self.engine = create_engine(database_url, pool_pre_ping=True)
+        self.engine = create_engine(database_url, pool_pre_ping=True, hide_parameters=True)
         if self.engine.dialect.name == "sqlite":
             @event.listens_for(self.engine, "connect")
             def enable_foreign_keys(connection, _record):

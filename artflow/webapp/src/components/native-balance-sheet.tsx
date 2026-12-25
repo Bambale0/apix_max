@@ -8,8 +8,8 @@ import {readStudioActor} from "@/lib/studio-balance";
 import {checkoutLink,claimIntent,clearIntent,exactMoney,readIntent,readInvoice,readQuote,type PaymentInvoice,type PaymentQuote} from "@/lib/max-payments";
 import type {UserProfile} from "@/lib/types";
 const labels:Record<PaymentInvoice["status"],string>={pending_create:"Счёт в очереди на создание",creating:"Создаём счёт",awaiting_payment:"Ожидает оплаты",unknown_create:"Создание счёта проверяется. Не оплачивайте повторно.",unknown_payment:"Статус платежа проверяется. Не оплачивайте повторно.",paid:"Оплата подтверждена",failed:"Оплата не прошла",cancelled:"Счёт отменён",expired:"Неотправленный счёт просрочен"};
-type Props={open:boolean;user:UserProfile;api:MiniAppApi;onOpenChange:(open:boolean)=>void;onPaid:()=>void};
-export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid}:Props){
+type Props={open:boolean;user:UserProfile;api:MiniAppApi;onOpenChange:(open:boolean)=>void;onPaid:()=>void;onHistory:()=>void};
+export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid,onHistory}:Props){
   const actor=user.id;
   const [plans,setPlans]=useState<PaymentQuote[]>([]),[invoice,setInvoice]=useState<PaymentInvoice|null>(null);
   const [quote,setQuote]=useState<PaymentQuote|null>(null),[email,setEmail]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
@@ -91,6 +91,7 @@ export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid}:Props){
       {quote&&<section className="rounded-xl border p-3 grid gap-2"><h3 className="font-semibold">Подтвердите пополнение</h3><p>{exactMoney(quote.credits_minor)} 💋 за {exactMoney(quote.price_rub_minor)} ₽ · Карта / СБП</p><label htmlFor="max-payment-email">Email для чека</label><input id="max-payment-email" className="rounded-lg border bg-background p-2 text-base" type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} maxLength={254} disabled={busy}/><Button disabled={busy||!ready||!email.trim()} onClick={confirm}>Создать счёт на {exactMoney(quote.price_rub_minor)} ₽</Button><p className="text-xs text-muted-foreground">Оплата откроется только после отдельного нажатия. Баланс изменится после сверки платежа.</p></section>}
       </>}
       <Button variant="outline" disabled={busy} onClick={check}>Проверить оплату</Button>
+      <Button variant="outline" disabled={busy} onClick={()=>{if(safe())onHistory();}}>{user.payment_admin?"История платежей и настройки":"История платежей"}</Button>
       {error&&<p role="alert" className="text-sm break-words">{error}</p>}
     </div>
   </Sheet>;

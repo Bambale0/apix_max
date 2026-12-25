@@ -417,3 +417,42 @@ test("MAX native top-up requires price confirmation and recovers one admitted in
   await expect(page.getByText("Оплата подтверждена")).toBeVisible();expect(posts).toHaveLength(1);
   await expect.poll(()=>page.evaluate(()=>localStorage.getItem("apix:max:payment-intent:1"))).toBe(null);
 });
+
+test("MAX payment admin uses revised native package config and owner receipt history",async({page})=>{
+  const plans=[{plan_key:"credits_15",label:"мини",credits_minor:1500,price_rub_minor:15000,plan_revision:1,binding_revision:0,plan_enabled:false,binding_enabled:false,provider:"lava",merchant_ref:null,offer_id:null,product_name:null,offer_name:null}];
+  const patches:any[]=[];
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:15,language:"ru",miniapp_ux2_available:true,is_admin:false,payment_admin:true}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/payments/active")return route.fulfill({json:null});
+    if(path==="/api/v1/payments/history")return route.fulfill({json:[]});
+    if(path==="/api/v1/max-admin/payments")return route.fulfill({json:{merchant_ref:"synthetic",activation_allowed:false,plans}});
+    if(path==="/api/v1/max-admin/payments/credits_15"&&route.request().method()==="PATCH"){
+      const body=route.request().postDataJSON();patches.push(body);
+      return route.fulfill({json:{...plans[0],...body,plan_revision:2,binding_revision:1,merchant_ref:"synthetic"}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:"Баланс — Пополнить"}).click();
+  await page.getByRole("button",{name:"История платежей и настройки"}).click();
+  await expect(page.getByText("Платежей пока нет.",{exact:false})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Настройки пополнений MAX"})).toBeVisible();
+  await page.getByRole("button",{name:/мини · 150 ₽ · Выкл/}).click();
+  await page.getByLabel("Цена, ₽").fill("151,25");
+  await page.getByLabel("UUID предложения Lava.TOP").fill("00000000-0000-4000-8000-000000000022");
+  await page.getByLabel("Название продукта").fill("Synthetic product");
+  await page.getByLabel("Название предложения").fill("Synthetic offer");
+  await expect(page.getByRole("checkbox",{name:"Разрешить эту оплату"})).toBeDisabled();
+  await page.getByRole("button",{name:"Сохранить настройки"}).click();
+  await expect(page.getByText("Настройки сохранены.",{exact:false})).toBeVisible();
+  expect(patches).toHaveLength(1);
+  expect(patches[0]).toMatchObject({expected_plan_revision:1,expected_binding_revision:0,credits_minor:1500,price_rub_minor:15125,enabled:false});
+});

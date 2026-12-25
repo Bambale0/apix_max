@@ -7,12 +7,13 @@ from .library import LibraryService
 from .trends import TrendService
 from .generation import GenerationService
 from .model_registry import ModelRegistry
+from .payment_admin import PaymentAdmin
 from .text_candidates import stage_local as stage_text_local
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-text-contracts"])
+    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-text-contracts", "grant-local-payment-admin"])
     parser.add_argument("--max-user-id", type=int)
     parser.add_argument("--sponsored-actor-limit",type=int)
     parser.add_argument("--sponsored-global-limit",type=int)
@@ -40,6 +41,10 @@ def main():
             parser.error("Provide an existing synthetic MAX user ID")
         TrendService(store,GenerationService(store)).grant_local_manager(args.max_user_id)
         print("Local trend manager granted")
+    elif args.command == "grant-local-payment-admin":
+        if args.max_user_id is None:parser.error("Provide an existing synthetic MAX user ID")
+        PaymentAdmin(store).grant_local(args.max_user_id)
+        print("Local payment admin granted")
     elif args.command == "stage-local-model-contracts":
         if args.max_user_id is None:parser.error("Provide an existing synthetic catalog admin")
         print(ModelRegistry(store).stage_local(args.max_user_id))

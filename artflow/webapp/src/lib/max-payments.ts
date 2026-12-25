@@ -1,6 +1,6 @@
 export type PaymentQuote = {plan_key:string;provider:string;label:string;credits_minor:number;price_rub_minor:number;currency:"RUB";quote:string};
 export type InvoiceStatus = "pending_create"|"creating"|"awaiting_payment"|"unknown_create"|"unknown_payment"|"paid"|"failed"|"cancelled"|"expired";
-export type PaymentInvoice = {id:string;plan_key:string;label:string;provider:string;credits_minor:number;price_rub_minor:number;currency:"RUB";status:InvoiceStatus;active:boolean;expires_at:string;checkout_url:string|null;can_cancel:boolean};
+export type PaymentInvoice = {id:string;plan_key:string;label:string;provider:string;credits_minor:number;price_rub_minor:number;currency:"RUB";status:InvoiceStatus;active:boolean;created_at?:string;expires_at:string;checkout_url:string|null;can_cancel:boolean};
 const statuses:InvoiceStatus[]=["pending_create","creating","awaiting_payment","unknown_create","unknown_payment","paid","failed","cancelled","expired"];
 const terminal=["paid","failed","cancelled","expired"];
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;

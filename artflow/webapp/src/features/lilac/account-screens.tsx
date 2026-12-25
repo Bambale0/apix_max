@@ -5,6 +5,8 @@ import { MiniAppApi } from "@/lib/api";
 import { formatCredits, formatRelativeDate, safeExternalUrl } from "@/lib/utils";
 import { openExternalUrl } from "@/lib/max";
 import type { AppTab, UserProfile } from "@/lib/types";
+import {readInvoice,exactMoney,type PaymentInvoice} from "@/lib/max-payments";
+import {NativePaymentAdmin} from "./native-payment-admin";
 
 export function LilacHelp({ api, onNavigate }: { api: MiniAppApi; onNavigate: (tab: AppTab) => void }) {
   const [help, setHelp] = useState<{ text: string; links: Array<{ label: string; url: string }> } | null>(null), [error, setError] = useState("");
@@ -22,19 +24,20 @@ export function LilacHelp({ api, onNavigate }: { api: MiniAppApi; onNavigate: (t
   </div>;
 }
 
-interface Transaction { id: number; amount_rub: number; credits: number; provider: string; status: string; created_at: string; }
+
 export function LilacBilling({ api, user, onTopup }: { api: MiniAppApi; user: UserProfile; onTopup: () => void }) {
-  const [transactions, setTransactions] = useState<Transaction[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState("");
+  const [transactions, setTransactions] = useState<PaymentInvoice[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState("");
   const load = useCallback(async (signal?: AbortSignal) => {
     setLoading(true); setError("");
-    try { const result = await api.requestWeb<{ transactions: Transaction[] }>("/billing/transactions?limit=100", {}, signal); if (!signal?.aborted) setTransactions(Array.isArray(result.transactions) ? result.transactions : []); }
+    try { const result = await api.request<unknown>("/payments/history?limit=100",{cache:"no-store",redirect:"error"},signal); if (!Array.isArray(result)) throw Error("История платежей недоступна."); if (!signal?.aborted) setTransactions(result.map(readInvoice)); }
     catch (e) { if (!signal?.aborted) setError(e instanceof Error ? e.message : "Не удалось загрузить платежи"); }
     finally { if (!signal?.aborted) setLoading(false); }
-  }, [api]);
+  }, [api,user.id]);
   useEffect(() => { const controller = new AbortController(); void load(controller.signal); return () => controller.abort(); }, [load]);
   return <div className="lilac-page"><header className="lilac-title"><p>Кредиты и платежи</p><h1>Баланс</h1></header><section className="lilac-balance-card"><Wallet size={32} /><div><span>Доступно для создания</span><strong>{formatCredits(user.credits)} кредитов</strong></div><Button onClick={onTopup}>Пополнить баланс</Button></section>
     <div className="lilac-section-title"><h2>История платежей</h2><Button variant="ghost" size="icon" aria-label="Обновить платежи" disabled={loading} onClick={() => void load()}><RefreshCw className={loading ? "animate-spin" : ""} /></Button></div>
     <p className="lilac-note">Начисление проверяется автоматически. Итоговый баланс приходит с сервера.</p>
-    {loading ? <p role="status">Загружаем платежи…</p> : error ? <div className="lilac-panel" role="alert"><p>{error}</p><Button onClick={() => void load()}>Повторить</Button></div> : !transactions.length ? <div className="lilac-empty"><CreditCard /><p>Платежей пока нет. Выберите пакет, когда захотите пополнить баланс.</p></div> : transactions.map(tx => <article key={tx.id} className="lilac-row">{tx.status === "paid" ? <CheckCircle2 /> : <Clock />}<span><strong>{formatCredits(tx.credits)} кредитов · {formatCredits(tx.amount_rub)} ₽</strong><small>{({ paid: "Оплачено", pending: "Ожидаем оплату", refunded: "Возврат", failed: "Не оплачено" } as Record<string, string>)[tx.status] || tx.status} · {tx.provider} · {formatRelativeDate(tx.created_at)}</small></span></article>)}
+    {loading ? <p role="status">Загружаем платежи…</p> : error ? <div className="lilac-panel" role="alert"><p>{error}</p><Button onClick={() => void load()}>Повторить</Button></div> : !transactions.length ? <div className="lilac-empty"><CreditCard /><p>Платежей пока нет. Выберите пакет, когда захотите пополнить баланс.</p></div> : transactions.map(tx => <article key={tx.id} className="lilac-row">{tx.status === "paid" ? <CheckCircle2 /> : <Clock />}<span><strong>{exactMoney(tx.credits_minor)} кредитов · {exactMoney(tx.price_rub_minor)} ₽</strong><small>{({ paid: "Оплачено", pending_create: "В очереди", creating: "Создаётся", awaiting_payment: "Ожидаем оплату", unknown_create: "Сверяется создание", unknown_payment: "Сверяется оплата", cancelled: "Отменён", expired: "Просрочен", failed: "Не оплачено" } as Record<string, string>)[tx.status] || tx.status} · {tx.provider} · {tx.created_at?formatRelativeDate(tx.created_at):""}</small></span></article>)}
+    {user.payment_admin&&<NativePaymentAdmin key={user.id} api={api} actor={user.id}/>}
   </div>;
 }

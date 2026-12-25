@@ -1321,6 +1321,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         setActiveTab("photo");
       }} />}<WorksScreen tasks={data.recentTasks} models={[...data.imageModels, ...data.videoModels]} language={data.user.language} unavailable={data.historyUnavailable} refreshing={worksRefreshing} onOpenTask={openTask} onCreate={() => setActiveTab("create")} onRefresh={() => void refreshWorks()} /></>;
   const screen = (() => {
+    if (activeTab === "billing" && api) return <LilacBilling key={data.user.id} api={api} user={data.user} onTopup={() => setBalanceOpen(true)} />;
     if (lilac && api) {
       if (activeTab === "home") return <LilacHome api={api} winter={winter} data={data} drafts={[imageDraft, videoDraft, motionDraft]} onNavigate={navigateStudio} onResume={setActiveTab} onTask={openTask} onFeedItem={item => {
         if (latestActor.current !== data.user.id) return;
@@ -1372,7 +1373,6 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         if (alive()) { setMusicModel(prompt.model!); setMusicPrompt(prompt.prompt_text); setActiveTab("music"); }
       }} />;
       if (activeTab === "help") return <LilacHelp api={api} onNavigate={setActiveTab} />;
-      if (activeTab === "billing") return <LilacBilling api={api} user={data.user} onTopup={() => setBalanceOpen(true)} />;
       if (activeTab === "owner" && data.user.is_admin === true) return <LilacOwner key={data.user.id} api={api} ownerId={data.user.id} systemPanel={<LilacAdminSystemPanel api={api} ownerId={data.user.id} />} />;
       if (activeTab === "account") return <LilacAccountEditor key={data.user.id} api={api} ownerId={data.user.id} onSaved={() => void refreshCore()} />;
     }
@@ -1584,7 +1584,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         patchDraft(kind, current => ({ ...current, prompt: task.prompt!, promptId: null, sourceTitle: "" }));
         setTaskOpen(false); setActiveTab(kind === "image" ? "photo" : "video"); toast.info("Задание скопировано. Проверьте модель и исходные материалы перед запуском.");
       } : undefined} />
-      {api&&<NativeBalanceSheet key={data.user.id} open={balanceOpen} user={data.user} api={api} onOpenChange={setBalanceOpen} onPaid={()=>void refreshCore()}/>}
+      {api&&<NativeBalanceSheet key={data.user.id} open={balanceOpen} user={data.user} api={api} onOpenChange={setBalanceOpen} onPaid={()=>void refreshCore()} onHistory={()=>{setBalanceOpen(false);setActiveTab("billing");}}/>}
       <Sheet balanceUnavailableReason={submitting ? "Дождитесь проверки стоимости." : undefined} open={Boolean(videoConfirmation)} title="Стоимость видео" description="Проверьте стоимость перед запуском" onOpenChange={(open) => { if (!open) setVideoConfirmation(null); }} footer={
         <Button className="w-full" disabled={submitting || videoQuoteRefreshing || !videoConfirmation?.quote.can_run || videoConfirmation.quote.balance_credits < videoConfirmation.quote.cost_credits * videoConfirmation.count} onClick={() => { if (videoConfirmation) void submitGeneration(videoConfirmation.kind, videoConfirmation); }}>
           {submitting ? "Проверяем цену…" : `Запустить за ${(videoConfirmation?.quote.cost_credits || 0) * (videoConfirmation?.count || 1)} 💋`}
