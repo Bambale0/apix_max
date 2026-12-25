@@ -34,7 +34,7 @@ export function NativeRepeatSheet({api,actor,item,onClose,onTask,scenario="repea
         if(c.signal.aborted)return;
         if(recovered){if((scenario==="trend"?recovered.curated_trend_id:recovered.source_feed_gen_id)===item.id){try{localStorage.removeItem(draftKey);}catch{}}onTask(recovered);return;}
         const next=await api.repeatPlan(item.id,c.signal,scenario);
-        if(!Number.isSafeInteger(next.reference_count)||next.reference_count<0||next.reference_count>12||!["image","video"].includes(next.kind))throw new Error("Сценарий повтора недоступен.");
+        if(!Number.isSafeInteger(next.reference_count)||next.reference_count<0||next.reference_count>50||!["image","video"].includes(next.kind))throw new Error("Сценарий повтора недоступен.");
         const values=Array<string>(next.reference_count).fill("");
         try{
           const draft=JSON.parse(localStorage.getItem(draftKey)||"null");

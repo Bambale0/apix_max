@@ -9,9 +9,9 @@ import hashlib
 import json
 import uuid
 from typing import Literal, Protocol
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator, StrictInt
 from sqlalchemy import or_, select, update
-from .db import CatalogModel, GenerationJob, Store, User
+from .db import CatalogModel, GenerationJob, MediaObject, Store, User
 from .wallet import Wallet, validate_key, validate_amount, WalletConflict
 from .media import MediaStore, MediaError, MediaMissing, Output
 
@@ -34,14 +34,26 @@ class VerifiedModel(BaseModel):
     modes: list[Literal['text','image','video','audio']]
     counts: list[int]
     max_prompt: int = Field(ge=1,le=20000,strict=True)
-    max_refs: int = Field(ge=0,le=12,strict=True)
+    max_refs: int = Field(ge=0,le=50,strict=True)
     reference_kinds: list[Literal['image','video','audio','file']]
+    max_reference_bytes: int | None = Field(default=None,ge=1,le=256*1024*1024,strict=True)
     pricing: Literal['fixed','per_second']
     provider_route_version: str | None = Field(default=None,max_length=128)
     aspect_ratio: list[str] = Field(default_factory=list)
     quality: list[str] = Field(default_factory=list)
     resolution: list[str] = Field(default_factory=list)
     duration: list[int] = Field(default_factory=list)
+    quality_price_minor: dict[str,StrictInt] = Field(default_factory=dict)
+    resolution_price_minor: dict[str,StrictInt] = Field(default_factory=dict)
+
+    @model_validator(mode='after')
+    def tier_contract(self):
+        if self.quality_price_minor and self.resolution_price_minor:
+            raise ValueError('Ambiguous price dimensions')
+        for prices,options in ((self.quality_price_minor,self.quality),(self.resolution_price_minor,self.resolution)):
+            if prices and (set(prices)!=set(options) or any(type(v) is not int or not 1<=v<=10**12 for v in prices.values())):
+                raise ValueError('Incomplete tier prices')
+        return self
 
 class GenerationInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -54,7 +66,7 @@ class GenerationInput(BaseModel):
     quality: str | None = Field(default=None, max_length=32)
     resolution: str | None = Field(default=None, max_length=32)
     # Owner-owned opaque references only. The separate upload slice will bind them.
-    reference_ids: list[str] = Field(default_factory=list, max_length=12)
+    reference_ids: list[str] = Field(default_factory=list, max_length=50)
 
 class SubmitInput(GenerationInput):
     request_key: str = Field(min_length=1,max_length=128)
@@ -102,14 +114,22 @@ class GenerationService:
             if (choices and value not in choices) or (not choices and value is not None):
                 raise GenerationError('Неподдерживаемый параметр: '+name)
         ids=params.reference_ids
-        if len(ids)>config.get('max_refs',0) or (params.mode!='text' and not ids):
+        if len(ids)>config.get('max_refs',0) or (params.mode!='text' and not ids) or (params.mode=='text' and ids):
             raise GenerationError('Недопустимое число референсов')
-        for media_id in ids:
-            try: media=self.media.owned_in(s,user_id,media_id,'reference')
-            except MediaMissing as exc: raise GenerationError('Референс недоступен') from exc
-            if media.kind not in config.get('reference_kinds',[]):
-                raise GenerationError('Тип референса не поддерживается')
+        if ids:
+            rows={key:(kind,size) for key,kind,size in s.execute(select(MediaObject.id,MediaObject.kind,MediaObject.size_bytes).where(
+                MediaObject.id.in_(ids),MediaObject.user_id==user_id,MediaObject.purpose=='reference'))}
+            total=0
+            for media_id in ids:
+                if media_id not in rows:raise GenerationError('Референс недоступен')
+                media_kind,media_size=rows[media_id]
+                if media_kind not in config.get('reference_kinds',[]):raise GenerationError('Тип референса не поддерживается')
+                total+=media_size
+            if config['max_reference_bytes'] is not None and total>config['max_reference_bytes']:
+                raise GenerationError('Общий размер референсов превышает лимит')
         unit=model.contract.get('credits_minor')
+        if config['quality_price_minor']:unit=config['quality_price_minor'].get(params.quality)
+        if config['resolution_price_minor']:unit=config['resolution_price_minor'].get(params.resolution)
         try: validate_amount(unit)
         except ValueError as exc: raise GenerationDisabled('Стоимость неизвестна') from exc
         if config.get('pricing')=='fixed': cost=unit*params.count

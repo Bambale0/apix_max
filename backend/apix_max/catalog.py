@@ -1,8 +1,9 @@
 """Independent, disabled-by-default catalog and audited price configuration."""
 import json
 from pathlib import Path
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from sqlalchemy import select, update
+from .generation import VerifiedModel
 from .db import CatalogAdmin, CatalogCard, CatalogChange, CatalogModel, CreditPlan, Store, User
 
 SEED = Path(__file__).with_name('data') / 'catalog_seed.json'
@@ -25,6 +26,8 @@ class PriceChange(BaseModel):
     model_config=ConfigDict(extra='forbid')
     expected_revision: int=Field(ge=1,strict=True)
     credits_minor: int=Field(ge=0,le=10**12,strict=True)
+    quality_price_minor:dict[str,StrictInt]|None=None
+    resolution_price_minor:dict[str,StrictInt]|None=None
 
 class CatalogConflict(ValueError):
     pass
@@ -101,9 +104,24 @@ class Catalog:
             if row is None or row.revision!=change.expected_revision: raise CatalogConflict('Catalog changed or missing')
             before=dict(row.contract)
             after={**before,'credits_minor':change.credits_minor,'credits':change.credits_minor/100}
+            spec=before.get('generation')
+            if isinstance(spec,dict):
+                new_spec=dict(spec)
+                for dimension in ('quality_price_minor','resolution_price_minor'):
+                    former=spec.get(dimension) or {}
+                    proposed=getattr(change,dimension)
+                    if former and (proposed is None or set(proposed)!=set(former) or not proposed or min(proposed.values())!=change.credits_minor):
+                        raise CatalogConflict('Укажите все тарифы и минимальную цену')
+                    if not former and proposed is not None:raise CatalogConflict('Нет подтверждённого измерения тарифа')
+                    if former:new_spec[dimension]=proposed
+                try:VerifiedModel.model_validate(new_spec)
+                except ValueError as exc:raise CatalogConflict('Недопустимый тариф') from exc
+                after['generation']=new_spec
+            elif change.quality_price_minor is not None or change.resolution_price_minor is not None:
+                raise CatalogConflict('Контракт не подтверждён')
             revision=row.revision+1
             result=s.scalar(update(CatalogModel).where(CatalogModel.key==key,CatalogModel.revision==change.expected_revision)
                          .values(contract=after,revision=revision).returning(CatalogModel.key))
             if result is None: raise CatalogConflict('Catalog changed')
             s.add(CatalogChange(model_key=key,admin_user_id=actor_id,revision=revision,before=before,after=after))
-            return {'key':key,'revision':revision,'contract':after,'enabled':False}
+            return {'key':key,'revision':revision,'contract':after,'enabled':row.enabled}
