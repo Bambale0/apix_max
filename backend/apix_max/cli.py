@@ -7,12 +7,15 @@ from .library import LibraryService
 from .trends import TrendService
 from .generation import GenerationService
 from .model_registry import ModelRegistry
+from .text_candidates import stage_local as stage_text_local
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts"])
+    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-text-contracts"])
     parser.add_argument("--max-user-id", type=int)
+    parser.add_argument("--sponsored-actor-limit",type=int)
+    parser.add_argument("--sponsored-global-limit",type=int)
     args = parser.parse_args()
     store = Store(Settings.from_env().database_url)
     if store.engine.dialect.name != "sqlite":
@@ -40,6 +43,9 @@ def main():
     elif args.command == "stage-local-model-contracts":
         if args.max_user_id is None:parser.error("Provide an existing synthetic catalog admin")
         print(ModelRegistry(store).stage_local(args.max_user_id))
+    elif args.command=="stage-local-text-contracts":
+        if args.max_user_id is None or args.sponsored_actor_limit is None or args.sponsored_global_limit is None:parser.error("Provide catalog admin and explicit sponsored daily limits")
+        print(stage_text_local(store,args.max_user_id,actor_limit=args.sponsored_actor_limit,global_limit=args.sponsored_global_limit))
 
 
 if __name__ == "__main__":

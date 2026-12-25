@@ -141,7 +141,7 @@ class GenerationJob(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "request_key", name="uq_generation_request"),
         Index("uq_max_generation_jobs_provider_client_id", "provider_client_id", unique=True),
-        CheckConstraint("cost_minor > 0", name="ck_generation_cost"),
+        CheckConstraint("cost_minor > 0 OR (cost_minor = 0 AND kind IN ('analysis','assistant'))", name="ck_generation_cost"),
         CheckConstraint("status IN ('pending','submitting','processing','unknown','done','failed')", name="ck_generation_status"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
