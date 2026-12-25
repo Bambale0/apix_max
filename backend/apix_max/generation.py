@@ -1,0 +1,240 @@
+"""MAX-only generation intent, quote, durable job and wallet settlement.
+
+No network provider is registered by default. Tests inject a synthetic adapter.
+Incomplete model contracts and foreign media fail closed. No paid calls here.
+"""
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+from typing import Literal, Protocol
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from sqlalchemy import select, update
+from .db import CatalogModel, GenerationJob, Store, User
+from .wallet import Wallet, validate_key, validate_amount, WalletConflict
+from .media import MediaStore, MediaError, MediaMissing, Output
+
+Kind = Literal['image', 'video', 'music', 'analysis', 'assistant']
+
+class GenerationError(ValueError):
+    pass
+class GenerationDisabled(GenerationError):
+    pass
+class GenerationConflict(GenerationError):
+    pass
+class GenerationMissing(GenerationError):
+    pass
+
+class VerifiedModel(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    verified: Literal[True]
+    modes: list[Literal['text','image','video','audio']]
+    counts: list[int]
+    max_prompt: int = Field(ge=1,le=20000,strict=True)
+    max_refs: int = Field(ge=0,le=12,strict=True)
+    reference_kinds: list[Literal['image','video','audio','file']]
+    pricing: Literal['fixed','per_second']
+    aspect_ratio: list[str] = Field(default_factory=list)
+    quality: list[str] = Field(default_factory=list)
+    resolution: list[str] = Field(default_factory=list)
+    duration: list[int] = Field(default_factory=list)
+
+class GenerationInput(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    model: str = Field(min_length=1, max_length=128)
+    prompt: str = Field(min_length=1, max_length=20000)
+    mode: Literal['text','image','video','audio'] = 'text'
+    count: int = Field(default=1, ge=1, le=4, strict=True)
+    duration: int | None = Field(default=None, ge=1, le=120, strict=True)
+    aspect_ratio: str | None = Field(default=None, max_length=24)
+    quality: str | None = Field(default=None, max_length=32)
+    resolution: str | None = Field(default=None, max_length=32)
+    # Owner-owned opaque references only. The separate upload slice will bind them.
+    reference_ids: list[str] = Field(default_factory=list, max_length=12)
+
+class SubmitInput(GenerationInput):
+    request_key: str = Field(min_length=1,max_length=128)
+    quote_revision: int = Field(ge=1,strict=True)
+    quoted_minor: int = Field(ge=1,le=10**12,strict=True)
+
+@dataclass(frozen=True)
+class Quote:
+    revision: int
+    cost_minor: int
+    balance_minor: int
+
+@dataclass(frozen=True)
+class ProviderOutcome:
+    # rejected means provider definitively did not accept/charge. An ambiguous
+    # failure must be unknown, never refunded and blindly resubmitted.
+    state: Literal['accepted','done','rejected','unknown']
+    task_id: str | None = None
+    result: dict | None = None
+    media: tuple[Output, ...] = ()
+
+class Provider(Protocol):
+    def submit(self, *, request_key: str, actor_id: int, kind: Kind, payload: dict) -> ProviderOutcome: ...
+    def poll(self, *, task_id: str) -> ProviderOutcome: ...
+
+class GenerationService:
+    def __init__(self,store:Store,*,enabled:bool=False):
+        self.store=store; self.wallet=Wallet(store); self.media=MediaStore(store); self.enabled=enabled
+
+    def _quote_in(self,s,user_id,kind,params,*,lock=False):
+        if not self.enabled: raise GenerationDisabled('Генерация пока недоступна')
+        model=s.scalar(select(CatalogModel).where(CatalogModel.key==params.model).with_for_update(read=True) if lock else select(CatalogModel).where(CatalogModel.key==params.model))
+        if model is None or model.kind!=kind or not model.enabled:
+            raise GenerationDisabled('Модель пока недоступна')
+        try: config=VerifiedModel.model_validate(model.contract.get('generation')).model_dump()
+        except ValidationError as exc:raise GenerationDisabled('Контракт модели не подтверждён') from exc
+        if params.mode not in config.get('modes',[]) or params.count not in config.get('counts',[]):
+            raise GenerationError('Неподдерживаемые параметры')
+        if not params.prompt.strip(): raise GenerationError('Введите промпт')
+        if len(params.prompt)>config.get('max_prompt',0): raise GenerationError('Промпт слишком длинный')
+        for name,value in [('aspect_ratio',params.aspect_ratio),('quality',params.quality),('resolution',params.resolution),('duration',params.duration)]:
+            choices=config.get(name,[])
+            if (choices and value not in choices) or (not choices and value is not None):
+                raise GenerationError('Неподдерживаемый параметр: '+name)
+        ids=params.reference_ids
+        if len(ids)>config.get('max_refs',0) or (params.mode!='text' and not ids):
+            raise GenerationError('Недопустимое число референсов')
+        for media_id in ids:
+            try: media=self.media.owned_in(s,user_id,media_id,'reference')
+            except MediaMissing as exc: raise GenerationError('Референс недоступен') from exc
+            if media.kind not in config.get('reference_kinds',[]):
+                raise GenerationError('Тип референса не поддерживается')
+        unit=model.contract.get('credits_minor')
+        try: validate_amount(unit)
+        except ValueError as exc: raise GenerationDisabled('Стоимость неизвестна') from exc
+        if config.get('pricing')=='fixed': cost=unit*params.count
+        elif config.get('pricing')=='per_second' and params.duration: cost=unit*params.duration*params.count
+        else: raise GenerationDisabled('Стоимость неизвестна')
+        try: validate_amount(cost)
+        except ValueError as exc: raise GenerationError('Стоимость вне диапазона') from exc
+        user=s.get(User,user_id)
+        if not user or user.is_blocked: raise GenerationDisabled('Аккаунт недоступен')
+        return Quote(model.revision,cost,user.credits_minor)
+
+    def quote(self,user_id,kind,params):
+        with self.store.transaction() as s: return self._quote_in(s,user_id,kind,params)
+
+    @staticmethod
+    def _view(row):
+        # Only own history/read paths call this serializer. No provider IDs/raw
+        # responses exposed. Unknown means held awaiting reconciliation.
+        return {'id':row.id,'model':row.model_key,'gen_type':row.kind,'prompt':row.payload['prompt'],
+                'status': 'processing' if row.status in ('submitting','unknown') else row.status,
+                'recovery_required':row.status=='unknown','credits_spent':row.cost_minor/100 if row.status=='done' else 0,
+                'cost_minor':row.cost_minor,'result':row.result if row.status=='done' else None,
+                'error': 'Не удалось создать результат' if row.status=='failed' else None,
+                'created_at':row.created_at.isoformat(),'completed_at':row.completed_at.isoformat() if row.completed_at else None}
+
+    def submit(self,user_id,kind,params:SubmitInput):
+        validate_key(params.request_key)
+        payload=GenerationInput.model_validate(params.model_dump(exclude={'request_key','quote_revision','quoted_minor'})).model_dump(mode='json')
+        fingerprint=hashlib.sha256(json.dumps({'kind':kind,'payload':payload,'revision':params.quote_revision,'cost':params.quoted_minor},sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
+        with self.store.transaction() as s:
+            prior=s.scalar(select(GenerationJob).where(GenerationJob.user_id==user_id,GenerationJob.request_key==params.request_key))
+            if prior is not None:
+                if prior.request_hash!=fingerprint: raise GenerationConflict('Ключ уже использован для другой задачи')
+                return self._view(prior)
+            quote=self._quote_in(s,user_id,kind,params,lock=True)
+            if quote.revision!=params.quote_revision or quote.cost_minor!=params.quoted_minor:
+                raise GenerationConflict('Цена изменилась. Подтвердите новый расчёт')
+            claim=self.store.insert(GenerationJob).values(user_id=user_id,request_key=params.request_key,
+                request_hash=fingerprint,kind=kind,model_key=params.model,catalog_revision=quote.revision,
+                cost_minor=quote.cost_minor,payload=payload,status='pending').on_conflict_do_nothing(
+                    index_elements=[GenerationJob.user_id,GenerationJob.request_key])
+            inserted=s.scalar(claim.returning(GenerationJob.id)) is not None
+            row=s.scalar(select(GenerationJob).where(GenerationJob.user_id==user_id,GenerationJob.request_key==params.request_key))
+            if row is None or row.request_hash!=fingerprint: raise GenerationConflict('Ключ уже использован для другой задачи')
+            if inserted:
+                # Reservation key derives from internal job ID, not user key.
+                self.wallet.reserve_in(s,user_id,f'generation:{row.id}',quote.cost_minor)
+            return self._view(row)
+
+    def get(self,user_id,job_id):
+        with self.store.transaction() as s:
+            row=s.scalar(select(GenerationJob).where(GenerationJob.user_id==user_id,GenerationJob.id==job_id))
+            if row is None: raise GenerationMissing('Задача не найдена')
+            return self._view(row)
+
+    def history(self,user_id,limit=100,offset=0):
+        with self.store.transaction() as s:
+            rows=s.scalars(select(GenerationJob).where(GenerationJob.user_id==user_id).order_by(GenerationJob.id.desc()).limit(limit).offset(offset)).all()
+            return [self._view(row) for row in rows]
+
+    def _settle(self,job_id,expected,outcome:ProviderOutcome):
+        if not isinstance(outcome,ProviderOutcome): outcome=ProviderOutcome('unknown')
+        with self.store.transaction() as s:
+            # Lock the job before creating any result object; a competing poll
+            # must not create duplicates or settle the wallet twice.
+            row=s.scalar(select(GenerationJob).where(GenerationJob.id==job_id).with_for_update())
+            if row is None or row.status!=expected:return False
+            state=outcome.state; result=None; task_id=None; error=None; completed=None
+            if state=='accepted' and isinstance(outcome.task_id,str) and 0<len(outcome.task_id)<=256:
+                status='processing'; task_id=outcome.task_id
+            elif state=='done' and row.kind in ('analysis','assistant') and not outcome.media and isinstance(outcome.result,dict) and set(outcome.result)=={'text'} and isinstance(outcome.result['text'],str) and 0<len(outcome.result['text'])<=100000:
+                status='done'; result={'text':outcome.result['text']}; completed=datetime.now(timezone.utc)
+            elif state=='done' and row.kind in ('image','video','music') and outcome.result is None:
+                expected_kind='audio' if row.kind=='music' else row.kind
+                try:
+                    valid=len(outcome.media)==row.payload['count'] and all(self.media.validate(x)==expected_kind for x in outcome.media)
+                except (MediaError,TypeError):valid=False
+                if valid:
+                    status='done'; completed=datetime.now(timezone.utc)
+                else: status='unknown'; error='invalid_result'
+            elif state=='rejected':
+                status='failed'; error='not_accepted'; completed=datetime.now(timezone.utc)
+            else: status='unknown'; error='outcome_unknown'
+            values={'status':status,'result':result,'error_code':error,'completed_at':completed}
+            if task_id is not None:
+                values['provider_task_id']=task_id; values['poll_after']=datetime.now(timezone.utc)
+            changed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status==expected).values(**values).returning(GenerationJob.id))
+            if changed is None:return False
+            if status=='done' and row.kind in ('image','video','music'):
+                row.result={'media_ids':[self.media.create_in(s,row.user_id,'result',x).id for x in outcome.media]}
+            if status in ('done','failed'):
+                self.wallet.transition_in(s,row.user_id,f'generation:{job_id}','captured' if status=='done' else 'refunded')
+            return True
+
+    def run_once(self,provider:Provider):
+        if not self.enabled: return False
+        with self.store.transaction() as s:
+            row=s.scalar(select(GenerationJob).where(GenerationJob.status=='pending').order_by(GenerationJob.id).limit(1))
+            if row is None:return False
+            job_id=row.id; actor_id=row.user_id; kind=row.kind; payload=row.payload
+            claimed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status=='pending').values(status='submitting',claimed_at=datetime.now(timezone.utc)).returning(GenerationJob.id))
+            if claimed is None: return False
+        # The durable claim commits before external submit; an interrupted
+        # submitting job is never automatically selected again.
+        try: outcome=provider.submit(request_key=f'max-generation-{job_id}',actor_id=actor_id,kind=kind,payload=payload)
+        except Exception: outcome=ProviderOutcome('unknown')
+        self._settle(job_id,'submitting',outcome)
+        return True
+
+    def mark_stale_submissions(self, now=None):
+        """Never requeue a crash-interrupted submit; keep the held funds."""
+        now=now or datetime.now(timezone.utc)
+        with self.store.transaction() as s:
+            changed=s.scalars(update(GenerationJob).where(GenerationJob.status=='submitting',
+                GenerationJob.claimed_at<=now-timedelta(minutes=2)).values(status='unknown',error_code='submission_interrupted').returning(GenerationJob.id)).all()
+            return len(changed)
+
+    def poll_once(self,provider:Provider,*,now=None):
+        if not self.enabled:return False
+        now=now or datetime.now(timezone.utc)
+        with self.store.transaction() as s:
+            row=s.scalar(select(GenerationJob).where(GenerationJob.status=='processing',GenerationJob.provider_task_id.is_not(None),
+                GenerationJob.poll_after<=now).order_by(GenerationJob.poll_after,GenerationJob.id).limit(1))
+            if row is None:return False
+            job_id=row.id; task_id=row.provider_task_id
+            changed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status=='processing',GenerationJob.poll_after<=now)
+                .values(poll_after=now+timedelta(seconds=10)).returning(GenerationJob.id).execution_options(synchronize_session=False))
+            if changed is None:return False
+        # A read-only poll timeout retains processing rather than losing the
+        # recorded upstream ID. A terminal transition remains CAS-protected.
+        try: outcome=provider.poll(task_id=task_id)
+        except Exception:return False
+        if outcome.state in ('accepted','unknown'):return False
+        return self._settle(job_id,'processing',outcome)

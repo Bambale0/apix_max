@@ -49,3 +49,37 @@ def test_pg_migrations_and_concurrent_wallet(monkeypatch):
     updated=catalog.change_price(uid,'muse-image-2',PriceChange(expected_revision=model['revision'], credits_minor=234))
     assert updated['revision']==model['revision']+1
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_generation_atomic_claim_and_settlement(monkeypatch):
+    from sqlalchemy import select, func
+    from apix_max.db import CatalogModel, GenerationJob, WalletReservation
+    from apix_max.generation import GenerationService, SubmitInput, ProviderOutcome
+    from apix_max.media import Output
+    parsed=urlparse(URL)
+    assert parsed.hostname in ('localhost','127.0.0.1') and parsed.path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    config=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    config.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(config,'head')
+    store=Store(URL); w=Wallet(store); svc=GenerationService(store,enabled=True)
+    key='pg-gen-'+uuid.uuid4().hex
+    with store.transaction() as s:
+        uid=store.get_or_create(s,Identity(uuid.uuid4().int % (2**62)+1,'Test','',None,'ru')).id
+        s.add(CatalogModel(key=key,kind='image',enabled=True,revision=1,contract={
+            'display_name':'Synthetic test','credits_minor':100,'generation':{'verified':True,'modes':['text'],
+              'counts':[1],'max_prompt':1000,'max_refs':0,'reference_kinds':[],'pricing':'fixed'}}))
+    assert w.credit(uid,'initial',100)==100
+    payload=SubmitInput(model=key,prompt='synthetic test',request_key='same',quote_revision=1,quoted_minor=100)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        ids=list(pool.map(lambda _:svc.submit(uid,'image',payload)['id'],range(8)))
+    assert len(set(ids))==1 and w.balance(uid)==0
+    class Mock:
+        def submit(self,**params):return ProviderOutcome('done',media=(Output(b'synthetic','original.png','image/png'),))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results=list(pool.map(lambda _:svc.run_once(Mock()),range(8)))
+    assert results.count(True)==1 and svc.get(uid,ids[0])['status']=='done'
+    with store.transaction() as s:
+        assert s.scalar(select(func.count(GenerationJob.id)).where(GenerationJob.user_id==uid))==1
+        assert s.scalar(select(WalletReservation.status).where(WalletReservation.user_id==uid))=='captured'
+    store.engine.dispose()

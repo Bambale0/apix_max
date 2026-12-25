@@ -94,33 +94,46 @@ class Wallet:
     def _view(row):
         return Reservation(row.operation_key,row.amount_minor,row.status)
 
-    def reserve(self,user_id: int,key: str,amount:int)->Reservation:
+    def reserve_in(self, s, user_id: int, key: str, amount: int) -> Reservation:
+        """Use the caller's transaction for atomic job creation + debit."""
         validate_key(key); validate_amount(amount)
-        with self.store.transaction() as s:
-            if s.get(User,user_id) is None:
-                raise WalletConflict("Account not found")
-            claim=self.store.insert(WalletReservation).values(user_id=user_id,operation_key=key,
-                amount_minor=amount,status="held").on_conflict_do_nothing(index_elements=[WalletReservation.user_id,WalletReservation.operation_key])
-            inserted=s.scalar(claim.returning(WalletReservation.id)) is not None
-            row=s.scalar(select(WalletReservation).where(WalletReservation.user_id==user_id,WalletReservation.operation_key==key))
-            if row is None or row.amount_minor!=amount:
-                raise WalletConflict("Reservation identity mismatch")
-            if inserted:
-                self._apply(s,user_id,"reserve",key,-amount)
-            return self._view(row)
+        if s.get(User, user_id) is None:
+            raise WalletConflict("Account not found")
+        claim = self.store.insert(WalletReservation).values(
+            user_id=user_id, operation_key=key, amount_minor=amount, status="held"
+        ).on_conflict_do_nothing(index_elements=[WalletReservation.user_id, WalletReservation.operation_key])
+        inserted = s.scalar(claim.returning(WalletReservation.id)) is not None
+        row = s.scalar(select(WalletReservation).where(WalletReservation.user_id == user_id,
+                                                        WalletReservation.operation_key == key))
+        if row is None or row.amount_minor != amount:
+            raise WalletConflict("Reservation identity mismatch")
+        if inserted:
+            self._apply(s, user_id, "reserve", key, -amount)
+        return self._view(row)
 
-    def _transition(self,user_id,key,target):
-        validate_key(key)
+    def reserve(self, user_id: int, key: str, amount: int) -> Reservation:
         with self.store.transaction() as s:
-            changed=s.scalar(update(WalletReservation).where(WalletReservation.user_id==user_id,
-                WalletReservation.operation_key==key,WalletReservation.status=="held").values(status=target).returning(WalletReservation.id)) is not None
-            row=s.scalar(select(WalletReservation).where(WalletReservation.user_id==user_id,
-                                                        WalletReservation.operation_key==key))
-            if row is None or row.status!=target:
-                raise WalletConflict("Invalid reservation transition")
-            if changed and target=="refunded":
-                self._apply(s,user_id,"refund",key,row.amount_minor)
-            return self._view(row)
+            return self.reserve_in(s, user_id, key, amount)
+
+    def transition_in(self, s, user_id: int, key: str, target: str) -> Reservation:
+        """Settle a reservation in the caller's job-state transaction."""
+        validate_key(key)
+        if target not in {"captured", "refunded"}:
+            raise ValueError("Invalid settlement target")
+        changed = s.scalar(update(WalletReservation).where(WalletReservation.user_id == user_id,
+                WalletReservation.operation_key == key, WalletReservation.status == "held"
+            ).values(status=target).returning(WalletReservation.id)) is not None
+        row = s.scalar(select(WalletReservation).where(WalletReservation.user_id == user_id,
+                                                        WalletReservation.operation_key == key))
+        if row is None or row.status != target:
+            raise WalletConflict("Invalid reservation transition")
+        if changed and target == "refunded":
+            self._apply(s, user_id, "refund", key, row.amount_minor)
+        return self._view(row)
+
+    def _transition(self, user_id, key, target):
+        with self.store.transaction() as s:
+            return self.transition_in(s, user_id, key, target)
 
     def capture(self,user_id,key):
         return self._transition(user_id,key,"captured")

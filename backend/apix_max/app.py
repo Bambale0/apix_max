@@ -8,12 +8,16 @@ import re
 from typing import Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
+from fastapi.responses import Response
+from urllib.parse import quote, unquote
 from pydantic import BaseModel
 from sqlalchemy import select
 from .auth import InvalidLaunch, verify_launch
 from .bot import parse_command, reply_payload
 from .catalog import Catalog, CatalogConflict, CatalogDenied, PriceChange
-from .wallet import Wallet
+from .wallet import Wallet, InsufficientCredits, WalletConflict
+from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, GenerationMissing, Kind
+from .media import MediaStore, MediaMissing, MediaError, Output
 from .db import Store, User, profile
 
 
@@ -42,11 +46,13 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
     wallet = Wallet(store)
+    generations = GenerationService(store, enabled=generation_enabled)
+    media = MediaStore(store)
     app = FastAPI(title="APIX MAX", docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.middleware("http")
@@ -102,7 +108,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/api/v1/capabilities")
     def capabilities(_user: User = Depends(current_user)):
-        return {"platform": "max", "generation": False, "payments": False,
+        return {"platform": "max", "generation": generation_enabled, "payments": False,
                 "feed_publication": False, "notifications": False}
 
     @app.get("/api/v1/wallet/ledger")
@@ -115,7 +121,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/api/v1/catalog")
     def reference_catalog(_user: User = Depends(current_user)):
-        return {"cards": catalog.summary(), "variants": catalog.reference(), "generation_enabled": False}
+        return {"cards": catalog.summary(), "variants": catalog.reference(), "generation_enabled": generation_enabled}
 
     @app.get("/api/v1/max-admin/catalog")
     def admin_catalog(user: User = Depends(current_user)):
@@ -139,6 +145,64 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return store.catalog(kind)
 
     @app.get("/api/v1/history")
+    def history(limit: int = Query(default=100, ge=1, le=100), offset: int = Query(default=0, ge=0, le=100000), user: User = Depends(current_user)):
+        return generations.history(user.id, limit, offset)
+
+    @app.get("/api/v1/generations/{job_id}")
+    def get_generation(job_id: int, user: User = Depends(current_user)):
+        try: return generations.get(user.id, job_id)
+        except GenerationMissing: raise HTTPException(404, "Задача не найдена") from None
+
+    @app.post("/api/v1/generate/{kind}/quote")
+    def generation_quote(kind: Kind, data: GenerationInput, user: User = Depends(current_user)):
+        try:
+            value=generations.quote(user.id,kind,data)
+            return {"quote_revision":value.revision,"cost_minor":value.cost_minor,
+                    "cost_credits":value.cost_minor/100,"balance_credits":value.balance_minor/100,
+                    "can_run":value.balance_minor>=value.cost_minor}
+        except GenerationDisabled as exc:raise HTTPException(503,str(exc)) from None
+        except GenerationError as exc:raise HTTPException(422,str(exc)) from None
+
+    @app.post("/api/v1/generate/{kind}", status_code=202)
+    def generation_submit(kind: Kind,data:SubmitInput,user:User=Depends(current_user)):
+        try: return generations.submit(user.id,kind,data)
+        except GenerationDisabled as exc:raise HTTPException(503,str(exc)) from None
+        except InsufficientCredits:raise HTTPException(402,"Недостаточно кредитов") from None
+        except (GenerationConflict, WalletConflict):raise HTTPException(409,"Задача или цена изменилась") from None
+        except (GenerationError,ValueError) as exc:raise HTTPException(422,str(exc)) from None
+
+    @app.put("/api/v1/media/reference", status_code=201)
+    async def upload_reference(request:Request, x_file_name:str=Header(default="", alias="X-File-Name"),user:User=Depends(current_user)):
+        if not generation_enabled: raise HTTPException(503,"Загрузка пока недоступна")
+        data=bytearray()
+        async for part in request.stream():
+            if len(data)+len(part)>media.max_bytes:raise HTTPException(413,"Файл слишком большой")
+            data.extend(part)
+        try:
+            output=Output(bytes(data),unquote(x_file_name),request.headers.get('Content-Type','application/octet-stream').split(';',1)[0])
+            return media.create_reference(user.id,output)
+        except MediaError as exc:raise HTTPException(422,str(exc)) from None
+
+    def download_response(row):
+        # Never render an untrusted uploaded document inline. Bytes unchanged.
+        return Response(content=row.data,media_type="application/octet-stream",headers={
+            "Content-Disposition": "attachment; filename*=UTF-8''"+quote(row.filename,safe=''),
+            "X-Content-Type-Options":"nosniff", "Cache-Control":"private, no-store"})
+
+    @app.get("/api/v1/media/{media_id}")
+    def download_media(media_id:str,user:User=Depends(current_user)):
+        try:return download_response(media.get(user.id,media_id))
+        except MediaMissing:raise HTTPException(404,"Файл не найден") from None
+
+    @app.get("/api/web/generations/{job_id}/download")
+    def download_generation(job_id:int,index:int=Query(default=0,ge=0,le=3),user:User=Depends(current_user)):
+        try:
+            job=generations.get(user.id,job_id)
+            ids=(job.get('result') or {}).get('media_ids',[])
+            if job['status']!='done' or index>=len(ids):raise GenerationMissing('Результат не найден')
+            return download_response(media.get(user.id,ids[index],'result'))
+        except (GenerationMissing,MediaMissing):raise HTTPException(404,"Результат не найден") from None
+
     @app.get("/api/v1/feed")
     @app.get("/api/v1/trends")
     @app.get("/api/v1/plans")
