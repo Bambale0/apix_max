@@ -50,3 +50,15 @@ test("storage failure prevents admission",async()=>{
  await assert.rejects(submitNativeIntent(1,"image",input,quote,{lookup:async()=>null,submit:async()=>{calls++;return task;}},deps));
  assert.equal(calls,0);
 });
+test("repeat idempotency is distinct from direct generation and binds ordered slots",async()=>{
+ const {values,deps}=fixture();
+ const repeat={source_id:101,recipe_key:key,reference_ids:["a","b"]};
+ await assert.rejects(submitNativeIntent(1,"repeat",repeat,quote,{lookup:async()=>null,submit:async()=>{throw new Error("timeout");}},deps));
+ let calls=0;
+ const transport={lookup:async()=>null,submit:async()=>{calls++;return task;}};
+ await assert.rejects(submitNativeIntent(1,"repeat",{...repeat,reference_ids:["b","a"]},quote,transport,deps));
+ assert.equal(calls,0);
+ assert.equal(await recoverNativeIntent(1,"image",async()=>task,deps),null);
+ assert.equal(await submitNativeIntent(1,"repeat",repeat,quote,transport,deps),task);
+ assert.equal(calls,1);assert.equal(values.size,0);
+});

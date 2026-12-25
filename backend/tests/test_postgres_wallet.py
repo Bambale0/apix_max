@@ -95,4 +95,19 @@ def test_pg_generation_atomic_claim_and_settlement(monkeypatch):
     with pytest.raises(FeedMissing):feed.item(viewer,job)
     feed.publish(uid,job)
     assert feed.item(viewer,job)['result_url']!=first and feed.item(viewer,job)['likes_count']==0
+    from apix_max.repeat import RepeatService,RepeatInput,RepeatSubmit
+    repeat=RepeatService(store,svc,enabled=True)
+    w.credit(viewer,'repeat-seed',100)
+    recipe=repeat.plan(job)
+    params=RepeatInput(recipe_key=recipe['recipe_key'])
+    priced=repeat.quote(viewer,job,params)
+    submitted=RepeatSubmit(**params.model_dump(),request_key='repeat-unique',quote_revision=priced.revision,quoted_minor=priced.cost_minor)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        repeated=list(pool.map(lambda _:repeat.submit(viewer,job,submitted)['id'],range(8)))
+    assert len(set(repeated))==1 and w.balance(viewer)==0
+    assert svc.run_once(Mock())
+    with store.transaction() as s:
+        record=s.get(GenerationJob,repeated[0])
+        assert (record.repeat_source_id,record.root_source_id,record.root_author_id)==(job,job,uid)
+    assert feed.item(viewer,job)['remixes']==1
     store.engine.dispose()

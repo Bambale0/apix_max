@@ -4,6 +4,9 @@ export type NativeInput = { model:string; prompt:string; mode:"text"|"image"|"vi
   duration?:number; aspect_ratio?:string; quality?:string; resolution?:string; reference_ids:string[] };
 export type NativeQuote = { quote_revision:number; cost_minor:number; cost_credits:number; balance_credits:number; can_run:boolean };
 export type NativeKind = "image" | "video";
+export type IntentKind = NativeKind | "repeat";
+export type NativeRepeatInput = { source_id:number;recipe_key:string;reference_ids:string[] };
+export type NativeRepeatPlan = { recipe_key:string;model:string;kind:NativeKind;reference_count:number;count:number;mode:"text"|"image";duration:number|null;aspect_ratio:string|null;quality:string|null;resolution:string|null };
 
 export function privateMediaId(raw:string,origin=window.location.origin):string|null {
   try { const u=new URL(raw,origin); if(u.origin!==origin||u.username||u.password||u.search||u.hash)return null;
@@ -31,7 +34,7 @@ export function nativeInput(kind:NativeKind,draft:GenerationDraft,model:ModelInf
 }
 
 interface Intent { key:string; hash:string; revision:number; minor:number }
-interface Transport { lookup: (key:string)=>Promise<GenerationTask|null>; submit: (body:NativeInput & {request_key:string;quote_revision:number;quoted_minor:number})=>Promise<GenerationTask> }
+interface Transport<T extends object=NativeInput> { lookup: (key:string)=>Promise<GenerationTask|null>; submit: (body:T & {request_key:string;quote_revision:number;quoted_minor:number})=>Promise<GenerationTask> }
 interface IntentDeps {storage:Pick<Storage,"getItem"|"setItem"|"removeItem">;lock:<T>(name:string,work:()=>Promise<T>)=>Promise<T>;uuid:()=>string;digest:(value:string)=>Promise<string>}
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 function browserDeps():IntentDeps {
@@ -41,7 +44,7 @@ function browserDeps():IntentDeps {
 }
 function validTask(task:GenerationTask){return Number.isSafeInteger(task.id)&&task.id>0&&typeof task.status==="string";}
 /** Local write-ahead intent: never stores a raw prompt, file URL or credential. */
-export async function submitNativeIntent(actor:number,kind:NativeKind,input:NativeInput,quote:NativeQuote,transport:Transport,deps:IntentDeps=browserDeps()):Promise<GenerationTask> {
+export async function submitNativeIntent<T extends object>(actor:number,kind:IntentKind,input:T,quote:NativeQuote,transport:Transport<T>,deps:IntentDeps=browserDeps()):Promise<GenerationTask> {
   if(!Number.isSafeInteger(actor)||actor<=0||!Number.isSafeInteger(quote.quote_revision)||!Number.isSafeInteger(quote.cost_minor)||quote.cost_minor<1 )throw new Error("Нельзя подтвердить стоимость запуска.");
   const slot=`apix:max-intent:v1:${actor}:${kind}`;
   const hash=await deps.digest(JSON.stringify(input));
@@ -76,7 +79,7 @@ export async function submitNativeIntent(actor:number,kind:NativeKind,input:Nati
   });
 }
 
-export async function recoverNativeIntent(actor:number,kind:NativeKind,lookup:Transport["lookup"],deps:IntentDeps=browserDeps()):Promise<GenerationTask|null>{
+export async function recoverNativeIntent(actor:number,kind:IntentKind,lookup:Transport["lookup"],deps:IntentDeps=browserDeps()):Promise<GenerationTask|null>{
   const slot=`apix:max-intent:v1:${actor}:${kind}`;
   return deps.lock(slot,async()=>{
     const raw=deps.storage.getItem(slot);if(!raw)return null;

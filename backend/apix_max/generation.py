@@ -130,7 +130,8 @@ class GenerationService:
         # responses exposed. Unknown means held awaiting reconciliation.
         media_ids=(row.result or {}).get('media_ids',[]) if row.status=='done' else []
         urls=['/api/v1/media/'+item for item in media_ids]
-        return {'native_generation':True,'publication_allowed':False,'result_url':urls[0] if urls else None,'result_urls':urls,'id':row.id,'model':row.model_key,'gen_type':row.kind,'prompt':row.payload['prompt'],
+        return {'native_generation':True,'publication_allowed':False,'result_url':urls[0] if urls else None,'result_urls':urls,'id':row.id,'model':row.model_key,'gen_type':row.kind,'prompt':row.payload['prompt'] if row.repeat_source_id is None else None,
+                'prompt_hidden':row.repeat_source_id is not None,'source_feed_gen_id':row.repeat_source_id,
                 'status': 'processing' if row.status in ('submitting','unknown') else row.status,
                 'recovery_required':row.status=='unknown','credits_spent':row.cost_minor/100 if row.status=='done' else 0,
                 'cost_minor':row.cost_minor,'result':row.result if row.status=='done' else None,
@@ -142,25 +143,33 @@ class GenerationService:
         payload=GenerationInput.model_validate(params.model_dump(exclude={'request_key','quote_revision','quoted_minor'})).model_dump(mode='json')
         fingerprint=hashlib.sha256(json.dumps({'kind':kind,'payload':payload,'revision':params.quote_revision,'cost':params.quoted_minor},sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
         with self.store.transaction() as s:
-            prior=s.scalar(select(GenerationJob).where(GenerationJob.user_id==user_id,GenerationJob.request_key==params.request_key))
-            if prior is not None:
-                if prior.request_hash!=fingerprint: raise GenerationConflict('Ключ уже использован для другой задачи')
-                return self._view(prior)
-            quote=self._quote_in(s,user_id,kind,params,lock=True)
-            if quote.revision!=params.quote_revision or quote.cost_minor!=params.quoted_minor:
-                raise QuoteChanged('Цена изменилась. Подтвердите новый расчёт')
-            payload['provider_route_version']=quote.provider_route_version
-            claim=self.store.insert(GenerationJob).values(user_id=user_id,request_key=params.request_key,
-                request_hash=fingerprint,kind=kind,model_key=params.model,catalog_revision=quote.revision,
-                cost_minor=quote.cost_minor,payload=payload,status='pending',provider_client_id=str(uuid.uuid4())).on_conflict_do_nothing(
-                    index_elements=[GenerationJob.user_id,GenerationJob.request_key])
-            inserted=s.scalar(claim.returning(GenerationJob.id)) is not None
-            row=s.scalar(select(GenerationJob).where(GenerationJob.user_id==user_id,GenerationJob.request_key==params.request_key))
-            if row is None or row.request_hash!=fingerprint: raise GenerationConflict('Ключ уже использован для другой задачи')
-            if inserted:
-                # Reservation key derives from internal job ID, not user key.
-                self.wallet.reserve_in(s,user_id,f'generation:{row.id}',quote.cost_minor)
-            return self._view(row)
+            return self.admit_in(s,user_id,kind,params,payload,fingerprint)
+
+    def prior_in(self,s,user_id,key,fingerprint):
+        prior=s.scalar(select(GenerationJob).where(GenerationJob.user_id==user_id,GenerationJob.request_key==key))
+        if prior is not None and prior.request_hash!=fingerprint:
+            raise GenerationConflict('Ключ уже использован для другой задачи')
+        return prior
+
+    def admit_in(self,s,user_id,kind,params,payload,fingerprint,*,attribution=None):
+        # Shared atomic admission for direct and strictly server-derived repeat inputs.
+        prior=self.prior_in(s,user_id,params.request_key,fingerprint)
+        if prior is not None:
+            return self._view(prior)
+        quote=self._quote_in(s,user_id,kind,params,lock=True)
+        if quote.revision!=params.quote_revision or quote.cost_minor!=params.quoted_minor:
+            raise QuoteChanged('Цена изменилась. Подтвердите новый расчёт')
+        payload['provider_route_version']=quote.provider_route_version
+        claim=self.store.insert(GenerationJob).values(user_id=user_id,request_key=params.request_key,
+            request_hash=fingerprint,kind=kind,model_key=params.model,catalog_revision=quote.revision,
+            cost_minor=quote.cost_minor,payload=payload,status='pending',provider_client_id=str(uuid.uuid4()),
+            **(attribution or {})).on_conflict_do_nothing(index_elements=[GenerationJob.user_id,GenerationJob.request_key])
+        inserted=s.scalar(claim.returning(GenerationJob.id)) is not None
+        row=self.prior_in(s,user_id,params.request_key,fingerprint)
+        if row is None: raise GenerationConflict('Задача не подтверждена')
+        if inserted:
+            self.wallet.reserve_in(s,user_id,f'generation:{row.id}',quote.cost_minor)
+        return self._view(row)
 
     def get(self,user_id,job_id):
         with self.store.transaction() as s:

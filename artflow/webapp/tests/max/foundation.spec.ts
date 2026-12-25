@@ -126,3 +126,40 @@ test("native result publication requires explicit confirmation and can be remove
   await page.getByRole("button",{name:"Убрать из ленты",exact:true}).click();
   await expect.poll(()=>mutations).toEqual(["publish","remove"]);
 });
+
+test("native repeat opens from a deep link without spending and waits for exact quote confirmation",async({page})=>{
+  const submitted:any[]=[];
+  const recipe="00000000-0000-4000-8000-000000000002";
+  const item={id:101,model:"synthetic-image",gen_type:"image",native_generation:true,repeat_available:true,prompt_hidden:true,result_url:"/api/v1/feed-media/synthetic/0"};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    if(path.startsWith("/api/v1/feed-media/"))return route.fulfill({status:404});
+    expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/feed")return route.fulfill({json:[item]});
+    if(path==="/api/v1/catalog")return route.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:true}});
+    if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/feed/101/repeat-plan")return route.fulfill({json:{recipe_key:recipe,model:item.model,kind:"image",reference_count:0,count:1,mode:"text"}});
+    if(path==="/api/v1/feed/101/repeat-quote")return route.fulfill({json:{quote_revision:1,cost_minor:100,cost_credits:1,balance_credits:10,can_run:true}});
+    if(path==="/api/v1/feed/101/repeat"){
+      const body=route.request().postDataJSON();submitted.push(body);
+      return route.fulfill({status:202,json:{id:201,model:item.model,gen_type:"image",status:"pending",native_generation:true,prompt_hidden:true,source_feed_gen_id:101}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/?startapp=remix_101");
+  const dialog=page.getByRole("dialog",{name:"Повторить работу"});
+  await expect(dialog).toBeVisible({timeout:15000});
+  expect(submitted).toEqual([]);
+  await dialog.getByRole("button",{name:"Проверить стоимость",exact:true}).click();
+  expect(submitted).toEqual([]);
+  await dialog.getByRole("button",{name:"Подтвердить повтор",exact:true}).click();
+  await expect.poll(()=>submitted.length).toBe(1);
+  expect(submitted[0]).toMatchObject({recipe_key:recipe,reference_ids:[],quote_revision:1,quoted_minor:100});
+  expect(submitted[0]).not.toHaveProperty("prompt");
+});
