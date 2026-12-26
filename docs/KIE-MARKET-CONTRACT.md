@@ -149,3 +149,9 @@ POST, verified echoed URL order at poll. No provider task ID/index, external
 URL, mute, video input, spicy mode, or 1080p. Same explicit credit usage and
 bounded measured original MP4 checks as text. Separate upload review gate,
 `stage-local-kie-grok-animate` audited local disabled staging. No live call.
+
+### Kling V3 Turbo — text only (offline candidate)
+
+Source APIX at `c310c499d9a5717c71b58d4edd941d07503c667f`: `artflow/bot/keyboards/models.py` lines 99–106, `artflow/api/kie_model_specs.py` 528–534 and `artflow/api/kling_grok_service.py` 378–395. The source catalog has 720p = 5 and 1080p = 7 APIX credits per requested second. KIE's [current model page](https://kie.ai/kling-3-0-turbo) (checked 2026-12-26) lists 20.2 and 25.2 KIE credits per generated second respectively, and fixed generated audio. [Documented request example](https://docs.kie.ai/cn/market/kling/v3-turbo-text-to-video) uses string duration. Keep the source duration choices 3/5/8/10/15, three ratios 16:9/9:16/1:1, 2500 character prompt and two resolution tiers. Only the exact four input fields (prompt, duration, ratio, resolution) are sent; no Grok mode, sound flag, reference URL, or unsupported options. Require exact task/model/input and numeric creditsConsumed before original bounded MP4 download and duration verification. Do not equate KIE units and APIX credits.
+
+`stage-local-kie-kling-turbo-text` stages the disabled source card and preserves operator-adjusted retail tariffs. Scope `kling/v3-turbo-text-to-video@kie-market-kling-v3-turbo-text-v1`; live dispatch/recovery remain code-level disabled. No actual user/account billing or result CDN proof. Kling 2.6 remains unverified because its documented API has sound-based pricing but no resolution parameter, unlike source 720p/1080p tiers. I2V is a separate route.

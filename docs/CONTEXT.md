@@ -193,3 +193,5 @@ local disabled route; native/bot/own recipe/trend conditional ratio support.
 - Text bot reset checks the same canonical marker parser used at admission, including adjacent @Image 1@Audio 1, plus conservative legacy labels.
 - Synthetic-only manual credit per-request status checks exact monotonic wallet/access revision under the target lock; a definitively stale quote can be discarded after authenticated lookup, while transport ambiguity retains the same key. No real admission enabled.
 - Local changes pending publication; nothing here constitutes a deployed or device-verified change.
+
+- Kling V3 Turbo T2V offline: exact source 5/7 APIX credits/sec, provider 20.2/25.2 KIE credits/sec, source duration choices 3/5/8/10/15, three aspect ratios, 2500-character cap. Native sound fixed; strict exact provider input and receipt, bounded original MP4, local disabled staging; no live generation or deployment. Kling 2.6 mismatch remains blocked.

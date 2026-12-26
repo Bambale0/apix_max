@@ -33,6 +33,10 @@ GROK_ANIMATE_KEY='grok-imagine/image-to-video'
 GROK_ANIMATE_VERSION='kie-market-grok-video-image-v1'
 GROK_VIDEO_RATIOS=('2:3','3:2','1:1','16:9','9:16')
 GROK_VIDEO_DURATIONS=(6,10,15,20,30)
+KLING_TURBO_TEXT_KEY='kling/v3-turbo-text-to-video'
+KLING_TURBO_TEXT_VERSION='kie-market-kling-v3-turbo-text-v1'
+KLING_TURBO_DURATIONS=(3,5,8,10,15)
+KLING_TURBO_RATIOS=('16:9','9:16','1:1')
 SEEDREAM_RATIOS=('1:1','4:3','3:4','16:9','9:16','2:3','3:2','21:9')
 
 
@@ -62,6 +66,7 @@ class MarketVideoRoute:
     output_count:int=1
     reference_policy:ReferencePolicy|None=None
     aspect_ratio_min_refs:int=0
+    fixed_mode:str|None='normal'
 
 
 def market_routes():
@@ -70,7 +75,8 @@ def market_routes():
         EDIT_KEY:MarketImageRoute(EDIT_KEY,EDIT_VERSION,SEEDREAM_RATIOS,(('2K','basic'),('4K','high')),3000,Decimal('6.5'),references=3),
         GROK_TEXT_KEY:MarketImageRoute(GROK_TEXT_KEY,GROK_TEXT_VERSION,GROK_TEXT_RATIOS,(),2000,Decimal('4'),output_count=2),
         GROK_VIDEO_KEY:MarketVideoRoute(GROK_VIDEO_KEY,GROK_VIDEO_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000),
-        GROK_ANIMATE_KEY:MarketVideoRoute(GROK_ANIMATE_KEY,GROK_ANIMATE_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000,references=7,reference_policy=ReferencePolicy(limits={'image':7},total=7,max_bytes=48*1024*1024,max_file_bytes=10*1024*1024,marker_style='grok_one_based'),aspect_ratio_min_refs=2)}
+        GROK_ANIMATE_KEY:MarketVideoRoute(GROK_ANIMATE_KEY,GROK_ANIMATE_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000,references=7,reference_policy=ReferencePolicy(limits={'image':7},total=7,max_bytes=48*1024*1024,max_file_bytes=10*1024*1024,marker_style='grok_one_based'),aspect_ratio_min_refs=2),
+        KLING_TURBO_TEXT_KEY:MarketVideoRoute(KLING_TURBO_TEXT_KEY,KLING_TURBO_TEXT_VERSION,KLING_TURBO_RATIOS,KLING_TURBO_DURATIONS,(('720p',Decimal('20.2')),('1080p',Decimal('25.2'))),2500,fixed_mode=None)}
 
 
 def strict_json(data):
@@ -139,7 +145,8 @@ class MarketAdapter:
                 route.reference_policy.check(mode=payload['mode'],prompt=prompt,duration=seconds,refs=[('image',1,None) for _ in refs])
                 prompt=route.reference_policy.provider_prompt(prompt)
             elif '@' in prompt:raise ValueError('Unverified Market video reference')
-            body={'prompt':prompt,'duration':str(seconds),'resolution':payload['resolution'],'mode':'normal'}
+            body={'prompt':prompt,'duration':str(seconds),'resolution':payload['resolution']}
+            if route.fixed_mode is not None:body['mode']=route.fixed_mode
             if ratio is not None:body['aspect_ratio']=ratio
             return {'model':route.upstream_model,'input':body}
         prompt=payload.get('prompt');quality=dict(route.quality_map).get(payload.get('quality'))
@@ -213,7 +220,9 @@ class MarketAdapter:
             if isinstance(original_input,str):original_input=strict_json(original_input)
             if original.get('model')!=expected['model'] or not isinstance(original_input,dict) or any(original_input.get(k)!=v for k,v in expected['input'].items()):
                 return ProviderOutcome('unknown')
-            if isinstance(route,MarketVideoRoute) and set(original_input)-({'prompt','aspect_ratio','duration','resolution','mode','nsfw_checker'}|({'image_urls'} if route.references else set())):return ProviderOutcome('unknown')
+            if isinstance(route,MarketVideoRoute):
+                allowed=set(expected['input'])|({'aspect_ratio','nsfw_checker'} if route.fixed_mode is not None else set())|({'image_urls'} if route.references else set())
+                if set(original_input)-allowed:return ProviderOutcome('unknown')
             if route.upstream_model==GROK_TEXT_KEY and (original_input.get('enable_pro',False) is not False or set(original_input)-{'prompt','aspect_ratio','enable_pro','nsfw_checker'}):return ProviderOutcome('unknown')
             if isinstance(route,MarketVideoRoute) and 'aspect_ratio' not in expected['input'] and original_input.get('aspect_ratio') is not None:return ProviderOutcome('unknown')
             if route.references:
