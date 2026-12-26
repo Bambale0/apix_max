@@ -181,3 +181,15 @@ test("legacy native Grok image-to-video uses source aspect for one photo and exp
  const restored=ownRecipeDraft(recipe,base,m,"https://app.example");assert.equal(nativeInput("video",restored,m,"https://app.example").aspect_ratio,undefined);
  assert.throws(()=>ownRecipeDraft({...recipe,aspect_ratio:"16:9"},base,m,"https://app.example"));
 });
+
+test("Kling Turbo native single-photo recipe uses original framing and no audio switch",async()=>{
+ const {nativeInput}=await import("../../src/lib/max-generation.ts");
+ const {inspectDraftMedia}=await import("../../src/lib/draft-media.ts");
+ const photo="/api/v1/media/"+key;
+ const model={key:"kling/v3-turbo-image-to-video",display_name:"Kling Turbo",credits:3,native_generation:true,modes:["image"],aspect_ratios:[],duration_options:[3,5,8,10,15],resolution_options:["720p","1080p"],max_refs:1};
+ const draft={kind:"video",model:model.key,prompt:"Animate the photo",promptId:null,mode:"image",referenceUrls:[photo],videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seed:null,grokMode:"normal",wanAudio:true,taskCount:1,duration:3,aspectRatio:"16:9",resolution:"720p",quality:"basic",count:1} as import("../../src/lib/types.ts").GenerationDraft;
+ assert.equal(inspectDraftMedia(draft,model).issues.length,0);
+ assert.deepEqual(nativeInput("video",draft,model,"https://app.example"),{model:model.key,prompt:draft.prompt,mode:"image",count:1,duration:3,resolution:"720p",reference_ids:[key]});
+ assert.throws(()=>nativeInput("video",{...draft,referenceUrls:[photo,photo]},model,"https://app.example"));
+ assert.throws(()=>nativeInput("video",{...draft,wanAudio:false},model,"https://app.example"));
+});

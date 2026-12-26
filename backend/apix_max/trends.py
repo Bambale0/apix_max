@@ -61,6 +61,7 @@ class TrendService:
         try:spec=VerifiedModel.model_validate(model.contract.get('generation'))
         except ValidationError:raise GenerationError('Контракт модели не подтверждён') from None
         if data.mode not in spec.modes or data.count not in spec.counts or len(data.prompt)>spec.max_prompt:raise GenerationError('Параметры модели недоступны')
+        if spec.reject_reference_markers and '@' in data.prompt:raise GenerationError('Промпт содержит ссылку на недоступный материал')
         for k in ('duration','quality','aspect_ratio','resolution'):
             val=getattr(data,k);choices=getattr(spec,k)
             if k=='aspect_ratio' and spec.aspect_ratio_min_refs and len(data.reference_slots)<spec.aspect_ratio_min_refs:choices=[]

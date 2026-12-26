@@ -37,6 +37,7 @@ class VerifiedModel(BaseModel):
     max_prompt: int = Field(ge=1,le=20000,strict=True)
     max_refs: int = Field(ge=0,le=50,strict=True)
     reference_kinds: list[Literal['image','video','audio','file']]
+    reference_content_types: list[Literal['image/jpeg','image/png','image/webp']] = Field(default_factory=list)
     generate_audio_option: bool = False
     require_billed_duration: bool = False
     reject_reference_markers: bool = False
@@ -62,6 +63,7 @@ class VerifiedModel(BaseModel):
         if self.fixed_bundle_outputs is not None and (self.pricing!='fixed' or self.counts!=[self.fixed_bundle_outputs] or self.duration or self.sponsored_actor_limit or self.sponsored_global_limit):raise ValueError('Invalid fixed output bundle')
         if bool(self.sponsored_actor_limit)!=bool(self.sponsored_global_limit) or self.sponsored_actor_limit>self.sponsored_global_limit:raise ValueError('Invalid sponsored quota')
         if any(k not in self.reference_kinds or not 1<=v<=self.max_refs for k,v in self.reference_limits.items()):raise ValueError('Invalid reference limits')
+        if self.reference_content_types and (self.reference_kinds!=['image'] or not self.max_refs):raise ValueError('Photo content types require an image-only contract')
         if self.reference_policy is not None:
             p=self.reference_policy
             if p.limits!=self.reference_limits or set(p.limits)!=set(self.reference_kinds) or p.total!=self.max_refs or p.max_bytes!=self.max_reference_bytes or self.reject_reference_markers:
@@ -165,13 +167,14 @@ class GenerationService:
         extra_us=0
         measured_refs=[]
         if ids:
-            rows={key:(kind,size,duration) for key,kind,size,duration in s.execute(select(MediaObject.id,MediaObject.kind,MediaObject.size_bytes,MediaObject.duration_us).where(
+            rows={key:(kind,size,duration,mime) for key,kind,size,duration,mime in s.execute(select(MediaObject.id,MediaObject.kind,MediaObject.size_bytes,MediaObject.duration_us,MediaObject.content_type).where(
                 MediaObject.id.in_(ids),MediaObject.user_id==user_id,MediaObject.purpose=='reference'))}
             total=0
             counts={}
             for media_id in ids:
                 if media_id not in rows:raise GenerationError('Референс недоступен')
-                media_kind,media_size,measured_us=rows[media_id]
+                media_kind,media_size,measured_us,mime=rows[media_id]
+                if config['reference_content_types'] and mime not in config['reference_content_types']:raise GenerationError('Эта модель не принимает формат референса')
                 measured_refs.append((media_kind,media_size,measured_us))
                 if media_kind not in config.get('reference_kinds',[]):raise GenerationError('Тип референса не поддерживается')
                 counts[media_kind]=counts.get(media_kind,0)+1
