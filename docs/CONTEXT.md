@@ -199,3 +199,5 @@ local disabled route; native/bot/own recipe/trend conditional ratio support.
 - Kling V3 Turbo I2V offline: 1 owner-scoped JPEG/PNG up to 10 MiB, source 3/5 credits/sec, real KIE vendor rates separately 20.2/25.2, original framing and fixed audio. No hidden ratio, unsupported markers, conversion, live upload or deployment. Quote and exact upload binding both enforce the documented route.
 
 - Wan 2.7 T2V offline: 3/5 APIX credits/sec, 16/24 KIE credits/sec, 2/3/5/8/10/12/15 seconds, five ratios, integer provider duration and ratio field, exact source defaults. No audio URL, seed, unsupported marker or live provider action.
+
+- Wan 2.7 I2V offline: source bot/miniapp cap explicitly defaults to one initial photo; KIE separately supports additional final-frame/continuation modes, not exposed by this source route. Owner-scoped JPEG/PNG/WebP ≤20 MiB local, exact scalar first_frame_url and receipt binding, fixed source defaults, 3/5 source credits/sec vs 16/24 KIE, disabled staging and no live generation.

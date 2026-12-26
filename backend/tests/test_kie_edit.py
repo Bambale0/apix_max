@@ -274,3 +274,62 @@ def test_kling_v3_turbo_one_owned_jpeg_png_without_markers(setup,tmp_path):
         row=s.get(GenerationJob,job);assert row.status=='done'
         mid=row.result['media_ids'][0];assert s.scalar(select(WalletReservation.status).where(WalletReservation.operation_key==f'generation:{job}'))=='captured'
     assert len(downloads)==1 and media.get(uid,mid,'result').data==mp4 and Wallet(store).balance(uid)==9100
+
+
+def test_wan27_first_frame_only_uses_exact_owned_scalar_echo(setup,tmp_path):
+    import shutil,subprocess
+    from apix_max.kie_market import WAN27_IMAGE_KEY as key,WAN27_IMAGE_VERSION as version
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):pytest.skip('requires local synthetic video fixtures')
+    path=tmp_path/'two.mp4'
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10:d=2','-c:v','mpeg4','-y',str(path)],check=True,timeout=10)
+    mp4=path.read_bytes()
+    store,uid,media,a,b,foreign=setup
+    assert stage_local(store,1,key=key)=={'staged':1,'unchanged':0,'enabled':0}
+    assert stage_local(store,1,key=key)=={'staged':0,'unchanged':1,'enabled':0}
+    with store.transaction() as s:
+        row=s.get(CatalogModel,key);assert not row.enabled and row.contract['generation']['resolution_price_minor']=={'720p':300,'1080p':500}
+        row.enabled=True # synthetic only
+    spec=next(x for x in store.catalog('video') if x['key']==key)
+    assert spec['aspect_ratios']==[] and spec['modes']==['image'] and spec['max_refs']==1 and not spec['native_typed_references']
+    svc=GenerationService(store,enabled=True)
+    p=GenerationInput(model=key,prompt='Animate the first frame',mode='image',duration=2,resolution='720p',reference_ids=[a])
+    q=svc.quote(uid,'video',p);assert q.cost_minor==600 and q.billable_duration_us==2_000_000
+    webp=media.create_reference(uid,Output(b'RIFF\x10\x00\x00\x00WEBPsynthetic','ref.webp','image/webp'))['id']
+    assert svc.quote(uid,'video',p.model_copy(update={'resolution':'1080p','reference_ids':[webp]})).cost_minor==1000
+    for changes in ({'reference_ids':[]},{'reference_ids':[a,b]},{'reference_ids':[foreign]},{'aspect_ratio':'16:9'},
+        {'generate_audio':False},{'mode':'text'},{'duration':4},{'prompt':'Animate @Image 1'}):
+        with pytest.raises(GenerationError):svc.quote(uid,'video',p.model_copy(update=changes))
+    job=svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))['id']
+    calls=[];uploads=[];creates=[];echo={};downloads=[]
+    scope={(key,'video',version)}
+    def api(req):
+        calls.append(req);assert req.headers['authorization']=='Bearer synthetic' and 'cookie' not in req.headers
+        if req.url.host=='kieai.redpandaai.co':
+            obj=receipt(req,PNG);uploads.append(obj['data']['downloadUrl']);return httpx.Response(200,json=obj)
+        if req.method=='POST':
+            body=json.loads(req.content);creates.append(body)
+            assert body=={'model':key,'input':{'prompt':p.prompt,'duration':2,'resolution':'720p','prompt_extend':False,'watermark':False,'first_frame_url':uploads[0]}}
+            with store.transaction() as s:assert [x['media_id'] for x in s.get(MarketUploadBinding,job).evidence]==[a]
+            return httpx.Response(200,json={'code':200,'data':{'taskId':TASK}})
+        return httpx.Response(200,json={'code':200,'data':{'taskId':TASK,'model':key,'state':'success','creditsConsumed':32,
+            'param':json.dumps({'model':key,'input':{**creates[0]['input'],**echo}}),
+            'resultJson':json.dumps({'resultUrls':['https://'+HOST+'/synthetic.mp4']})}})
+    def raw(req):downloads.append(req);assert 'authorization' not in req.headers;return httpx.Response(200,content=mp4)
+    with httpx.Client(transport=httpx.MockTransport(api)) as c,httpx.Client(transport=httpx.MockTransport(raw)) as r:
+        adapter=MarketAdapter(c,r,'synthetic',market_routes(),media,result_hosts={HOST},enabled=True,upload_reviewed=True)
+        route=market_routes()[key];payload={**p.model_dump(),'provider_route_version':version,'billable_duration_us':2_000_000}
+        assert adapter._prepare(payload,route)['input']=={'prompt':p.prompt,'duration':2,'resolution':'720p','prompt_extend':False,'watermark':False}
+        for change in ({'aspect_ratio':'16:9'},{'reference_ids':[a,b]},{'prompt':'@Image 1'},{'first_clip_url':'https://external.test/video.mp4'},{'last_frame_url':'https://external.test/photo.png'}):
+            assert adapter.submit(request_key=str(uuid4()),actor_id=uid,kind='video',payload={**payload,**change}).state=='rejected'
+        assert not calls
+        assert cycle_once(store,adapter,scope,dispatch=True)['submitted'] and len(uploads)==len(creates)==1
+        with store.transaction() as s:row=s.get(GenerationJob,job);op=row.provider_client_id;payload=row.payload
+        assert adapter.submit(request_key=op,actor_id=uid,kind='video',payload=payload).state=='unknown' and len(calls)==2
+        for change in ({'first_frame_url':'https://tempfile.redpandaai.co/other/photo.png'},{'image_urls':uploads},{'last_frame_url':uploads[0]},{'first_clip_url':'https://external.test/video.mp4'},{'duration':'2'},{'watermark':True}):
+            echo.clear();echo.update(change);assert adapter.poll(task_id=TASK,request_key=op,actor_id=uid,payload=payload).state=='unknown'
+        assert not downloads
+        echo.clear();assert cycle_once(store,adapter,scope,recovery=True,now=datetime.now(timezone.utc)+timedelta(seconds=5))['polled_terminal']
+    with store.transaction() as s:
+        row=s.get(GenerationJob,job);assert row.status=='done'
+        mid=row.result['media_ids'][0];assert s.scalar(select(WalletReservation.status).where(WalletReservation.operation_key==f'generation:{job}'))=='captured'
+    assert len(downloads)==1 and media.get(uid,mid,'result').data==mp4 and Wallet(store).balance(uid)==9400

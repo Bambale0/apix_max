@@ -41,6 +41,8 @@ KLING_TURBO_DURATIONS=(3,5,8,10,15)
 KLING_TURBO_RATIOS=('16:9','9:16','1:1')
 WAN27_TEXT_KEY='wan/2-7-text-to-video'
 WAN27_TEXT_VERSION='kie-market-wan27-text-v1'
+WAN27_IMAGE_KEY='wan/2-7-image-to-video'
+WAN27_IMAGE_VERSION='kie-market-wan27-image-v1'
 WAN27_DURATIONS=(2,3,5,8,10,12,15)
 WAN27_RATIOS=('16:9','9:16','1:1','4:3','3:4')
 SEEDREAM_RATIOS=('1:1','4:3','3:4','16:9','9:16','2:3','3:2','21:9')
@@ -86,7 +88,8 @@ def market_routes():
         GROK_ANIMATE_KEY:MarketVideoRoute(GROK_ANIMATE_KEY,GROK_ANIMATE_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000,references=7,reference_policy=ReferencePolicy(limits={'image':7},total=7,max_bytes=48*1024*1024,max_file_bytes=10*1024*1024,marker_style='grok_one_based'),aspect_ratio_min_refs=2),
         KLING_TURBO_TEXT_KEY:MarketVideoRoute(KLING_TURBO_TEXT_KEY,KLING_TURBO_TEXT_VERSION,KLING_TURBO_RATIOS,KLING_TURBO_DURATIONS,(('720p',Decimal('20.2')),('1080p',Decimal('25.2'))),2500,fixed_mode=None),
         KLING_TURBO_IMAGE_KEY:MarketVideoRoute(KLING_TURBO_IMAGE_KEY,KLING_TURBO_IMAGE_VERSION,(),KLING_TURBO_DURATIONS,(('720p',Decimal('20.2')),('1080p',Decimal('25.2'))),2500,references=1,fixed_mode=None,reference_max_bytes=10*1024*1024,reference_mimes=('image/jpeg','image/png')),
-        WAN27_TEXT_KEY:MarketVideoRoute(WAN27_TEXT_KEY,WAN27_TEXT_VERSION,WAN27_RATIOS,WAN27_DURATIONS,(('720p',Decimal('16')),('1080p',Decimal('24'))),5000,fixed_mode=None)}
+        WAN27_TEXT_KEY:MarketVideoRoute(WAN27_TEXT_KEY,WAN27_TEXT_VERSION,WAN27_RATIOS,WAN27_DURATIONS,(('720p',Decimal('16')),('1080p',Decimal('24'))),5000,fixed_mode=None),
+        WAN27_IMAGE_KEY:MarketVideoRoute(WAN27_IMAGE_KEY,WAN27_IMAGE_VERSION,(),WAN27_DURATIONS,(('720p',Decimal('16')),('1080p',Decimal('24'))),5000,references=1,fixed_mode=None,reference_max_bytes=20*1024*1024,reference_mimes=('image/jpeg','image/png','image/webp'))}
 
 
 def strict_json(data):
@@ -155,8 +158,10 @@ class MarketAdapter:
                 route.reference_policy.check(mode=payload['mode'],prompt=prompt,duration=seconds,refs=[('image',1,None) for _ in refs])
                 prompt=route.reference_policy.provider_prompt(prompt)
             elif '@' in prompt:raise ValueError('Unverified Market video reference')
-            if route.upstream_model==WAN27_TEXT_KEY:
-                return {'model':route.upstream_model,'input':{'prompt':prompt,'duration':seconds,'resolution':payload['resolution'],'ratio':ratio,'prompt_extend':False,'watermark':False}}
+            if route.upstream_model in (WAN27_TEXT_KEY,WAN27_IMAGE_KEY):
+                body={'prompt':prompt,'duration':seconds,'resolution':payload['resolution'],'prompt_extend':False,'watermark':False}
+                if ratio is not None:body['ratio']=ratio
+                return {'model':route.upstream_model,'input':body}
             body={'prompt':prompt,'duration':str(seconds),'resolution':payload['resolution']}
             if route.fixed_mode is not None:body['mode']=route.fixed_mode
             if ratio is not None:body['aspect_ratio']=ratio
@@ -180,9 +185,14 @@ class MarketAdapter:
         except (ValueError,TypeError,AttributeError):return ProviderOutcome('rejected')
         if route.references:
             if self.upload is None:return ProviderOutcome('unknown')
-            try:body['input']['image_urls']=self.upload.prepare(actor_id,request_key,payload,kind=route.kind,policy=route.reference_policy if isinstance(route,MarketVideoRoute) else None,
-                max_bytes=route.reference_max_bytes if isinstance(route,MarketVideoRoute) else None,
-                allowed_mimes=route.reference_mimes if isinstance(route,MarketVideoRoute) else ())
+            try:
+                urls=self.upload.prepare(actor_id,request_key,payload,kind=route.kind,policy=route.reference_policy if isinstance(route,MarketVideoRoute) else None,
+                    max_bytes=route.reference_max_bytes if isinstance(route,MarketVideoRoute) else None,
+                    allowed_mimes=route.reference_mimes if isinstance(route,MarketVideoRoute) else ())
+                if route.upstream_model==WAN27_IMAGE_KEY:
+                    if len(urls)!=1:raise ValueError('One first frame required')
+                    body['input']['first_frame_url']=urls[0]
+                else:body['input']['image_urls']=urls
             except UploadConflict:return ProviderOutcome('unknown')
             except (MediaError,httpx.HTTPError,ValueError,TypeError,AttributeError,RecursionError):
                 # KIE documents free uploads; paid createTask has not been called.
@@ -235,8 +245,8 @@ class MarketAdapter:
             if original.get('model')!=expected['model'] or not isinstance(original_input,dict) or any(original_input.get(k)!=v for k,v in expected['input'].items()):
                 return ProviderOutcome('unknown')
             if isinstance(route,MarketVideoRoute):
-                allowed=set(expected['input'])|({'aspect_ratio','nsfw_checker'} if route.fixed_mode is not None else set())|({'image_urls'} if route.references else set())
-                if route.upstream_model==WAN27_TEXT_KEY:
+                allowed=set(expected['input'])|({'aspect_ratio','nsfw_checker'} if route.fixed_mode is not None else set())|(({'first_frame_url'} if route.upstream_model==WAN27_IMAGE_KEY else {'image_urls'}) if route.references else set())
+                if route.upstream_model in (WAN27_TEXT_KEY,WAN27_IMAGE_KEY):
                     allowed.add('nsfw_checker')
                     if (type(original_input.get('duration')) is not int or original_input.get('prompt_extend') is not False or original_input.get('watermark') is not False
                         or original_input.get('nsfw_checker',True) is not True):return ProviderOutcome('unknown')
@@ -244,7 +254,8 @@ class MarketAdapter:
             if route.upstream_model==GROK_TEXT_KEY and (original_input.get('enable_pro',False) is not False or set(original_input)-{'prompt','aspect_ratio','enable_pro','nsfw_checker'}):return ProviderOutcome('unknown')
             if isinstance(route,MarketVideoRoute) and 'aspect_ratio' not in expected['input'] and original_input.get('aspect_ratio') is not None:return ProviderOutcome('unknown')
             if route.references:
-                if self.upload is None or not self.upload.matches(actor_id,request_key,payload,original_input.get('image_urls'),kind=route.kind):
+                echoed=[original_input.get('first_frame_url')] if route.upstream_model==WAN27_IMAGE_KEY else original_input.get('image_urls')
+                if self.upload is None or not self.upload.matches(actor_id,request_key,payload,echoed,kind=route.kind):
                     return ProviderOutcome('unknown')
             state=data.get('state')
             if state in ('waiting','queuing','generating'):return ProviderOutcome('accepted',task_id=task_id)
