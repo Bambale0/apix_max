@@ -1,0 +1,186 @@
+"""Dedicated MAX test bot long polling; explicit opt-in, no paid operations.
+
+This never changes subscriptions or sends broadcasts. One process owns the
+persistent cursor and only the durable user-requested reply queue is drained.
+"""
+import fcntl
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+from contextlib import contextmanager
+
+import httpx
+from .app import Settings
+from .bot import parse_command
+from .db import Store
+from .worker import MAX_API, drain_once
+
+TYPES = 'bot_started,message_created,message_callback'
+LIMIT = 30
+MAX_UPDATE = 256 * 1024
+MAX_BATCH = LIMIT * MAX_UPDATE + 65536
+LOCAL_API = 'http://api:8000'
+
+
+class PollHeld(RuntimeError):
+    """No cursor advancement until a whole batch is acknowledged."""
+
+
+@contextmanager
+def exclusive_cursor(path: Path):
+    with path.with_suffix('.lock').open('a', encoding='utf-8') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise PollHeld('Cursor already owned') from None
+        yield
+
+
+def read_marker(path):
+    if not path.exists():
+        return None
+    with path.open('rb') as cursor:
+        raw = cursor.read(129)
+    if len(raw) > 128:
+        raise PollHeld('Oversized durable cursor')
+    marker = json.loads(raw)
+    if type(marker) is not int:
+        raise PollHeld('Malformed durable cursor')
+    return marker
+
+
+def persist_marker(path, marker):
+    if type(marker) is not int:
+        raise PollHeld('Invalid cursor')
+    fd, tmp = tempfile.mkstemp(prefix='.poll-', dir=path.parent)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as out:
+            json.dump(marker, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def bounded_json(client, method, url, *, limit, **kwargs):
+    with client.stream(method, url, follow_redirects=False, **kwargs) as result:
+        if result.status_code != 200:
+            raise PollHeld(f'HTTP {result.status_code}')
+        raw = bytearray()
+        for chunk in result.iter_bytes(chunk_size=65536):
+            if len(raw) + len(chunk) > limit:
+                raise PollHeld('Oversized response')
+            raw.extend(chunk)
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise PollHeld('Invalid response')
+    return value
+
+
+class TestPoller:
+    __test__ = False
+
+    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API):
+        if local_api not in (LOCAL_API, 'http://127.0.0.1:8000'):
+            raise ValueError('Local webhook must use the dedicated service or loopback')
+        self.settings, self.store, self.client, self.cursor = settings, store, client, cursor
+        self.local_api = local_api
+        self.auth = {'Authorization': settings.bot_token}
+        self.marker = read_marker(cursor)
+
+    def ready(self):
+        info = bounded_json(self.client, 'GET', MAX_API+'/me', limit=65536, headers=self.auth)
+        if info.get('username') != self.settings.bot_username or info.get('is_bot') is not True:
+            raise PollHeld('Unexpected MAX identity')
+        subscriptions = bounded_json(self.client, 'GET', MAX_API+'/subscriptions', limit=65536, headers=self.auth)
+        if subscriptions.get('subscriptions') != []:
+            raise PollHeld('Polling refused while webhook status is not clear')
+        health = bounded_json(self.client, 'GET', self.local_api+'/health', limit=4096)
+        if health.get('status') != 'ok':
+            raise PollHeld('Local API is not ready')
+        config = bounded_json(self.client, 'GET', self.local_api+'/api/v1/auth/config', limit=4096)
+        if config.get('platform') != 'max' or config.get('bot_username') != self.settings.bot_username:
+            raise PollHeld('Local MAX API identity mismatch')
+
+    def poll_once(self):
+        params = {'timeout': 15, 'limit': LIMIT, 'types': TYPES}
+        if self.marker is not None:
+            params['marker'] = self.marker
+        body = bounded_json(self.client, 'GET', MAX_API+'/updates', limit=MAX_BATCH,
+                            params=params, headers=self.auth)
+        updates, next_marker = body.get('updates'), body.get('marker')
+        if not isinstance(updates, list) or len(updates) > LIMIT or type(next_marker) is not int:
+            raise PollHeld('Invalid poll batch')
+        for update in updates:
+            if not isinstance(update, dict):
+                raise PollHeld('Malformed update')
+            if update.get('update_type') not in TYPES.split(','):
+                continue
+            stamp = update.get('timestamp')
+            now = int(time.time()*1000)
+            if type(stamp) is not int or not now-300000 <= stamp <= now+60000:
+                continue
+            if update.get('update_type') == 'bot_started' and update.get('chat_type', 'dialog') != 'dialog':
+                continue
+            if parse_command(update, native=True) is None:
+                continue
+            if len(json.dumps(update, ensure_ascii=False).encode()) > MAX_UPDATE:
+                raise PollHeld('Oversized update')
+            ack = bounded_json(self.client, 'POST', self.local_api+'/api/max/webhook', limit=4096,
+                               headers={'X-Max-Bot-Api-Secret': self.settings.webhook_secret}, json=update)
+            if ack.get('ok') is not True:
+                raise PollHeld('Local admission not acknowledged')
+        persist_marker(self.cursor, next_marker)
+        self.marker = next_marker
+        for _ in range(40):
+            state = drain_once(self.store, self.client, token=self.settings.bot_token, enabled=True)
+            if state == 'idle':
+                break
+            if state in ('rate_limited', 'busy'):
+                time.sleep(0.55)
+            elif state in ('sent', 'unknown', 'rejected'):
+                print('Reply state', state, flush=True)
+
+
+def main():
+    if (os.environ.get('MAX_DEDICATED_TEST_RUNTIME') != '1' or
+            os.environ.get('MAX_DEDICATED_TEST_POLLING') != '1' or
+            os.environ.get('MAX_ENABLE_BOT_SENDS') != '1'):
+        print('Dedicated MAX test polling disabled', flush=True)
+        return
+    settings = Settings.from_env()
+    if not settings.database_url.startswith('sqlite:////'):
+        raise ValueError('Dedicated MAX testing requires separate absolute SQLite path')
+    cursor = Path(os.environ.get('MAX_TEST_CURSOR', '/data/poll-marker.json'))
+    if not cursor.is_absolute() or not cursor.parent.is_dir():
+        raise ValueError('Dedicated persistent cursor directory required')
+    with exclusive_cursor(cursor), httpx.Client(timeout=httpx.Timeout(40, connect=5), follow_redirects=False, trust_env=False, verify=os.environ.get('SSL_CERT_FILE') or True) as client:
+        poller = TestPoller(settings, Store(settings.database_url), client, cursor,
+                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API))
+        last_check = None
+        while True:
+            try:
+                if last_check is None or time.monotonic() - last_check >= 300:
+                    poller.ready()
+                    last_check = time.monotonic()
+                    print('Dedicated MAX test polling ready', flush=True)
+                poller.poll_once()
+                time.sleep(0.2)
+            except Exception as error:
+                # Never log payloads, headers or URLs containing private data.
+                print('Poll cycle held:', type(error).__name__, flush=True)
+                last_check = None
+                time.sleep(10)
+
+
+if __name__ == '__main__':
+    main()
