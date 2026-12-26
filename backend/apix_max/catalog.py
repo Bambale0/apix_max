@@ -60,10 +60,17 @@ class Catalog:
                           'modes':v.modes,'available_in_studio':False}
                 s.execute(self.store.insert(CatalogModel).values(key=v.key,kind=v.kind,contract=contract,enabled=False,revision=1)
                     .on_conflict_do_nothing(index_elements=[CatalogModel.key]))
+            from .extra_candidates import candidates,pending_contract
+            extras=candidates()
+            for i,(key,(label,_,route,_,_)) in enumerate(extras.items()):
+                s.execute(self.store.insert(CatalogCard).values(kind=route.kind,display_name=label,position=len(cards[route.kind])+i)
+                    .on_conflict_do_nothing(index_elements=[CatalogCard.kind,CatalogCard.display_name]))
+                s.execute(self.store.insert(CatalogModel).values(key=key,kind=route.kind,contract=pending_contract(key),enabled=False,revision=1)
+                    .on_conflict_do_nothing(index_elements=[CatalogModel.key]))
             for position,(key,label,credits,price) in enumerate(PLANS):
                 s.execute(self.store.insert(CreditPlan).values(key=key,label=label,credits_minor=credits,
                     price_rub_minor=price,enabled=False,position=position).on_conflict_do_nothing(index_elements=[CreditPlan.key]))
-        return {'cards':sum(map(len,cards.values())),'variants':len(variants),'plans':len(PLANS)}
+        return {'cards':sum(map(len,cards.values()))+len(extras),'variants':len(variants)+len(extras),'plans':len(PLANS)}
 
     def summary(self):
         with self.store.transaction() as s:
@@ -110,7 +117,17 @@ class Catalog:
             before=dict(row.contract)
             after={**before,'credits_minor':change.credits_minor,'credits':change.credits_minor/100}
             spec=before.get('generation')
-            if isinstance(spec,dict):
+            if before.get('pending_price'):
+                from .extra_candidates import candidates,pending_contract,priced_contract
+                entry=candidates().get(key)
+                if entry is None or row.enabled or before!=pending_contract(key):raise CatalogConflict('Контракт требует проверки')
+                dimension=entry[3];proposed=getattr(change,dimension)
+                other='resolution_price_minor' if dimension=='quality_price_minor' else 'quality_price_minor'
+                if not proposed or getattr(change,other) is not None or min(proposed.values())!=change.credits_minor:
+                    raise CatalogConflict('Укажите все тарифы и минимальную цену')
+                try:after=priced_contract(key,proposed)
+                except ValueError as exc:raise CatalogConflict('Недопустимый тариф') from exc
+            elif isinstance(spec,dict):
                 new_spec=dict(spec)
                 for dimension in ('quality_price_minor','resolution_price_minor'):
                     former=spec.get(dimension) or {}

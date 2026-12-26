@@ -33,6 +33,13 @@ class NeironychOnly:
 
     def allows(self,row):
         if row is None:return False
+        from .extra_candidates import candidates,priced_contract
+        entry=candidates().get(row.key)
+        if entry is not None:
+            try:
+                expected=priced_contract(row.key,row.contract['generation'][entry[3]])
+            except (KeyError,TypeError,ValueError):return False
+            if row.contract!=expected:return False
         provider=row.contract.get('provider');spec=row.contract.get('generation')
         if not isinstance(provider,dict) or not isinstance(spec,dict) or spec.get('verified') is not True:return False
         version=spec.get('provider_route_version')
@@ -44,5 +51,7 @@ class NeironychOnly:
         # Unstaged reviewed source rows are visible only as disabled metadata;
         # direct provider routes remain excluded even if accidentally enabled.
         if row.key not in self.catalog_keys:return False
+        from .extra_candidates import candidates,pending_contract
+        if row.key in candidates():return self.allows(row) or (not row.enabled and row.contract==pending_contract(row.key))
         if row.key not in self.base_keys:return not row.enabled and not row.contract.get('provider') and not row.contract.get('generation')
         return self.allows(row) or (not row.enabled and not row.contract.get('provider') and not row.contract.get('generation'))
