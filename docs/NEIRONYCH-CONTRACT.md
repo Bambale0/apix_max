@@ -124,3 +124,29 @@ invalidates the current quote and rotates the callback nonce. Cancelling an
 in-flight import fences its final attachment claim; there is no replacement,
 resend, charge, or deletion of the imported original. The typed admission
 still rechecks the final ordered slots before creating any job.
+
+## Explicit one-shot generation runner (live gates closed)
+`python -m apix_max.generation_worker` is a separate MAX-only process,
+not started by the ASGI app. Exact `model_key@route_version` allowlist
+selects a single pinned version per model from 26 offline route revisions
+(19 initial registry routes, three advanced revisions, HappyWan advanced,
+three text service routes). Transport-only unpriced Seedance/H3/etc are
+not selectable. Reviewed storage host allowlist is required for dispatch
+of typed media routes. The separate `MAX_GENERATION_NEIRONYCH_API_KEY`
+is worker-only; no source Telegram key or MAX bot credential is needed.
+The dispatch and read-only recovery configuration flags are independently
+parsed, but code-level live gates explicitly remain false until actual
+provider entitlements, exact billing and receipt finality are verified.
+Even setting all environment flags cannot open the DB, create a client,
+or make an upstream request through this entry point today.
+
+Mock-injected one-shot cycles filter each claim/settlement by exact model
+key, kind, payload model identity and immutable route-version before any
+mutation. A mismatched/unsupported job stays unmodified and its held funds
+are not refunded or captured by the wrong worker. Concurrent claims still
+use an atomic status comparison; recovery never sends a generation POST.
+Stale submissions are marked unknown only after a conservative two-hour
+worker lease (including multi-file ticket+PUT), never requeued. Tests
+verify real adapter request shape using synthetic local mock transports
+and separately exercise scoped PostgreSQL concurrency. No real paid or
+read-only provider request is made by development/CI.
