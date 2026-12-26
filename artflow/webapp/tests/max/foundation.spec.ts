@@ -1295,3 +1295,54 @@ test("Kling 3 single shot text mode audio switch is preserved through explicit q
   expect(quotes[0]).toMatchObject({model:model.key,mode:"text",resolution:"std",duration:3,aspect_ratio:"16:9",generate_audio:false,reference_ids:[]});
   expect(submitted[0]).toMatchObject({model:model.key,mode:"text",resolution:"std",duration:3,generate_audio:false,quoted_minor:1800});
 });
+
+test("MAX catalog-only admin prices all pending tiers and never activates model",async({page})=>{
+  const writes:any[]=[];
+  let row:any={key:"seedream-5.5",kind:"image",enabled:false,revision:1,contract:{display_name:"Seedream 5.5",credits_minor:null,pending_price:{dimension:"quality_price_minor",tiers:["1K","2K"],upstream_public_rub:{"1K":"2.28","2K":"3.99"},unit:"generation"}}};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/web/**",r=>r.fulfill({status:404}));
+  await page.route("**/api/v1/**",r=>{
+    const p=new URL(r.request().url()).pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false,catalog_admin:true}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:false}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(p==="/api/v1/max-admin/catalog")return r.fulfill({json:[row]});
+    if(p==="/api/v1/max-admin/catalog/seedream-5.5"){
+      const body=r.request().postDataJSON();writes.push(body);
+      if(writes.length>1)return r.fulfill({status:409,json:{detail:"Каталог изменился"}});
+      row={...row,revision:2,contract:{display_name:"Seedream 5.5",credits_minor:125,generation:{pricing:"fixed",quality_price_minor:{"1K":125,"2K":230}}}};
+      return r.fulfill({json:row});
+    }
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await page.getByRole("navigation",{name:"Основная навигация"}).getByRole("tab",{name:"Профиль"}).click();
+  await page.getByRole("button",{name:"Управление APIX"}).click();
+  await expect(page.getByRole("heading",{name:"Тарифы моделей"})).toBeVisible();
+  await page.getByRole("button",{name:/Seedream 5.5.*Тариф не задан/}).click();
+  await page.getByLabel("1K (кр.)").fill("1,25");
+  await expect(page.getByRole("button",{name:"Проверить тариф"})).toBeDisabled();
+  await page.getByLabel("2K (кр.)").fill("2.30");
+  await page.getByRole("button",{name:"Проверить тариф"}).click();
+  expect(writes).toEqual([]);
+  await page.getByRole("button",{name:"Подтвердить тариф"}).click();
+  await expect(page.getByText("Тариф сохранён. Доступность модели не изменена.")).toBeVisible();
+  expect(writes).toEqual([{expected_revision:1,credits_minor:125,quality_price_minor:{"1K":125,"2K":230}}]);
+  await page.getByRole("button",{name:"Назад к списку"}).click();
+  await expect(page.getByRole("button",{name:/Seedream 5.5.*Отключена/})).toBeVisible();
+  await page.getByRole("button",{name:/Seedream 5.5.*Отключена/}).click();
+  await page.getByLabel("2K (кр.)").fill("3.00");
+  await page.getByRole("button",{name:"Проверить тариф"}).click();
+  await page.getByRole("button",{name:"Подтвердить тариф"}).click();
+  await expect(page.getByRole("alert")).toContainText("Обновите каталог");
+  await expect(page.getByRole("button",{name:"Проверить тариф"})).toBeDisabled();
+  expect(writes.length).toBe(2);
+  await page.getByRole("button",{name:"Обновить каталог"}).click();
+  await expect(page.getByRole("button",{name:/Seedream 5.5.*Отключена/})).toBeEnabled();
+  expect(writes.length).toBe(2);
+});

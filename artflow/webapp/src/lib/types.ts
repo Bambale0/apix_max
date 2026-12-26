@@ -27,6 +27,7 @@ export type GenerationStatus = "pending" | "processing" | "done" | "failed" | st
 export type AppLanguage = "ru" | "en";
 
 export interface UserProfile {
+  catalog_admin?:boolean;
   user_admin?:boolean;
   operations_admin?:boolean;
   manual_credit_admin?:boolean;

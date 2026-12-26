@@ -22,6 +22,8 @@ def test_pending_prices_admin_exact_tiers_and_no_activation(tmp_path):
         store.get_or_create(s,Identity(2,'Other','',None,'ru'))
     cat.grant_local_admin(1);Wallet(store).credit(uid,'synthetic',1000)
     with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True)) as c:
+        assert c.get('/api/v1/me',headers=auth(1)).json()['catalog_admin'] is True
+        assert c.get('/api/v1/me',headers=auth(2)).json()['catalog_admin'] is False
         summary=c.get('/api/v1/public/models').json()
         assert 'Seedream 5.0 Flash' in summary['image'] and 'Gemini Omni 1.2 Flash' in summary['video']
         for key,(label,shape,route,dimension,rates) in candidates().items():
