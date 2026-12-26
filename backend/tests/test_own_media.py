@@ -26,7 +26,7 @@ def test_own_recipe_and_idempotent_result_clone_never_charge_or_expose_other_own
         def submit(self,**params):return ProviderOutcome('done',media=(Output(PNG,'first.png','image/png'),Output(PNG+b'2','second.png','image/png')))
     assert svc.run_once(Mock());balance=Wallet(store).balance(uid);assert balance==800
     originals=svc.get(uid,jid)['result']['media_ids'];settings=Settings(url,TOKEN,'test_max_bot',SECRET)
-    with TestClient(create_app(settings,store,generation_enabled=True)) as c:
+    with TestClient(create_app(settings,store,generation_enabled=True,synthetic_model_catalog=True)) as c:
         endpoint=f'/api/v1/generations/{jid}'
         recipe=c.get(endpoint+'/own-recipe',headers=auth(1));assert recipe.status_code==200
         body=recipe.json();assert body['prompt']==p.prompt and body['count']==2 and body['references']==[{'url':'/api/v1/media/'+ref,'kind':'image'}]*2

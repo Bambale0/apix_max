@@ -100,7 +100,7 @@ class FeedService:
         # Use a revocable public alias and slot, never internal private media IDs.
         urls=[f'/api/v1/feed-media/{publication.public_key}/{i}' for i,_ in enumerate(self._result_ids(job))]
         return {'id':job.id,'model':job.model_key,'gen_type':job.kind,'native_generation':True,
-                'repeat_available':self.repeat_enabled and source_eligible(s,job),'prompt_hidden':True,'result_url':urls[0] if urls else '',
+                'repeat_available':self.repeat_enabled and source_eligible(s,job,self.store),'prompt_hidden':True,'result_url':urls[0] if urls else '',
                 'result_urls':urls,'likes_count':likes,'is_mine':viewer==job.user_id,
                 'remixes':s.scalar(select(func.count(GenerationJob.id)).where(GenerationJob.status=='done',
                     (GenerationJob.root_source_id==job.id if job.root_source_id is None else GenerationJob.repeat_source_id==job.id))),

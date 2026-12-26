@@ -1,4 +1,6 @@
-# APIX MAX — source model parity checkpoint
+# APIX MAX — historical original-source parity checkpoint
+
+**Scope changed 26 December 2026 15:01 MSK: only models available through Neironych are offered. The direct Market candidates below are archived offline evidence, not product scope or a remaining task list. See [current Neironych-only scope](NEIRONYCH-ONLY-SCOPE.md).**
 
 Source catalog snapshot: `lena_bot@c310c499d9a5717c71b58d4edd941d07503c667f`; 44 public cards, 170 seeded source variants. Registry rows describe **offline candidate routes**, not live activation or full source feature parity. Cards group some distinct routes, and historical/hidden base keys also exist; do not treat key counts as card coverage.
 

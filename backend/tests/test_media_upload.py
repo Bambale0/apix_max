@@ -77,7 +77,7 @@ def test_api_resumable_original_gates_and_larger_local_cap(env,monkeypatch):
     disabled=TestClient(create_app(settings,store))
     assert disabled.post('/api/v1/media-uploads',json=body.model_dump(),headers=auth(1)).status_code==503
     monkeypatch.setenv('MAX_MEDIA_RESUMABLE_MAX_BYTES',str(30*1024*1024))
-    c=TestClient(create_app(settings,store,generation_enabled=True));root='/api/v1/media-uploads'
+    c=TestClient(create_app(settings,store,generation_enabled=True,synthetic_model_catalog=True));root='/api/v1/media-uploads'
     assert c.get(root+'/policy',headers=auth(1)).json()['max_bytes']==30*1024*1024
     result=c.post(root,json=body.model_dump(),headers=auth(1));assert result.status_code==200;sid=result.json()['id']
     url=root+'/'+sid

@@ -1,3 +1,5 @@
+> **Archived offline reference.** Per owner direction 26 December 2026, APIX MAX offers only Neironych models. Direct KIE has no executable worker or public catalog admission. Preserve this history and synthetic regression tests; do not activate or extend these routes.
+
 # Independent MAX KIE Market candidate (offline)
 
 Sources reviewed 26 December 2026:

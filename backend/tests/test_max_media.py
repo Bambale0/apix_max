@@ -44,7 +44,7 @@ def env(tmp_path):
             'counts':[1],'max_prompt':10000,'max_refs':5,'reference_kinds':['image','video','audio'],'reference_limits':{'image':3,'video':2,'audio':2},
             'pricing':'per_second_with_video_refs','duration':[5],'resolution':['720p'],'aspect_ratio':['9:16'],'generate_audio_option':True}}))
     Wallet(store).credit(uid,'seed',2000)
-    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,bot_flows_enabled=True,bot_media_enabled=True)) as c:
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,synthetic_model_catalog=True,bot_flows_enabled=True,bot_media_enabled=True)) as c:
         yield store,uid,c
 
 def enter_reference(env):

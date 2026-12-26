@@ -785,6 +785,7 @@ class Store:
     def __init__(self, database_url: str):
         if not database_url or not database_url.startswith(("sqlite://", "postgresql+psycopg://")):
             raise ValueError("A separate MAX database URL is required")
+        self.model_policy = None # explicitly injected only by the public MAX factory
         self.engine = create_engine(database_url, pool_pre_ping=True, hide_parameters=True)
         if self.engine.dialect.name == "sqlite":
             @event.listens_for(self.engine, "connect")
@@ -794,6 +795,16 @@ class Store:
                 cursor.close()
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
         self.insert = sqlite_insert if self.engine.dialect.name == "sqlite" else pg_insert
+
+    def model_allowed(self,row):
+        return row is not None and (self.model_policy is None or self.model_policy.allows(row))
+
+    def model_listed(self,row):
+        return row is not None and (self.model_policy is None or self.model_policy.listed(row))
+
+    def available_model_keys(self,s):
+        rows=s.scalars(select(CatalogModel).where(CatalogModel.enabled.is_(True))).all()
+        return [r.key for r in rows if self.model_allowed(r)]
 
     def initialize_local_schema(self):
         # Explicit local-only initialization; no production auto-migrations.
@@ -845,6 +856,7 @@ class Store:
             ).order_by(CatalogModel.key)).all()
             public=[]
             for row in rows:
+                if not self.model_allowed(row):continue
                 spec=row.contract.get('generation')
                 if not isinstance(spec,dict) or spec.get('verified') is not True:continue
                 # Never expose private provider mapping details to the client.

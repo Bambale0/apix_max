@@ -31,11 +31,11 @@ class RepeatMissing(GenerationError):
     pass
 
 
-def source_eligible(s,job):
+def source_eligible(s,job,store=None):
     if job.status!='done' or job.kind not in ('image','video') or job.payload.get('mode') not in ('text','image'):
         return False
     model=s.get(CatalogModel,job.model_key)
-    if not model or not model.enabled or not isinstance(model.contract.get('generation'),dict) or model.contract['generation'].get('verified') is not True:
+    if not model or not model.enabled or store is not None and not store.model_allowed(model) or not isinstance(model.contract.get('generation'),dict) or model.contract['generation'].get('verified') is not True:
         return False
     ids=job.payload.get('reference_ids') or []
     if (job.payload['mode']=='text' and ids) or (job.payload['mode']=='image' and not ids):
@@ -64,7 +64,7 @@ class RepeatService:
         if job is None or published is None or (recipe_key is not None and published.public_key!=recipe_key):
             raise RepeatMissing('Публикация недоступна')
         author=s.get(User,job.user_id)
-        if author is None or author.is_blocked or not source_eligible(s,job):
+        if author is None or author.is_blocked or not source_eligible(s,job,self.store):
             raise RepeatMissing('Повтор недоступен')
         return job,published
 

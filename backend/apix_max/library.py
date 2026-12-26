@@ -52,10 +52,9 @@ class LibraryService:
     def _category(tags):
         mapping={'photo':{'photo','фото','портрет'},'art':{'art','арт','рисунок'},'business':{'business','бизнес'},'marketing':{'marketing','маркетинг'}}
         return next((k for k,v in mapping.items() if v.intersection(tags)),'other')
-    @staticmethod
-    def _model(s,key):
+    def _model(self,s,key):
         row=s.get(CatalogModel,key)
-        if not row or not row.enabled or row.kind not in ('image','video','music') or not isinstance(row.contract.get('generation'),dict) or row.contract['generation'].get('verified') is not True:raise LibraryError('Модель недоступна')
+        if not row or not row.enabled or not self.store.model_allowed(row) or row.kind not in ('image','video','music') or not isinstance(row.contract.get('generation'),dict) or row.contract['generation'].get('verified') is not True:raise LibraryError('Модель недоступна')
         return row
     def _insert(self,s,actor,model,title,description,prompt,tags,cover,source=None):
         data={'model':model,'title':title,'description':description,'prompt':prompt,'tags':tags,'cover':cover,'source':source}
@@ -117,7 +116,7 @@ class LibraryService:
                 LibraryPrompt.source_job_id.in_(candidates),LibraryPrompt.status.in_(['pending','approved']))).all())
             eligible=set(s.scalars(select(GenerationJob.id).join(CatalogModel,CatalogModel.key==GenerationJob.model_key)
                 .where(GenerationJob.id.in_(candidates),GenerationJob.user_id==actor,CatalogModel.enabled.is_(True),
-                       CatalogModel.kind.in_(['image','video','music']))).all())
+                       CatalogModel.kind.in_(['image','video','music']),CatalogModel.key.in_(self.store.available_model_keys(s)))).all())
             return [dict(v,library_allowed=v['id'] in eligible,is_prompt_library=v['id'] in active) for v in views]
     @staticmethod
     def _visible():

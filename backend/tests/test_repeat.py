@@ -24,7 +24,7 @@ def test_repeat_owner_refs_hidden_prompt_and_root_attribution(env):
     assert svc.run_once(provider)
     feed=FeedService(store,enabled=True)
     feed.publish(a,source['id'])
-    app=create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,publication_enabled=True,repeat_enabled=True)
+    app=create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,synthetic_model_catalog=True,publication_enabled=True,repeat_enabled=True)
     with TestClient(app) as c:
         base=f"/api/v1/feed/{source['id']}"
         plan=c.get(base+'/repeat-plan',headers=auth(2)).json()
@@ -78,6 +78,6 @@ def test_repeat_is_disabled_by_default(env):
     job=svc.submit(a,'image',payload())
     assert svc.run_once(MockProvider(ProviderOutcome('done',media=(Output(SAMPLE,'out.png','image/png'),))))
     FeedService(store,enabled=True).publish(a,job['id'])
-    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,publication_enabled=True)) as c:
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,synthetic_model_catalog=True,publication_enabled=True)) as c:
         assert c.get(f"/api/v1/feed/{job['id']}",headers=auth(2)).json()['repeat_available'] is False
         assert c.get(f"/api/v1/feed/{job['id']}/repeat-plan",headers=auth(2)).status_code==503

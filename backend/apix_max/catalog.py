@@ -68,16 +68,21 @@ class Catalog:
     def summary(self):
         with self.store.transaction() as s:
             result={kind:[] for kind in KINDS}
+            if self.store.model_policy is not None:
+                rows=s.scalars(select(CatalogModel).where(CatalogModel.kind.in_(KINDS)).order_by(CatalogModel.kind,CatalogModel.key)).all()
+                for row in rows:
+                    if row.key in self.store.model_policy.base_keys and self.store.model_listed(row) and row.contract['display_name'] not in result[row.kind]:result[row.kind].append(row.contract['display_name'])
+                return result
             rows=s.scalars(select(CatalogCard).order_by(CatalogCard.kind,CatalogCard.position)).all()
             for row in rows: result[row.kind].append(row.display_name)
             return result
 
-    def reference(self):
+    def reference(self,*,generation_enabled=False):
         with self.store.transaction() as s:
             rows=s.scalars(select(CatalogModel).order_by(CatalogModel.kind,CatalogModel.key)).all()
             return [{'key':r.key,'kind':r.kind,'display_name':r.contract['display_name'],
                      'credits_minor':r.contract['credits_minor'],'modes':r.contract['modes'],
-                     'available':False,'revision':r.revision} for r in rows]
+                     'available':bool(generation_enabled and self.store.model_policy is not None and r.enabled and self.store.model_allowed(r)),'revision':r.revision} for r in rows if self.store.model_listed(r)]
 
     def active_plans(self):
         # Checkout is closed until a separate merchant and reconciliation are reviewed.
@@ -95,13 +100,13 @@ class Catalog:
         with self.store.transaction() as s:
             if s.get(CatalogAdmin,actor_id) is None: raise CatalogDenied('Permission denied')
             rows=s.scalars(select(CatalogModel).order_by(CatalogModel.kind,CatalogModel.key)).all()
-            return [{'key':r.key,'kind':r.kind,'contract':r.contract,'enabled':r.enabled,'revision':r.revision} for r in rows]
+            return [{'key':r.key,'kind':r.kind,'contract':r.contract,'enabled':r.enabled,'revision':r.revision} for r in rows if self.store.model_listed(r)]
 
     def change_price(self,actor_id,key,change:PriceChange):
         with self.store.transaction() as s:
             if s.get(CatalogAdmin,actor_id) is None: raise CatalogDenied('Permission denied')
             row=s.get(CatalogModel,key)
-            if row is None or row.revision!=change.expected_revision: raise CatalogConflict('Catalog changed or missing')
+            if row is None or not self.store.model_listed(row) or row.revision!=change.expected_revision: raise CatalogConflict('Catalog changed or missing')
             before=dict(row.contract)
             after={**before,'credits_minor':change.credits_minor,'credits':change.credits_minor/100}
             spec=before.get('generation')
