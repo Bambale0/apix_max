@@ -46,6 +46,7 @@ class VerifiedModel(BaseModel):
     reference_policy: ReferencePolicy | None = None
     max_reference_bytes: int | None = Field(default=None,ge=1,le=256*1024*1024,strict=True)
     pricing: Literal['fixed','per_second','per_second_with_video_refs']
+    fixed_bundle_outputs: int|None=Field(default=None,ge=2,le=4,strict=True)
     provider_route_version: str | None = Field(default=None,max_length=128)
     aspect_ratio: list[str] = Field(default_factory=list)
     quality: list[str] = Field(default_factory=list)
@@ -56,6 +57,7 @@ class VerifiedModel(BaseModel):
 
     @model_validator(mode='after')
     def tier_contract(self):
+        if self.fixed_bundle_outputs is not None and (self.pricing!='fixed' or self.counts!=[self.fixed_bundle_outputs] or self.duration or self.sponsored_actor_limit or self.sponsored_global_limit):raise ValueError('Invalid fixed output bundle')
         if bool(self.sponsored_actor_limit)!=bool(self.sponsored_global_limit) or self.sponsored_actor_limit>self.sponsored_global_limit:raise ValueError('Invalid sponsored quota')
         if any(k not in self.reference_kinds or not 1<=v<=self.max_refs for k,v in self.reference_limits.items()):raise ValueError('Invalid reference limits')
         if self.reference_policy is not None:
@@ -142,6 +144,7 @@ class GenerationService:
             raise GenerationDisabled('Модель пока недоступна')
         try: config=VerifiedModel.model_validate(model.contract.get('generation')).model_dump()
         except ValidationError as exc:raise GenerationDisabled('Контракт модели не подтверждён') from exc
+        if config['fixed_bundle_outputs'] is not None and kind!='image':raise GenerationError('Неподдерживаемый пакет результатов')
         if params.mode not in config.get('modes',[]) or params.count not in config.get('counts',[]):
             raise GenerationError('Неподдерживаемые параметры')
         if not params.prompt.strip(): raise GenerationError('Введите промпт')
@@ -195,7 +198,7 @@ class GenerationService:
             try: validate_amount(unit)
             except ValueError as exc: raise GenerationDisabled('Стоимость неизвестна') from exc
         billable_us=None
-        if config.get('pricing')=='fixed': cost=unit*params.count
+        if config.get('pricing')=='fixed': cost=unit if config['fixed_bundle_outputs'] is not None else unit*params.count
         elif config.get('pricing')=='per_second' and params.duration:
             cost=unit*params.duration*params.count
             if config['require_billed_duration']:billable_us=params.duration*1_000_000*params.count

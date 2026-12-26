@@ -65,3 +65,31 @@ An interrupted upload claim is held for review, not replayed. Separate
 upload review flag and independent hard-disabled live worker gates apply.
 Local command: `stage-local-kie-edit-contracts` with synthetic catalog admin.
 No real provider call or deployment.
+
+## Grok Imagine text-to-image: fixed two-output task
+
+This is the exact older `grok-imagine/text-to-image`, not Image 2.0 or
+Grok video. Source `lena_bot@c310c499` `artflow/api/kie_model_specs.py`
+352–357 and `image_service.py` 879–882 send prompt and aspect ratio,
+omit `enable_pro` and other unsupported option fields. Source ratios
+1:1,2:3,3:2,16:9,9:16 (`image_service.py` 175–176), existing catalog base
+2 credits. Source `artflow/core/neironych_nano3_contract.py` 27–33 has only
+Nano Banana 3/Muse Image 2 in MULTI_IMAGE_MODELS; source bot `image_gen.py`
+1483–1519 and Mini App `miniapp_routes.py` 3225–3273 charge Grok base once
+per task, regardless of returned variants. Source Mini App reconciliation
+1048–1052 and finish generation records ordered `result_urls` rather than
+charging extra for each delivered image. No source production records used.
+
+Official https://docs.kie.ai/market/grok-imagine/text-to-image gives exact
+model and input; https://kie.ai/grok-imagine?model=grok-imagine%2Ftext-to-image
+states standard costs 4 KIE credits per task and returns two images; quality
+mode costs 5, not admitted. Local cap 2,000 prompt characters is conservative
+(not a claimed provider maximum). Exact result count two, distinct reviewed
+HTTPS URLs, receipt exact task/model/input and 4 credits, no pro flag;
+both original results downloaded and settled atomically, or unknown held.
+No paid retry, no inferred refund on terminal failure, no partial success.
+`fixed_bundle_outputs=2` prices one task (not two per-image prices), keeps
+count=2 for both results, native MAX estimate/quote/confirmation and bot
+honor the same total. Explicit local disabled stage `stage-local-kie-grok-bundle`.
+Grok image edit remains disabled until its output contract is verified.
+Live KIE dispatch and recovery code gates stay closed.

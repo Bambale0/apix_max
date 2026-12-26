@@ -152,3 +152,12 @@ test("owner recipe restores exact ordered private refs and own photo starts an e
  assert.throws(()=>ownRecipeDraft({...recipe,references:[{url:"https://evil.example"+photo,kind:"image"}]},base,model,"https://app.example"));
  const clone=ownPhotoVideoDraft(photo,base,model,"https://app.example");assert.deepEqual(clone.typedVideoRefs,{image:[photo],audio:[]});assert.equal(clone.prompt,"");assert.equal(clone.mode,"image");
 });
+
+test("native fixed two-output bundle quotes one task price without weakening ordinary per-output prices",async()=>{
+ const {nativeImageEstimateMinor}=await import("../../src/lib/max-generation.ts");
+ const m:any={key:"grok-imagine/text-to-image",credits:2.25,counts:[2],fixed_bundle_outputs:2,price_per_output:false};
+ assert.equal(nativeImageEstimateMinor(m,"",2),225);
+ assert.equal(nativeImageEstimateMinor(m,"",1),null);
+ assert.equal(nativeImageEstimateMinor({...m,price_per_output:true},"",2),null);
+ assert.equal(nativeImageEstimateMinor({...m,fixed_bundle_outputs:null,price_per_output:true},"",2),450);
+});

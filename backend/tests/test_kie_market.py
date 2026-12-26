@@ -153,3 +153,68 @@ def test_redirect_bounded_and_no_replay(setup):
         assert adapter.poll(**poll).state=='unknown' and len(raw)==1
         media_response[0]=httpx.Response(200,content=PNG*5)
         assert adapter.poll(**poll).state=='unknown' and len(raw)==2
+
+
+def test_grok_fixed_two_image_task_exact_wallet_and_ordered_outputs(setup):
+    from apix_max.kie_market import GROK_TEXT_KEY,GROK_TEXT_VERSION
+    from apix_max.generation import GenerationError
+    from apix_max.bot_flow import BotFlow
+    store,uid,catalog=setup;scope={(GROK_TEXT_KEY,'image',GROK_TEXT_VERSION)}
+    assert stage_local(store,1,key=GROK_TEXT_KEY)=={'staged':1,'unchanged':0,'enabled':0}
+    assert stage_local(store,1,key=GROK_TEXT_KEY)=={'staged':0,'unchanged':1,'enabled':0}
+    with store.transaction() as s:
+        row=s.get(CatalogModel,GROK_TEXT_KEY);assert not row.enabled and row.contract['credits_minor']==200
+        assert row.contract['generation']['fixed_bundle_outputs']==2 and row.contract['generation']['counts']==[2]
+        assert row.contract['candidate_evidence']['upstream_public_kie_credits_per_task']=='4';rev=row.revision
+    catalog.change_price(uid,GROK_TEXT_KEY,PriceChange(expected_revision=rev,credits_minor=225))
+    assert stage_local(store,1,key=GROK_TEXT_KEY)['unchanged']==1
+    with store.transaction() as s:s.get(CatalogModel,GROK_TEXT_KEY).enabled=True # synthetic only
+    public=next(m for m in store.catalog('image') if m['key']==GROK_TEXT_KEY)
+    assert public['fixed_bundle_outputs']==2 and public['price_per_output'] is False and public['credits']==2.25
+    svc=GenerationService(store,enabled=True)
+    with store.transaction() as s:
+        flow=BotFlow(store,svc,'synthetic');d,_=flow._start(s,'image',{},10000)
+        idx=next(i for i,m in enumerate(d['models']) if m['key']==GROK_TEXT_KEY)
+        d,_=flow._choose_model(s,d,idx,10000);assert d['params']['count']==2
+    p=GenerationInput(model=GROK_TEXT_KEY,prompt='Synthetic pair',count=2,aspect_ratio='3:2')
+    q=svc.quote(uid,'image',p);assert q.cost_minor==225
+    for changes in ({'count':1},{'count':3},{'quality':'basic'},{'aspect_ratio':'auto'}):
+        with pytest.raises(GenerationError):svc.quote(uid,'image',p.model_copy(update=changes))
+    request=SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor)
+    jid=svc.submit(uid,'image',request)['id'];assert svc.submit(uid,'image',request)['id']==jid and Wallet(store).balance(uid)==9775
+    url2='https://'+HOST+'/second.jpg';jpeg=b'\xff\xd8\xffsynthetic-second'
+    expected={'model':GROK_TEXT_KEY,'input':{'prompt':p.prompt,'aspect_ratio':'3:2'}}
+    calls=[];raw=[]
+    def data(**changes):return {'code':200,'data':{'taskId':TASK,'model':GROK_TEXT_KEY,'state':'success','creditsConsumed':4,
+        'param':json.dumps(expected),'resultJson':json.dumps({'resultUrls':[URL,url2]}),**changes}}
+    result=[data()]
+    def api(req):
+        calls.append(req)
+        if req.method=='POST':assert json.loads(req.content)==expected;return httpx.Response(200,json={'code':200,'data':{'taskId':TASK}})
+        return httpx.Response(200,json=result[0])
+    def storage(req):
+        assert not {'authorization','cookie'}.intersection(req.headers);raw.append(str(req.url))
+        return httpx.Response(200,content=jpeg if str(req.url)==url2 else PNG)
+    with httpx.Client(transport=httpx.MockTransport(api)) as a,httpx.Client(transport=httpx.MockTransport(storage)) as b:
+        adapter=MarketAdapter(a,b,'synthetic',market_routes(),MediaStore(store),result_hosts={HOST},enabled=True)
+        payload={**p.model_dump(),'provider_route_version':GROK_TEXT_VERSION}
+        op=str(uuid4())
+        for change in ({'count':1},{'count':3},{'quality':'basic'},{'reference_ids':['x']},{'prompt':'x'*2001}):
+            assert adapter.submit(request_key=op,actor_id=uid,kind='image',payload={**payload,**change}).state=='rejected'
+        assert not calls
+        poll={'task_id':TASK,'request_key':op,'actor_id':uid,'payload':payload}
+        for bad in (data(resultJson=json.dumps({'resultUrls':[URL]})),data(resultJson=json.dumps({'resultUrls':[URL,URL]})),
+                    data(resultJson=json.dumps({'resultUrls':[URL,url2,'https://evil.example/x']})),data(resultJson=json.dumps({'resultUrls':[URL,'https://evil.example/x']})),
+                    data(creditsConsumed=5),data(param=json.dumps({'model':GROK_TEXT_KEY,'input':{**expected['input'],'enable_pro':True}}))):
+            result[0]=bad;assert adapter.poll(**poll).state=='unknown'
+        assert not raw
+        result[0]=data()
+        assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        assert cycle_once(store,adapter,scope,recovery=True,now=datetime.now(timezone.utc)+timedelta(seconds=5))['polled_terminal']
+    assert raw==[URL,url2] and sum(x.method=='POST' for x in calls)==1
+    with store.transaction() as s:
+        j=s.get(GenerationJob,jid);assert j.status=='done' and j.cost_minor==225
+        ids=j.result['media_ids'];assert len(ids)==2 and len(set(ids))==2
+        reserve=s.scalar(select(WalletReservation).where(WalletReservation.operation_key==f'generation:{jid}'));assert reserve.status=='captured' and reserve.amount_minor==225
+    media=MediaStore(store);assert [media.get(uid,i,'result').data for i in ids]==[PNG,jpeg]
+    assert Wallet(store).balance(uid)==9775
