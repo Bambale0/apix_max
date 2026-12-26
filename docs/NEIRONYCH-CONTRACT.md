@@ -180,3 +180,28 @@ source/gateway evidence audited. Base staging never overwrites these
 revisions. Runtime has 30 selectable **offline route revisions** after
 adding the four; all live code-level release gates remain closed. No paid
 requests, no real provider or server deployment.
+
+## Seedance 2.0 / 2.5 image-only references
+
+Exact original APIX `c310c499.../artflow/core/neironych_seedance_contract.py`
+defines 9 and 30 image references, fixed six ratios and 4–15 / 4–30 second
+ranges respectively. Exact gateway `Bambale0/ooo@66b756459c2153d39df3b803db3724cac9499c7a`
+`app/contracts/registry.py` (`video_reference_limits`, `video_aspect_ratios`,
+`validate_video`, `video_reserve_seconds`) and `app/catalog/video_edit_pricing.py`
+confirm the same image counts, fixed ratios, default rate and output-only
+seconds when there are no input videos, edit, extend, or draft. The pinned
+SDK d27b658 confirms the base rates and typed URL arrays; Seedance 2.5
+explicitly documents the @Image reference example and supports turning
+output audio off. Seedance 2.0 has no audio toggle in this candidate.
+
+Two explicit disabled upgrades extend `stage-local-video-references`:
+9/30 owner-scoped originals, 96 MiB aggregate local bound, exact typed
+photo labels, output-only charge and confirmed billed-duration proof.
+Keep reviewed tariffs, no new quality tiers, no input audio/videos, frames,
+edit/extend/draft, adaptive, or 4K. Require exact old disabled route and
+no jobs. The native editor accepts the 30 photo slots where advertised,
+retains private draft media, and excludes legacy Seedance DOM enhancer,
+legacy audio controls and request endpoints. Runtime now has 32 offline
+route revisions, still no live dispatch or recovery. Missing/mismatched
+usage remains unknown and never causes an automatic re-submit. No paid
+requests or deployment.

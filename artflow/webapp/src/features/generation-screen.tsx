@@ -497,7 +497,7 @@ function GenerationScreen({
               <Select value={selectedModel?.key || ""} disabled={preserveMedia && (mediaUploading || submitting)} onChange={(event) => syncSelectedModel(event.target.value)}>
                 {ux2 && !selectedModel && draft.model && <option value="" disabled>Модель черновика недоступна — выберите другую</option>}
                 {availableModels.map((model) => (
-                  <option key={model.key} value={model.key}>{model.key === KLING4_REFERENCE ? 'Kling 4' : model.display_name} · {formatCredits(model.credits)} кр.</option>
+                  <option key={model.key} value={model.key} data-native-generation={model.native_generation?"true":undefined}>{model.key === KLING4_REFERENCE ? 'Kling 4' : model.display_name} · {formatCredits(model.credits)} кр.</option>
                 ))}
               </Select>
             </label>
@@ -546,12 +546,12 @@ function GenerationScreen({
                 onChange({ happywan: options, ...(prompt !== undefined ? { prompt } : {}) })}
               onUpload={onUploadHappyWan}/> : null}
             {kling4Selected && onUploadKling4 ? <Kling4Materials key={`${user.id}:${draft.model}`} onBusyChange={setKling4Uploading} model={draft.model} value={draft.kling4 || {}} onChange={kling4 => onChange({ kling4, prompt: renameKling4Mentions(draft.kling4 || {}, kling4, draft.prompt) })} onUpload={onUploadKling4} /> : null}
-            {draft.model === SEEDANCE_25_MODEL && onUploadSeedanceAudio && (
+            {draft.model === SEEDANCE_25_MODEL && !selectedModel?.native_generation && onUploadSeedanceAudio && (
               <SeedanceAudioInput audioIds={draft.audioIds} limit={maxAudioIds} disabled={submitting}
                 onUpload={onUploadSeedanceAudio} onBusyChange={setSeedanceAudioUploading}
                 onChange={audioIds => onChange({ audioIds })} />
             )}
-            {draft.model === SEEDANCE_25_MODEL && <span hidden data-seedance25-owner={user.id} data-seedance25-controls={draft.seedanceControlIds?.join("\n") || ""} />}
+            {draft.model === SEEDANCE_25_MODEL && !selectedModel?.native_generation && <span hidden data-seedance25-owner={user.id} data-seedance25-controls={draft.seedanceControlIds?.join("\n") || ""} />}
             {showReferenceUploader ? (
               <div className="apix-uploader-card grid min-w-0 gap-2 rounded-xl border border-border/75 bg-card/40 p-2" data-generation-reference-uploader data-has-reference-materials={allReferences.length > 0 || draft.referenceUrls.length > 0}>
                 <div className="apix-uploader-head flex min-w-0 flex-wrap items-center justify-between gap-2">

@@ -6,7 +6,7 @@ const mediaPath=/^\/api\/v1\/media\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 export function decodeTypedRefs(value:unknown):TypedVideoRefs|null{
   if(!value||typeof value!=="object"||Array.isArray(value))return null;
   const r=value as Record<string,unknown>;
-  if(!Array.isArray(r.image)||r.image.length>10||!Array.isArray(r.audio)||r.audio.length>5||![...r.image,...r.audio].every(x=>typeof x==="string"&&mediaPath.test(x)))return null;
+  if(!Array.isArray(r.image)||r.image.length>30||!Array.isArray(r.audio)||r.audio.length>5||![...r.image,...r.audio].every(x=>typeof x==="string"&&mediaPath.test(x)))return null;
   return {image:[...r.image],audio:[...r.audio]};
 }
 const markers=/@(Image|Video|Audio) ([1-9][0-9]{0,2})(?![\p{L}\p{N}_])/gu;

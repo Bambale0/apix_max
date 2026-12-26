@@ -47,6 +47,9 @@ class Route:
     image_ratios:tuple[str,...]=()
     image_resolutions:tuple[str,...]=()
     image_max_outputs:int|None=None
+    video_durations:tuple[int,...]=()
+    video_resolutions:tuple[str,...]=()
+    video_ratios:tuple[str,...]=()
 
     def __post_init__(self):
         if not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',self.version):raise ValueError('Invalid route version')
@@ -66,6 +69,7 @@ class Route:
             if any(k not in ('1K','2K','4K') or not ratios or any(not re.fullmatch(r'[1-9][0-9]{0,3}x[1-9][0-9]{0,3}',v) for v in ratios.values()) for k,ratios in self.image_size_matrix.items()):raise ValueError('Invalid size matrix')
         if self.image_quality_value is not None and (not self.image_size_matrix or self.image_quality_value not in ('high','medium','low')):raise ValueError('Invalid fixed image quality')
         if self.quality_as_resolution and (self.endpoint!='image' or 'quality' not in self.allowed_options or 'resolution' in self.allowed_options):raise ValueError('Invalid resolution mapping')
+        if (self.video_durations or self.video_resolutions or self.video_ratios) and self.endpoint!='video':raise ValueError('Invalid video bounds')
         if (self.omni_refs or self.require_billed_duration or self.generate_audio_option) and self.endpoint!='video':raise ValueError('Invalid reference route')
         if self.reference_policy is not None and (not self.omni_refs or self.reject_reference_markers):raise ValueError('Invalid typed reference policy')
         if self.vision_mode is not None and (self.kind!='analysis' or self.endpoint!='chat'):raise ValueError('Invalid vision route')
@@ -163,6 +167,9 @@ class NeironychAdapter:
             return '/v1/images/generations',body,None,None
         if payload['count']!=1:raise ValueError('Multiple jobs not supported by this endpoint')
         if route.endpoint=='video':
+            if route.video_durations and (type(body.get('duration')) is not int or body['duration'] not in route.video_durations):raise ValueError('Unverified duration')
+            if route.video_resolutions and body.get('resolution') not in route.video_resolutions:raise ValueError('Unverified video resolution')
+            if route.video_ratios and body.get('aspect_ratio') not in route.video_ratios:raise ValueError('Unverified video ratio')
             if not body.get('duration'):raise ValueError('Duration required')
             if payload.get('generate_audio') is not None:
                 if not route.generate_audio_option or type(payload['generate_audio']) is not bool:raise ValueError('Audio control not verified')

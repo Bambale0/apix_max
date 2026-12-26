@@ -36,6 +36,9 @@ from .reference_policy import ReferencePolicy
 
 WAN_KEYS=('wan/3-0-video','wan/3-0-video-prime')
 KLING_KEY='kling-4.0/reference-to-video'
+SEEDANCE_KEYS=('bytedance/seedance-2','bytedance/seedance-2-5')
+SEEDANCE_RATIOS=('1:1','16:9','9:16','4:3','3:4','21:9')
+SEEDANCE_GATEWAY_COMMIT='66b756459c2153d39df3b803db3724cac9499c7a'
 
 
 def advanced_candidates():
@@ -56,6 +59,20 @@ def advanced_candidates():
         route=Route(base['upstream_model'],'video','video',version=version,**{**base['route'],'omni_refs':True,
             'reference_policy':p,'allowed_modes':('text','image'),'reject_reference_markers':False,
             'generate_audio_option':gen.generate_audio_option,'require_billed_duration':True})
+        out[key]=(base,gen,route)
+    # Exact original source neironych_seedance_contract.py and gateway
+    # registry + video_edit_pricing.py: image-only refs use the default rate,
+    # output duration only. Video refs/edit/extend/draft and audio stay closed.
+    for key,cap in zip(SEEDANCE_KEYS,(9,30)):
+        base=next(r for r in load_candidates() if r['key']==key)
+        version=base['version'].replace('matched-v1','seedance-image-v2')
+        p=ReferencePolicy(limits={'image':cap},total=cap,max_bytes=96*1024*1024)
+        gen=VerifiedModel.model_validate({**base['generation'],'provider_route_version':version,'modes':['text','image'],
+            'reference_kinds':['image'],'max_refs':cap,'reference_limits':{'image':cap},'max_reference_bytes':p.max_bytes,
+            'reference_policy':p.model_dump(),'aspect_ratio':list(SEEDANCE_RATIOS),'require_billed_duration':True,'generate_audio_option':key==SEEDANCE_KEYS[1]})
+        route=Route(base['upstream_model'],'video','video',('duration','resolution','aspect_ratio'),version=version,
+            omni_refs=True,reference_policy=p,allowed_modes=('text','image'),generate_audio_option=gen.generate_audio_option,
+            require_billed_duration=True,video_durations=tuple(gen.duration),video_resolutions=tuple(gen.resolution),video_ratios=SEEDANCE_RATIOS)
         out[key]=(base,gen,route)
     return out
 
@@ -89,7 +106,7 @@ def upgrade_local_references(store,max_user_id):
             old=row.contract;old_version=old.get('provider',{}).get('version')
             if old_version==route.version:
                 unchanged+=1;continue
-            if old_version!=base['version'] or old.get('candidate_evidence',{}).get('route_version')!=base['version'] or s.scalar(select(GenerationJob.id).where(GenerationJob.model_key==key).limit(1)) is not None:
+            if old.get('provider')!={'upstream_model':base['upstream_model'],'endpoint':base['endpoint'],'version':base['version']} or old.get('candidate_evidence',{}).get('route_version')!=base['version'] or s.scalar(select(GenerationJob.id).where(GenerationJob.model_key==key).limit(1)) is not None:
                 raise CatalogConflict('Existing contract or job needs separate review')
             prev=VerifiedModel.model_validate(old['generation'])
             # Never backdate a price change or assume new rates for references.
@@ -98,9 +115,10 @@ def upgrade_local_references(store,max_user_id):
             expected=VerifiedModel.model_validate({**base['generation'],'provider_route_version':base['version']})
             if prev.model_dump(exclude={'resolution_price_minor'})!=expected.model_dump(exclude={'resolution_price_minor'}):raise CatalogConflict('Prior capabilities changed')
             spec=VerifiedModel.model_validate({**gen.model_dump(),'resolution_price_minor':prev.resolution_price_minor})
-            after={**deepcopy(old),'generation':spec.model_dump(),'provider':{**old['provider'],'version':route.version},
+            after={**deepcopy(old),'generation':spec.model_dump(),'provider':{'upstream_model':route.upstream_model,'endpoint':route.endpoint,'version':route.version},
                 'candidate_evidence':{**old['candidate_evidence'],'route_version':route.version,'supersedes':base['version'],
-                    'notes':'Offline image references; Wan audio with image. Video inputs remain unquotable; require exact billed duration.'},
+                    'notes':'Offline image references; Wan audio with image. Video inputs remain unquotable; require exact billed duration.',
+                    **({'gateway_contract_commit':SEEDANCE_GATEWAY_COMMIT} if key in SEEDANCE_KEYS else {})},
                 'available_in_studio':False}
             row.contract=after;row.revision+=1
             s.add(CatalogChange(model_key=key,admin_user_id=actor.id,revision=row.revision,before=deepcopy(old),after=after));upgraded+=1
