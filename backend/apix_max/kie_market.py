@@ -11,7 +11,8 @@ import re
 from uuid import UUID
 import httpx
 from .generation import ProviderOutcome
-from .media import MediaStore,Output
+from .media import MediaStore,Output,MediaError
+from .kie_upload import PrivateMarketUpload,UploadConflict
 from .neironych import image_type
 from .payment_runtime import checkout_url,reviewed_host
 
@@ -19,6 +20,8 @@ ORIGIN='https://api.kie.ai'
 MAX_JSON=1024*1024
 SEEDREAM_KEY='seedream/4.5-text-to-image'
 SEEDREAM_VERSION='kie-market-seedream45-text-v1'
+EDIT_KEY='seedream/4.5-edit'
+EDIT_VERSION='kie-market-seedream45-edit-v1'
 SEEDREAM_RATIOS=('1:1','4:3','3:4','16:9','9:16','2:3','3:2','21:9')
 
 
@@ -31,11 +34,13 @@ class MarketImageRoute:
     max_prompt:int
     public_credits:Decimal
     kind:str='image'
+    references:int=0
 
 
 def market_routes():
     return {SEEDREAM_KEY:MarketImageRoute(SEEDREAM_KEY,SEEDREAM_VERSION,SEEDREAM_RATIOS,
-        (('2K','basic'),('4K','high')),3000,Decimal('6.5'))}
+        (('2K','basic'),('4K','high')),3000,Decimal('6.5')),
+        EDIT_KEY:MarketImageRoute(EDIT_KEY,EDIT_VERSION,SEEDREAM_RATIOS,(('2K','basic'),('4K','high')),3000,Decimal('6.5'),references=3)}
 
 
 def strict_json(data):
@@ -56,14 +61,15 @@ def task_id(value):
 
 
 class MarketAdapter:
-    def __init__(self,api:httpx.Client,raw:httpx.Client,api_key:str,routes,media:MediaStore,*,result_hosts,enabled=False):
+    def __init__(self,api:httpx.Client,raw:httpx.Client,api_key:str,routes,media:MediaStore,*,result_hosts,enabled=False,upload_reviewed=False):
         if api is raw:raise ValueError('Distinct credential-free media client required')
         if not isinstance(api_key,str) or not api_key or any(ord(c)<33 or ord(c)>126 for c in api_key):raise ValueError('Separate provider credential required')
         known=market_routes()
         if any(known.get(k)!=v for k,v in routes.items()):raise ValueError('Unreviewed Market route')
         self.routes=dict(routes);self.api=api;self.raw=raw;self.media=media;self._key=api_key;self.enabled=enabled
+        self.upload=PrivateMarketUpload(media,api,api_key,strict_json) if upload_reviewed else None
         self.hosts=frozenset(result_hosts)
-        if len(self.hosts)>20 or any(not reviewed_host(h) or h=='api.kie.ai' for h in self.hosts):raise ValueError('Exact reviewed CDN hosts required')
+        if len(self.hosts)>20 or any(not reviewed_host(h) or h in ('api.kie.ai','kieai.redpandaai.co','tempfile.redpandaai.co') for h in self.hosts):raise ValueError('Exact reviewed CDN hosts required')
 
     def _api(self,method,path,*,body=None,params=None):
         # Build explicit requests instead of inheriting default cookies/headers.
@@ -90,7 +96,8 @@ class MarketAdapter:
     def _prepare(self,payload,route):
         prompt=payload.get('prompt');quality=dict(route.quality_map).get(payload.get('quality'))
         allowed={'model','provider_route_version','prompt','mode','count','aspect_ratio','quality','reference_ids','duration','resolution','generate_audio','conversation'}
-        if set(payload)-allowed or payload.get('mode')!='text' or type(payload.get('count')) is not int or payload['count']!=1 or payload.get('reference_ids')!=[] or any(payload.get(k) is not None for k in ('duration','resolution','generate_audio','conversation')):
+        refs=payload.get('reference_ids')
+        if set(payload)-allowed or payload.get('mode')!=('image' if route.references else 'text') or type(payload.get('count')) is not int or payload['count']!=1 or not isinstance(refs,list) or (not 1<=len(refs)<=route.references if route.references else refs!=[]) or any(payload.get(k) is not None for k in ('duration','resolution','generate_audio','conversation')):
             raise ValueError('Unverified Market options')
         if not isinstance(prompt,str) or not prompt.strip() or len(prompt)>route.max_prompt or quality is None or payload.get('aspect_ratio') not in route.ratios:
             raise ValueError('Unverified Market image parameters')
@@ -102,6 +109,13 @@ class MarketAdapter:
             if str(UUID(request_key))!=request_key:raise ValueError('Invalid local operation')
             route=self._route(payload,kind);body=self._prepare(payload,route)
         except (ValueError,TypeError,AttributeError):return ProviderOutcome('rejected')
+        if route.references:
+            if self.upload is None:return ProviderOutcome('unknown')
+            try:body['input']['image_urls']=self.upload.prepare(actor_id,request_key,payload)
+            except UploadConflict:return ProviderOutcome('unknown')
+            except (MediaError,httpx.HTTPError,ValueError,TypeError,AttributeError,RecursionError):
+                # KIE documents free uploads; paid createTask has not been called.
+                return ProviderOutcome('rejected')
         try:
             data=self._api('POST','/api/v1/jobs/createTask',body=body)
             task=task_id(data.get('taskId')) if data is not None else None
@@ -143,6 +157,9 @@ class MarketAdapter:
             if isinstance(original_input,str):original_input=strict_json(original_input)
             if original.get('model')!=expected['model'] or not isinstance(original_input,dict) or any(original_input.get(k)!=v for k,v in expected['input'].items()):
                 return ProviderOutcome('unknown')
+            if route.references:
+                if self.upload is None or not self.upload.matches(actor_id,request_key,payload,original_input.get('image_urls')):
+                    return ProviderOutcome('unknown')
             state=data.get('state')
             if state in ('waiting','queuing','generating'):return ProviderOutcome('accepted',task_id=task_id)
             if state=='fail':return ProviderOutcome('unknown',result={'reason':'terminal_unverified'})
