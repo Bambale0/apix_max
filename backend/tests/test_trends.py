@@ -15,9 +15,9 @@ def test_curated_trend_admin_slot_order_publish_archive_and_recovery(env):
     settings=Settings(url,TOKEN,'test_max_bot',SECRET)
     data={'title':'Synthetic curated trend','category':'Фото','kind':'image','model':'synthetic-image','prompt':'PRIVATE TREND PROMPT',
         'mode':'image','count':1,'reference_slots':['Ваше лицо','Ваше лицо с макияжем'],'cover_id':cover}
-    with TestClient(create_app(settings,store,generation_enabled=True)) as closed:
+    with TestClient(create_app(settings,store,generation_enabled=True,synthetic_model_catalog=True)) as closed:
         assert closed.get('/api/v1/trends',headers=auth(2)).json()==[]
-    with TestClient(create_app(settings,store,generation_enabled=True,trends_enabled=True,library_enabled=True)) as c:
+    with TestClient(create_app(settings,store,generation_enabled=True,synthetic_model_catalog=True,trends_enabled=True,library_enabled=True)) as c:
         assert c.get('/api/v1/me',headers=auth(1)).json()['trend_manager']
         assert not c.get('/api/v1/me',headers=auth(2)).json()['trend_manager']
         route='/api/v1/max-admin/trends'

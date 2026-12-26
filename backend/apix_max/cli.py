@@ -28,6 +28,7 @@ def main():
     parser.add_argument("--sponsored-actor-limit",type=int)
     parser.add_argument("--sponsored-global-limit",type=int)
     args = parser.parse_args()
+    if args.command.startswith("stage-local-kie-"):parser.error("Direct KIE staging retired: APIX MAX uses Neironych only")
     store = Store(Settings.from_env().database_url)
     if store.engine.dialect.name != "sqlite":
         parser.error("This CLI is restricted to local SQLite development")

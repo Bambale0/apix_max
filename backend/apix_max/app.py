@@ -67,10 +67,14 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False) -> FastAPI:
     if manual_credit_test_enabled and (settings is None or store is None):raise ValueError("Manual credit requires explicit synthetic test settings/store")
+    if synthetic_model_catalog and (settings is None or store is None or store.engine.dialect.name!="sqlite"):
+        raise ValueError("Synthetic model catalog requires explicit local SQLite test settings/store")
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
+    from .model_policy import NeironychOnly
+    store.model_policy=None if synthetic_model_catalog else NeironychOnly()
     catalog = Catalog(store)
     # No environment flag or live factory can activate manual credit admission.
     manual_credit=ManualCredit(store,enabled=manual_credit_test_enabled)
@@ -269,7 +273,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/catalog")
     def reference_catalog(_user: User = Depends(current_user)):
-        return {"cards": catalog.summary(), "variants": catalog.reference(), "generation_enabled": generation_enabled}
+        return {"cards": catalog.summary(), "variants": catalog.reference(generation_enabled=generation_enabled), "generation_enabled": generation_enabled}
 
     @app.get("/api/v1/max-admin/catalog")
     def admin_catalog(user: User = Depends(current_user)):

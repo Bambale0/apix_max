@@ -111,7 +111,7 @@ def test_api_reference_access_and_private_result_download(env):
         assert closed.post('/api/v1/generate/image/quote',headers=auth(1),json={'model':'synthetic-image','prompt':'test'}).status_code==503
         assert closed.put('/api/v1/media/reference',headers=auth(1),content=SAMPLE).status_code==503
         assert closed.get('/api/v1/models/image',headers=auth(1)).json()==[]
-    with TestClient(create_app(settings,store,generation_enabled=True)) as c:
+    with TestClient(create_app(settings,store,generation_enabled=True,synthetic_model_catalog=True)) as c:
         models=c.get('/api/v1/models/image',headers=auth(1)).json()
         assert len(models)==1 and models[0]['native_generation'] and 'generation' not in models[0]
         h1={**auth(1),'X-File-Name':'%D0%A4%D0%B0%D0%B9%D0%BB.png','Content-Type':'image/png'}

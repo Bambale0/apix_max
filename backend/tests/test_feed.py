@@ -12,10 +12,10 @@ def test_feed_isolated_ownership_revoke_and_no_source_leak(env):
     reference=MediaStore(store).create_reference(a,Output(SAMPLE,'source.png','image/png'))['id']
     job=service.submit(a,'image',payload(mode='image',reference_ids=[reference],prompt='PRIVATE SOURCE PROMPT'))
     jid=job['id']
-    with TestClient(create_app(settings,store,generation_enabled=True)) as closed:
+    with TestClient(create_app(settings,store,generation_enabled=True,synthetic_model_catalog=True)) as closed:
         assert closed.post(f'/api/web/feed/generations/{jid}/publish',headers=auth(1)).status_code==503
         assert closed.get('/api/v1/feed',headers=auth(1)).json()==[]
-    with TestClient(create_app(settings,store,generation_enabled=True,publication_enabled=True)) as c:
+    with TestClient(create_app(settings,store,generation_enabled=True,synthetic_model_catalog=True,publication_enabled=True)) as c:
         publish=f'/api/web/feed/generations/{jid}/publish'
         remove=f'/api/v1/feed/{jid}/remove'
         item=f'/api/v1/feed/{jid}'

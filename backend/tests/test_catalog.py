@@ -28,7 +28,7 @@ def test_price_admin_auth_revision_and_owner_ledger(tmp_path):
         b=store.get_or_create(s,Identity(2,'User','',None,'ru')).id
     c.grant_local_admin(1)
     wallet=Wallet(store); wallet.credit(a,'test',123); wallet.credit(b,'test',456)
-    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store)) as client:
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,synthetic_model_catalog=True)) as client:
         assert client.get('/api/v1/max-admin/catalog',headers=auth(2)).status_code==403
         assert len(client.get('/api/v1/max-admin/catalog',headers=auth(1)).json())==170
         path='/api/v1/max-admin/catalog/muse-image-2'

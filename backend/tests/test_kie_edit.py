@@ -166,11 +166,11 @@ def test_legacy_grok_animate_conditional_ratio_owned_upload_and_marker_mapping(s
     from apix_max.trends import TrendService,TrendDraft
     trend=TrendDraft(title='Synthetic animation',category='QA',kind='video',model=GROK_ANIMATE_KEY,prompt='Animate @Image 1',mode='image',count=1,duration=6,resolution='480p',reference_slots=['Ваше фото'])
     with store.transaction() as s:
-        assert TrendService._validate(s,uid,trend)['aspect_ratio'] is None
-        with pytest.raises(GenerationError):TrendService._validate(s,uid,trend.model_copy(update={'aspect_ratio':'16:9'}))
+        assert TrendService(store,svc)._validate(s,uid,trend)['aspect_ratio'] is None
+        with pytest.raises(GenerationError):TrendService(store,svc)._validate(s,uid,trend.model_copy(update={'aspect_ratio':'16:9'}))
         two=trend.model_copy(update={'reference_slots':['Фото 1','Фото 2'],'aspect_ratio':'16:9'})
-        assert TrendService._validate(s,uid,two)['aspect_ratio']=='16:9'
-        with pytest.raises(GenerationError):TrendService._validate(s,uid,two.model_copy(update={'aspect_ratio':None}))
+        assert TrendService(store,svc)._validate(s,uid,two)['aspect_ratio']=='16:9'
+        with pytest.raises(GenerationError):TrendService(store,svc)._validate(s,uid,two.model_copy(update={'aspect_ratio':None}))
     for params in (one.model_copy(update={'aspect_ratio':'16:9'}),p.model_copy(update={'aspect_ratio':None}),p.model_copy(update={'reference_ids':[a,foreign]}),p.model_copy(update={'reference_ids':[a]*8}),p.model_copy(update={'prompt':'@Image 3'}),p.model_copy(update={'prompt':'@image1'}),p.model_copy(update={'prompt':'<IMAGE_0>'}),p.model_copy(update={'generate_audio':False})):
         with pytest.raises(GenerationError):svc.quote(uid,'video',params)
     large=media.create_reference(uid,Output(PNG+b'x'*(10*1024*1024),'large.png','image/png'))['id']
@@ -233,9 +233,9 @@ def test_kling_v3_turbo_one_owned_jpeg_png_without_markers(setup,tmp_path):
     from apix_max.trends import TrendService,TrendDraft
     trend=TrendDraft(title='Synthetic animation',category='QA',kind='video',model=key,prompt=p.prompt,mode='image',count=1,duration=3,resolution='720p',reference_slots=['Ваше фото'])
     with store.transaction() as s:
-        assert TrendService._validate(s,uid,trend)['aspect_ratio'] is None
-        with pytest.raises(GenerationError):TrendService._validate(s,uid,trend.model_copy(update={'prompt':'Animate @Image 1'}))
-        with pytest.raises(GenerationError):TrendService._validate(s,uid,trend.model_copy(update={'aspect_ratio':'16:9'}))
+        assert TrendService(store,svc)._validate(s,uid,trend)['aspect_ratio'] is None
+        with pytest.raises(GenerationError):TrendService(store,svc)._validate(s,uid,trend.model_copy(update={'prompt':'Animate @Image 1'}))
+        with pytest.raises(GenerationError):TrendService(store,svc)._validate(s,uid,trend.model_copy(update={'aspect_ratio':'16:9'}))
 
     webp=media.create_reference(uid,Output(b'RIFF\x10\x00\x00\x00WEBPsynthetic','ref.webp','image/webp'))['id']
     large=media.create_reference(uid,Output(PNG+b'x'*(10*1024*1024),'large.png','image/png'))['id']

@@ -19,10 +19,10 @@ def test_moderated_library_consent_owner_cover_and_reactions(env):
     settings=Settings(url,TOKEN,'test_max_bot',SECRET)
     data={'title':'Synthetic recipe','description':'Synthetic description','prompt_text':'Explicitly published synthetic prompt',
           'model':'synthetic-image','tags':['Фото','фото','portrait'],'preview_url':'/api/v1/media/'+cover,'consent':True}
-    with TestClient(create_app(settings,store,generation_enabled=True)) as closed:
+    with TestClient(create_app(settings,store,generation_enabled=True,synthetic_model_catalog=True)) as closed:
         assert closed.get('/api/v1/prompts',headers=auth(2)).json()=={'items':[],'total':0}
         assert closed.post('/api/web/prompts',headers=auth(1),json=data).status_code==503
-    with TestClient(create_app(settings,store,generation_enabled=True,library_enabled=True)) as c:
+    with TestClient(create_app(settings,store,generation_enabled=True,synthetic_model_catalog=True,library_enabled=True)) as c:
         assert c.get('/api/v1/me',headers=auth(3)).json()['prompt_moderator'] is True
         assert c.get('/api/v1/me',headers=auth(2)).json()['prompt_moderator'] is False
         assert c.post('/api/web/prompts',headers=auth(1),json=data|{'consent':False}).status_code==422
@@ -72,7 +72,7 @@ def test_publish_owned_generation_prompt_only_explicit_moderation(env):
     assert svc.run_once(MockProvider(ProviderOutcome('done',media=(Output(SAMPLE,'result.png','image/png'),))))
     job_id=job['id']
     LibraryService(store).grant_local_moderator(2)
-    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,library_enabled=True)) as c:
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,synthetic_model_catalog=True,library_enabled=True)) as c:
         endpoint=f'/api/v1/generations/{job_id}/share-library'
         generation=f'/api/v1/generations/{job_id}'
         assert c.get(generation,headers=auth(1)).json()['library_allowed'] is True

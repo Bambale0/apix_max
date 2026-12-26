@@ -38,13 +38,14 @@ class GenerationRuntime:
 
     @classmethod
     def from_env(cls,env):
-        selected={};registry=route_registry()
+        from .model_policy import public_model_ids
+        selected={};registry=route_registry();available=public_model_ids()
         raw=env.get('MAX_GENERATION_NEIRONYCH_ROUTE_ALLOWLIST','')
         if len(raw)>16384:raise ValueError('Route allowlist exceeds bound')
         for token in raw.split(',') if raw else []:
             if token!=token.strip() or token.count('@')!=1:raise ValueError('Use exact model@route-version list')
             key,version=token.split('@');route=registry.get((key,version))
-            if route is None or key in selected:raise ValueError('Unknown or duplicate reviewed route')
+            if route is None or route.upstream_model not in available or key in selected:raise ValueError('Unknown or duplicate reviewed route')
             selected[key]=route
         hosts=frozenset(part.strip() for part in env.get('MAX_GENERATION_NEIRONYCH_UPLOAD_HOSTS','').split(',') if part.strip())
         if len(hosts)>20 or any(not reviewed_host(host) for host in hosts):raise ValueError('Exact reviewed storage hosts required')

@@ -31,7 +31,7 @@ def env(tmp_path):
             'display_name':'QA Image','credits_minor':100,'credits':1,'generation':{'verified':True,'modes':['text'],
             'counts':[1],'max_prompt':10000,'max_refs':0,'reference_kinds':[],'pricing':'fixed','aspect_ratio':['1:1','9:16']}}))
     Wallet(store).credit(uid,'seed',1000)
-    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,bot_flows_enabled=True)) as c:
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,synthetic_model_catalog=True,bot_flows_enabled=True)) as c:
         yield store,uid,c
 
 def send(env,event):

@@ -112,7 +112,7 @@ def test_curated_trend_is_not_paid_feed_author_reward(env):
     svc=enable(store,a);feed=FeedService(store,enabled=True)
     from apix_max.trends import TrendService
     TrendService(store,gen,enabled=True).grant_local_manager(1)
-    with TestClient(create_app(Settings(url,TOKEN,"test_max_bot",SECRET),store,generation_enabled=True,trends_enabled=True)) as c:
+    with TestClient(create_app(Settings(url,TOKEN,"test_max_bot",SECRET),store,generation_enabled=True,synthetic_model_catalog=True,trends_enabled=True)) as c:
         data={"title":"Synthetic trend","category":"Фото","kind":"image","model":"synthetic-image","prompt":"synthetic private trend",
             "mode":"text","count":1,"reference_slots":[]}
         create=c.post("/api/v1/max-admin/trends",headers=auth(1),json=data)

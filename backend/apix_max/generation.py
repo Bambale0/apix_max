@@ -162,7 +162,7 @@ class GenerationService:
     def _quote_in(self,s,user_id,kind,params,*,lock=False):
         if not self.enabled: raise GenerationDisabled('Генерация пока недоступна')
         model=s.scalar(select(CatalogModel).where(CatalogModel.key==params.model).with_for_update(read=getattr(params,"quoted_minor",1)>0) if lock else select(CatalogModel).where(CatalogModel.key==params.model))
-        if model is None or model.kind!=kind or not model.enabled:
+        if model is None or model.kind!=kind or not model.enabled or not self.store.model_allowed(model):
             raise GenerationDisabled('Модель пока недоступна')
         try:
             spec=VerifiedModel.model_validate(model.contract.get('generation'));config=spec.model_dump()

@@ -42,6 +42,7 @@ class BotFlow:
         if not self.generation.enabled:return []
         result=[]
         for row in s.scalars(select(CatalogModel).where(CatalogModel.kind==kind,CatalogModel.enabled.is_(True)).order_by(CatalogModel.key)):
+            if not self.store.model_allowed(row):continue
             try:spec=VerifiedModel.model_validate(row.contract.get('generation'))
             except ValidationError:continue
             if (self.media_enabled and spec.modes or 'text' in spec.modes) and (1 in spec.counts or kind=='image' and spec.fixed_bundle_outputs is not None):result.append((row,spec))
