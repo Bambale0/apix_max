@@ -129,6 +129,7 @@ test("native typed Wan and Kling keep exact numbered owned references and billed
  const {legacyVideoMaterials}=await import("../../src/lib/typed-video-references.ts");
  assert.equal(legacyVideoMaterials(failedUpload),true);
  assert.ok(inspectDraftMedia(failedUpload,kling).issues.some(i=>i.code==="typed_reference_upload"));
+ assert.ok(inspectDraftMedia(failedUpload,kling).issues.some(i=>i.code==="typed_reference_conflict"&&i.message.includes("Прежние материалы")));
  const other={...model,key:"other",native_typed_references:false};assert.throws(()=>nativeInput("video",switchDraftModel(draft,other),other,"https://app.example"));
  const store=fixture().deps.storage;assert.equal(hasDraftInput({...draft,prompt:""}),true);saveUserDrafts(store,7,{video:draft});
  assert.deepEqual(readUserDrafts(store,7).video?.typedVideoRefs,draft.typedVideoRefs);assert.deepEqual(readUserDrafts(store,8),{});

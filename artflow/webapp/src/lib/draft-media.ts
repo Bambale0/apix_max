@@ -55,7 +55,7 @@ export function inspectDraftMedia(original: GenerationDraft, model: ModelInfo | 
   const issues: MediaConflict[] = [];
   const inputs = referenceMaterials(source);
   if(model?.native_typed_references||typedCount(draft.typedVideoRefs)){
-    const issue=typedReferenceIssue(draft,model);
+    const issue=typedReferenceIssue(source,model);
     if(issue)issues.push({code:"typed_reference_conflict",message:issue});
     if(model?.native_typed_references){
       if(inputs.some(item=>item.upload))issues.push({code:"typed_reference_upload",message:"Прежняя загрузка ещё не завершена."});

@@ -223,7 +223,7 @@ function GenerationScreen({
   const happyWanSelected = selectedModel?.key === HAPPYWAN;
   const nativeTyped=kind==="video"&&Boolean(selectedModel?.native_typed_references);
   const typedPresent=kind==="video"&&typedCount(draft.typedVideoRefs)>0;
-  const typedLegacy=nativeTyped&&legacyVideoMaterials(draft);
+  const typedLegacy=nativeTyped&&legacyVideoMaterials(storedDraft);
   const nativeHappyWan = happyWanSelected && selectedModel?.native_generation ? selectedModel : undefined;
   const happyWan = draft.happywan || (nativeHappyWan ? nativeHappyWanDefaults(nativeHappyWan) : defaultHappyWan());
   const isWan30 = kind === "video" && !selectedModel?.native_generation && WAN30_MODELS.has(selectedModel?.key || "");
