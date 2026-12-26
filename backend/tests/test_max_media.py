@@ -132,7 +132,7 @@ def test_audio_reset_preserves_other_originals_and_invalidates_only_confirmed_ch
     from test_omni_refs import audio_bytes
     from apix_max.db import BotFlowState
     store,uid,c=env;enter_reference(env)
-    accepted=send(env,message('Сцена @Image 1 @Audio 1',attachments=[item('image'),item('audio')]))
+    accepted=send(env,message('Сцена @Image 1@Audio 1',attachments=[item('image'),item('audio')]))
     def h(r):
         mime,data=('image/png',PNG) if r.url.path=='/image' else ('audio/wav',audio_bytes())
         return httpx.Response(200,headers={'Content-Type':mime},content=data)

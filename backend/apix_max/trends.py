@@ -63,6 +63,7 @@ class TrendService:
         if data.mode not in spec.modes or data.count not in spec.counts or len(data.prompt)>spec.max_prompt:raise GenerationError('Параметры модели недоступны')
         for k in ('duration','quality','aspect_ratio','resolution'):
             val=getattr(data,k);choices=getattr(spec,k)
+            if k=='aspect_ratio' and spec.aspect_ratio_min_refs and len(data.reference_slots)<spec.aspect_ratio_min_refs:choices=[]
             if (choices and val not in choices) or (not choices and val is not None):raise GenerationError('Недопустимый параметр '+k)
         if any(not isinstance(sl,str) or not sl.strip() or len(sl.strip())>100 for sl in data.reference_slots):raise GenerationError('Некорректная подпись референса')
         if len(data.reference_slots)>spec.max_refs or (data.mode=='text' and data.reference_slots) or (data.mode=='image' and (not data.reference_slots or 'image' not in spec.reference_kinds)):

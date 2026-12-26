@@ -22,7 +22,7 @@ function keepOrFirst<T>(current: T, allowed?: T[]): T {
 export function effectiveVideoAspectRatio(draft: GenerationDraft, model: ModelInfo | undefined): string | null {
   if (draft.promptId !== null) return draft.aspectRatio;
   const minReferences = model?.aspect_ratio_min_refs || 0;
-  return draft.mode === "image" && new Set(selectGenerationInputs(draft).referenceUrls).size < minReferences
+  return draft.mode === "image" && (model?.native_typed_references ? (draft.typedVideoRefs?.image.length??0) : new Set(selectGenerationInputs(draft).referenceUrls).size) < minReferences
     ? null
     : draft.aspectRatio;
 }
@@ -55,7 +55,7 @@ export function inspectDraftMedia(original: GenerationDraft, model: ModelInfo | 
   const issues: MediaConflict[] = [];
   const inputs = referenceMaterials(source);
   if(model?.native_typed_references||typedCount(draft.typedVideoRefs)){
-    const issue=typedReferenceIssue(draft,model);
+    const issue=typedReferenceIssue(source,model);
     if(issue)issues.push({code:"typed_reference_conflict",message:issue});
     if(model?.native_typed_references){
       if(inputs.some(item=>item.upload))issues.push({code:"typed_reference_upload",message:"Прежняя загрузка ещё не завершена."});

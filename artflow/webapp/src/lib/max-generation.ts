@@ -88,7 +88,7 @@ export function nativeInput(kind:"image"|"video",draft:GenerationDraft,model:Mod
   if(kind==="image"&&model.fixed_bundle_outputs!=null&&nativeImageEstimateMinor(model,draft.quality,input.count)===null)throw new Error("Пакет результатов не подтверждён.");
   if(!input.prompt)throw new Error("Введите промпт.");
   if(model.max_prompt&&input.prompt.length>model.max_prompt)throw new Error("Промпт слишком длинный.");
-  if(model.aspect_ratios?.length)input.aspect_ratio=draft.aspectRatio;
+  if(model.aspect_ratios?.length&&refs.length>=(model.aspect_ratio_min_refs??0))input.aspect_ratio=draft.aspectRatio;
   if(model.quality_options?.length)input.quality=draft.quality;
   if(model.resolution_options?.length)input.resolution=draft.resolution;
   if(kind==="video"&&model.duration_options?.length)input.duration=draft.duration;

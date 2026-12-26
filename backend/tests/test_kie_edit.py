@@ -142,3 +142,70 @@ def test_edit_requires_separate_upload_review_and_owned_preflight(setup):
         adapter=MarketAdapter(c,r,'synthetic',market_routes(),media,result_hosts={HOST},enabled=True,upload_reviewed=True)
         assert cycle_once(store,adapter,{(EDIT_KEY,'image',EDIT_VERSION)},dispatch=True)['submitted']
     with store.transaction() as s:assert s.get(GenerationJob,job).status=='failed' and s.get(MarketUploadBinding,job) is None
+
+
+def test_legacy_grok_animate_conditional_ratio_owned_upload_and_marker_mapping(setup,tmp_path):
+    import shutil,subprocess
+    from apix_max.kie_market import GROK_ANIMATE_KEY,GROK_ANIMATE_VERSION
+    from apix_max.db import MediaObject
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):pytest.skip('requires local synthetic video fixture tools')
+    path=tmp_path/'synthetic.mp4';subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10:d=6','-c:v','mpeg4','-y',str(path)],check=True,timeout=10);mp4=path.read_bytes()
+    store,uid,media,a,b,foreign=setup
+    assert stage_local(store,1,key=GROK_ANIMATE_KEY)['staged']==1
+    assert stage_local(store,1,key=GROK_ANIMATE_KEY)['unchanged']==1
+    with store.transaction() as s:
+        row=s.get(CatalogModel,GROK_ANIMATE_KEY);assert not row.enabled and row.contract['generation']['resolution_price_minor']=={'480p':60,'720p':100}
+        row.enabled=True # synthetic only
+    spec=next(x for x in store.catalog('video') if x['key']==GROK_ANIMATE_KEY)
+    assert spec['aspect_ratio_min_refs']==2 and spec['reference_limits']=={'image':7} and spec['native_typed_references']
+    svc=GenerationService(store,enabled=True)
+    one=GenerationInput(model=GROK_ANIMATE_KEY,prompt='Animate @Image 1',mode='image',duration=6,resolution='480p',reference_ids=[a])
+    assert svc.quote(uid,'video',one).cost_minor==360
+    p=one.model_copy(update={'prompt':'Mix @Image 1 and @Image 2','reference_ids':[a,b],'aspect_ratio':'16:9','resolution':'720p'});q=svc.quote(uid,'video',p)
+    assert q.cost_minor==600 and q.billable_duration_us==6_000_000
+    from apix_max.trends import TrendService,TrendDraft
+    trend=TrendDraft(title='Synthetic animation',category='QA',kind='video',model=GROK_ANIMATE_KEY,prompt='Animate @Image 1',mode='image',count=1,duration=6,resolution='480p',reference_slots=['Ваше фото'])
+    with store.transaction() as s:
+        assert TrendService._validate(s,uid,trend)['aspect_ratio'] is None
+        with pytest.raises(GenerationError):TrendService._validate(s,uid,trend.model_copy(update={'aspect_ratio':'16:9'}))
+        two=trend.model_copy(update={'reference_slots':['Фото 1','Фото 2'],'aspect_ratio':'16:9'})
+        assert TrendService._validate(s,uid,two)['aspect_ratio']=='16:9'
+        with pytest.raises(GenerationError):TrendService._validate(s,uid,two.model_copy(update={'aspect_ratio':None}))
+    for params in (one.model_copy(update={'aspect_ratio':'16:9'}),p.model_copy(update={'aspect_ratio':None}),p.model_copy(update={'reference_ids':[a,foreign]}),p.model_copy(update={'reference_ids':[a]*8}),p.model_copy(update={'prompt':'@Image 3'}),p.model_copy(update={'prompt':'@image1'}),p.model_copy(update={'prompt':'<IMAGE_0>'}),p.model_copy(update={'generate_audio':False})):
+        with pytest.raises(GenerationError):svc.quote(uid,'video',params)
+    large=media.create_reference(uid,Output(PNG+b'x'*(10*1024*1024),'large.png','image/png'))['id']
+    with pytest.raises(GenerationError):svc.quote(uid,'video',one.model_copy(update={'reference_ids':[large]}))
+    job=svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))['id']
+    calls=[];uploads=[];creates=[];poll_urls=[];downloads=[]
+    scope={(GROK_ANIMATE_KEY,'video',GROK_ANIMATE_VERSION)}
+    def api(req):
+        calls.append(req);assert req.headers['authorization']=='Bearer synthetic' and 'cookie' not in req.headers
+        if req.url.host=='kieai.redpandaai.co':
+            obj=receipt(req,[PNG,JPEG][len(uploads)]);uploads.append(obj['data']['downloadUrl']);return httpx.Response(200,json=obj)
+        if req.method=='POST':
+            body=json.loads(req.content);creates.append(body)
+            assert body=={'model':GROK_ANIMATE_KEY,'input':{'prompt':'Mix @image1 and @image2','duration':'6','resolution':'720p','mode':'normal','aspect_ratio':'16:9','image_urls':uploads}}
+            with store.transaction() as s:assert [x['media_id'] for x in s.get(MarketUploadBinding,job).evidence]==[a,b]
+            return httpx.Response(200,json={'code':200,'data':{'taskId':TASK}})
+        return httpx.Response(200,json={'code':200,'data':{'taskId':TASK,'model':GROK_ANIMATE_KEY,'state':'success','creditsConsumed':27,
+            'param':json.dumps({'model':GROK_ANIMATE_KEY,'input':{**creates[0]['input'],'image_urls':poll_urls}}),
+            'resultJson':json.dumps({'resultUrls':['https://'+HOST+'/synthetic.mp4']})}})
+    def raw(req):downloads.append(req);assert 'authorization' not in req.headers;return httpx.Response(200,content=mp4)
+    with httpx.Client(transport=httpx.MockTransport(api)) as c,httpx.Client(transport=httpx.MockTransport(raw)) as r:
+        adapter=MarketAdapter(c,r,'synthetic',market_routes(),media,result_hosts={HOST},enabled=True,upload_reviewed=True)
+        route=market_routes()[GROK_ANIMATE_KEY]
+        one_payload={**one.model_dump(),'provider_route_version':route.version,'billable_duration_us':6_000_000}
+        assert adapter._prepare(one_payload,route)['input']=={'prompt':'Animate @image1','duration':'6','resolution':'480p','mode':'normal'}
+        with pytest.raises(ValueError):adapter._prepare({**one_payload,'aspect_ratio':'16:9'},route)
+        assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        assert len(uploads)==2 and len(creates)==1
+        with store.transaction() as s:row=s.get(GenerationJob,job);op=row.provider_client_id;payload=row.payload
+        assert adapter.submit(request_key=op,actor_id=uid,kind='video',payload=payload).state=='unknown' and len(calls)==3
+        poll_urls[:]=list(reversed(uploads));assert adapter.poll(task_id=TASK,request_key=op,actor_id=uid,payload=payload).state=='unknown' and not downloads
+        poll_urls[:]=uploads;assert cycle_once(store,adapter,scope,recovery=True,now=datetime.now(timezone.utc)+timedelta(seconds=5))['polled_terminal']
+    with store.transaction() as s:
+        row=s.get(GenerationJob,job);assert row.status=='done' and row.payload['prompt']==p.prompt
+        mid=row.result['media_ids'][0];assert s.scalar(select(WalletReservation.status).where(WalletReservation.operation_key==f'generation:{job}'))=='captured'
+    assert len(downloads)==1 and media.get(uid,mid,'result').data==mp4 and Wallet(store).balance(uid)==9400
+    env={'MAX_GENERATION_KIE_ROUTE_ALLOWLIST':GROK_ANIMATE_KEY+'@'+GROK_ANIMATE_VERSION,'MAX_GENERATION_KIE_RESULT_HOSTS':HOST,'MAX_GENERATION_KIE_REVIEWED':'1'}
+    assert not KieRuntime.from_env(env).reviewed and KieRuntime.from_env({**env,'MAX_GENERATION_KIE_UPLOAD_REVIEWED':'1'}).reviewed

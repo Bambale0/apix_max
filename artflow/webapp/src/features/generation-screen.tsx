@@ -223,7 +223,7 @@ function GenerationScreen({
   const happyWanSelected = selectedModel?.key === HAPPYWAN;
   const nativeTyped=kind==="video"&&Boolean(selectedModel?.native_typed_references);
   const typedPresent=kind==="video"&&typedCount(draft.typedVideoRefs)>0;
-  const typedLegacy=nativeTyped&&legacyVideoMaterials(draft);
+  const typedLegacy=nativeTyped&&legacyVideoMaterials(storedDraft);
   const nativeHappyWan = happyWanSelected && selectedModel?.native_generation ? selectedModel : undefined;
   const happyWan = draft.happywan || (nativeHappyWan ? nativeHappyWanDefaults(nativeHappyWan) : defaultHappyWan());
   const isWan30 = kind === "video" && !selectedModel?.native_generation && WAN30_MODELS.has(selectedModel?.key || "");
@@ -541,7 +541,7 @@ function GenerationScreen({
             </fieldset>
 
             {(nativeTyped||typedPresent)&&onUploadNativeReference&&<NativeVideoReferences key={`${user.id}:${draft.model}`} value={draft.typedVideoRefs??emptyTypedRefs()} model={selectedModel} mode={draft.mode} prompt={draft.prompt} busy={typedUploading||submitting||typedLegacy} onBusy={setTypedUploading} onChange={typedVideoRefs=>onChange({typedVideoRefs})} onUpload={onUploadNativeReference}/>}
-            {typedLegacy&&<div className="grid gap-1 text-xs"><p>Прежние материалы не используются в этом редакторе.</p><Button type="button" variant="outline" disabled={mediaUploading||submitting} onClick={()=>{if(!clearLegacy){setClearLegacy(true);return;}onChange({referenceUrls:[],referenceMaterials:allReferences.filter(item=>!item.upload).map(item=>({...item,included:false})),videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seedanceControlIds:[],seedanceVideoRefs:[],wanReferenceAudioUrls:[],wanReferenceVideoUrls:[],wanReferenceFileUrls:[],wanReferenceLinkUrls:[],wanFirstFrameUrl:"",wanLastFrameUrl:"",kling4:{},happywan:undefined});setClearLegacy(false);}}>{clearLegacy?"Подтвердить очистку прежних материалов":"Очистить прежние материалы"}</Button>{clearLegacy&&<Button type="button" variant="ghost" onClick={()=>setClearLegacy(false)}>Отмена</Button>}</div>}
+            {typedLegacy&&<div className="grid gap-1 text-xs"><p>Прежние материалы не используются в этом редакторе.</p><Button type="button" variant="outline" disabled={mediaUploading||submitting} onClick={()=>{if(!clearLegacy){setClearLegacy(true);return;}onChange({referenceUrls:[],referenceMaterials:allReferences.filter(item=>item.url).map(({upload:_upload,...item})=>({...item,included:false})),videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seedanceControlIds:[],seedanceVideoRefs:[],wanReferenceAudioUrls:[],wanReferenceVideoUrls:[],wanReferenceFileUrls:[],wanReferenceLinkUrls:[],wanFirstFrameUrl:"",wanLastFrameUrl:"",kling4:{},happywan:undefined});setClearLegacy(false);}}>{clearLegacy?"Подтвердить очистку прежних материалов":"Очистить прежние материалы"}</Button>{clearLegacy&&<Button type="button" variant="ghost" onClick={()=>setClearLegacy(false)}>Отмена</Button>}</div>}
             {happyWanSelected && onUploadHappyWan ? <HappyWanMaterials key={user.id}
               onBusyChange={setHappyWanUploading} busy={happyWanUploading || submitting}
               value={happyWan} nativeModel={nativeHappyWan} prompt={draft.prompt} onChange={(options, prompt) =>

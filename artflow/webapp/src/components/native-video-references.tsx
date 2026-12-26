@@ -1,13 +1,14 @@
 import {useEffect,useRef,useState} from "react";
-import {usePrivateMediaSource} from "@/lib/private-media";
+import {usePrivateMediaPreview} from "@/lib/private-media";
+import {PrivatePreviewStatus} from "./private-preview-status";
 import {typedCount,typedRemovalAllowed,type TypedVideoRefs} from "@/lib/typed-video-references";
 import type {ModelInfo} from "@/lib/types";
 import {privateMediaId} from "@/lib/max-generation";
 
 function Preview({url,kind}:{url:string;kind:keyof TypedVideoRefs}){
-  const [open,setOpen]=useState(false);const source=usePrivateMediaSource(url,open);
+  const [open,setOpen]=useState(false);const preview=usePrivateMediaPreview(url,open),source=preview.url;
   return <div className="min-w-0"><button type="button" className="underline" onClick={()=>setOpen(!open)}>{open?"Скрыть":"Просмотреть"}</button>
-    {open&&(source?kind==="image"?<img src={source} alt="Фотореференс" className="max-h-28 rounded"/>:<audio src={source} controls className="max-w-full"/>:<span>Загрузка превью…</span>)}</div>;
+    {open&&(source?kind==="image"?<img src={source} alt="Фотореференс" className="max-h-28 rounded"/>:<audio src={source} controls className="max-w-full"/>:<PrivatePreviewStatus source={url} status={preview.status}/>)}</div>;
 }
 export function NativeVideoReferences({value,model,mode,prompt,busy,onBusy,onChange,onUpload}:{value:TypedVideoRefs;model?:ModelInfo;mode:string;prompt:string;busy:boolean;onBusy:(busy:boolean)=>void;onChange:(value:TypedVideoRefs)=>void;onUpload:(file:File,signal:AbortSignal)=>Promise<{url:string;kind:string}>}){
   const transfer=useRef<AbortController|null>(null),[notice,setNotice]=useState("");

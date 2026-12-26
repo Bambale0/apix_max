@@ -17,7 +17,7 @@ class ReferencePolicy(BaseModel):
     total: int=Field(ge=1,le=50,strict=True)
     max_bytes: int=Field(ge=1,le=96*1024*1024,strict=True)
     max_file_bytes: int|None=Field(default=None,ge=1,le=96*1024*1024,strict=True)
-    marker_style: Literal["canonical","grok_zero_based"]="canonical"
+    marker_style: Literal["canonical","grok_zero_based","grok_one_based"]="canonical"
     min_duration_us: dict[MediaKind,StrictInt]=Field(default_factory=dict)
     max_duration_us: dict[MediaKind,StrictInt]=Field(default_factory=dict)
     max_total_duration_us: dict[MediaKind,StrictInt]=Field(default_factory=dict)
@@ -28,7 +28,7 @@ class ReferencePolicy(BaseModel):
     @model_validator(mode='after')
     def consistent(self):
         if self.max_file_bytes is not None and self.max_file_bytes>self.max_bytes:raise ValueError('Invalid reference byte bounds')
-        if self.marker_style=='grok_zero_based' and (not self.numbered_markers or set(self.limits)!={'image'}):raise ValueError('Grok uses image-only markers')
+        if self.marker_style in ('grok_zero_based','grok_one_based') and (not self.numbered_markers or set(self.limits)!={'image'}):raise ValueError('Grok uses image-only markers')
         if not self.limits or any(not 1<=n<=self.total for n in self.limits.values()) or self.total>sum(self.limits.values()):raise ValueError('Invalid reference counts')
         for mapping in (self.min_duration_us,self.max_duration_us,self.max_total_duration_us):
             if any(k not in self.limits or k=='image' or not 1<=v<=120_000_000 for k,v in mapping.items()):raise ValueError('Invalid reference duration')
@@ -60,9 +60,9 @@ class ReferencePolicy(BaseModel):
         self.provider_prompt(prompt)
 
     def provider_prompt(self,prompt):
-        if self.marker_style!='grok_zero_based':return prompt
+        if self.marker_style=='canonical':return prompt
         # Raw transport markers would bypass the one-based owner-slot checks.
         if re.search(r'<\s*(?:IMAGE|VIDEO|AUDIO)\b|<\s*(?:IMAGE|VIDEO|AUDIO)_',prompt,re.I):raise ValueError('Используйте ярлыки @Image N')
-        translated=MARKER.sub(lambda m:f'<IMAGE_{int(m.group(2))-1}>',prompt)
-        if len(translated)>4000:raise ValueError('Промпт слишком длинный после подстановки ярлыков')
+        translated=MARKER.sub(lambda m:f'<IMAGE_{int(m.group(2))-1}>' if self.marker_style=='grok_zero_based' else f'@image{int(m.group(2))}',prompt)
+        if len(translated)>(4000 if self.marker_style=='grok_zero_based' else 5000):raise ValueError('Промпт слишком длинный после подстановки ярлыков')
         return translated
