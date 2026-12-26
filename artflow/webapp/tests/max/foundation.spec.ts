@@ -861,3 +861,41 @@ test("MAX user admin confirms versioned access changes without legacy admin rout
   expect(patches[1]).toEqual({blocked:false,expected_revision:2,reason:"resolved"});
   expect(legacy).toEqual([]);
 });
+
+test("MAX operations admin shows read-only reconciliation evidence and scoped filters",async({page})=>{
+  const filters:string[]=[];const methods:string[]=[];
+  const job={id:71,model:"happywan",kind:"video",status:"unknown",catalog_revision:3,created_at:"2026-12-26T00:00:00Z",claimed_at:null,completed_at:null,poll_after:"2026-12-26T01:00:00Z",error_code:"billing_mismatch",has_provider_task:true,has_operation:true,cost_minor:2500,reservation_status:"held",reservation_minor:2500,debit_minor:-2500,refund_minor:null,ledger_evidence:"matched",attention:"reconciliation_required",review_required:true};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  const legacy:string[]=[];await page.route("**/api/web/**",r=>{if(r.request().url().includes("/admin/"))legacy.push(r.request().url());return r.fulfill({status:404,json:{error:"unavailable"}});});
+  await page.route("**/api/v1/**",r=>{
+    const url=new URL(r.request().url()),p=url.pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false,operations_admin:true,user_admin:true}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:false}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(p==="/api/v1/max-admin/users")return r.fulfill({json:{items:[],next_before:null}});
+    if(p==="/api/v1/max-admin/operations/overview"){methods.push(r.request().method());return r.fulfill({json:{scope:"recent_jobs",sample_limit:1000,sample_count:1,status_counts:{unknown:1},review_count:1,ledger_issue_count:0,matched_held_minor:2500,as_of:"2026-12-26T02:00:00Z"}});}
+    if(p==="/api/v1/max-admin/operations/jobs"){methods.push(r.request().method());filters.push(url.search);return r.fulfill({json:{items:[job],next_before:null,as_of:"2026-12-26T02:00:00Z"}});}
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await page.getByRole("navigation",{name:"Основная навигация"}).getByRole("tab",{name:"Профиль"}).click();
+  await page.getByRole("button",{name:"Управление APIX"}).click();
+  await expect(page.getByRole("heading",{name:"Пользователи MAX"})).toBeVisible();
+  await page.getByRole("button",{name:"Задачи",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Очередь генераций"})).toBeVisible();
+  await page.getByRole("button",{name:/#71.*happywan/}).click();
+  await expect(page.getByText("Неопределённый исход, нужна сверка")).toBeVisible();
+  await expect(page.getByText(/Локальный учёт совпадает/)).toBeVisible();
+  await expect(page.getByText(/Расхождение подтверждения оплаты/)).toBeVisible();
+  await page.getByLabel("Статус задачи").selectOption("unknown");
+  await page.getByLabel("Ключ модели").fill("happywan");
+  await page.getByLabel("Номер задачи").fill("71");
+  await page.getByRole("button",{name:"Найти задачи"}).click();
+  await expect.poll(()=>filters.some(q=>q.includes("status=unknown")&&q.includes("model=happywan")&&q.includes("job_id=71"))).toBe(true);
+  expect(methods.every(m=>m==="GET")).toBe(true);expect(legacy).toEqual([]);
+});

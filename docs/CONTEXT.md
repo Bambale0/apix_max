@@ -117,3 +117,10 @@ revisioned explicit block/unblock and immutable audit. Protected admins cannot
 be modified, no wallet or existing generation changes, no customer message,
 no source account migration. Existing blocked-account HTTP/webhook checks
 apply; real provisioning and deployment remain separate.
+
+### MAX operations queue
+Separate read-only operations role, native dashboard with account/queue
+sections gated independently; cursor filters and recent 1000-job overview.
+Exact same-statement owner/job reserve/debit/refund evidence with safe
+diagnostic codes, unknown and overdue indicators. No payload, source user
+data, provider ID, retries, status changes, or balance manipulation.

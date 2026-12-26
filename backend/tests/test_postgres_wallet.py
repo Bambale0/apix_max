@@ -707,3 +707,27 @@ def test_pg_user_admin_access_revision_one_winner(monkeypatch):
         assert s.scalar(select(func.count(UserAccessEvent.id)).where(UserAccessEvent.user_id==target))==1
     assert svc.change(users[0],target,AccessChange(expected_revision=2,blocked=False,reason='resolved'))['access_revision']==3
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_operations_exact_join_without_cross_actor_reservation(monkeypatch):
+    from apix_max.db import OperationsAdminRole,CatalogModel,GenerationJob
+    from apix_max.operations_admin import OperationsAdmin
+    from apix_max.generation import GenerationService,GenerationInput,SubmitInput,ProviderOutcome
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'));cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);key='pg-ops-'+uuid.uuid4().hex;svc=GenerationService(store,enabled=True);wallet=Wallet(store)
+    with store.transaction() as s:
+        admin,actor,other=[store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'QA','',None,'ru')).id for _ in range(3)]
+        s.add(OperationsAdminRole(user_id=admin))
+        s.add(CatalogModel(key=key,kind='image',enabled=True,revision=1,contract={'display_name':'Synthetic','credits_minor':100,'generation':{'verified':True,'modes':['text'],'counts':[1],'max_prompt':1000,'max_refs':0,'reference_kinds':[],'pricing':'fixed'}}))
+    wallet.credit(actor,'synthetic',100);wallet.credit(other,'synthetic',100)
+    p=GenerationInput(model=key,prompt='synthetic privacy');q=svc.quote(actor,'image',p);jid=svc.submit(actor,'image',SubmitInput(**p.model_dump(),request_key=uuid.uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))['id']
+    wallet.reserve(other,f'generation:{jid}',100)
+    ops=OperationsAdmin(store,enabled=True);view=ops.listing(admin,model=key)['items']
+    assert len(view)==1 and view[0]['ledger_evidence']=='matched' and view[0]['debit_minor']==-100
+    with store.transaction() as s:s.get(GenerationJob,jid).status='submitting'
+    assert svc._settle(jid,'submitting',ProviderOutcome('rejected'))
+    row=ops.listing(admin,job_id=jid)['items'][0];assert row['reservation_status']=='refunded' and row['refund_minor']==100 and row['ledger_evidence']=='matched'
+    assert wallet.balance(actor)==100 and wallet.balance(other)==0
+    store.engine.dispose()
