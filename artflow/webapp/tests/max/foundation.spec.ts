@@ -729,7 +729,7 @@ test("native typed Wan uploads photo and audio privately, protects ordinals and 
   await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
   await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
   await page.addInitScript(modelKey=>{
-    localStorage.setItem("apix:ux2:drafts:v3:1",JSON.stringify({version:3,owner:1,drafts:{video:{kind:"video",model:modelKey,prompt:"Synthetic saved scene",promptId:null,aspectRatio:"16:9",quality:"basic",mode:"text",resolution:"720p",videoUrl:"",grokMode:"normal",count:1,taskCount:1,duration:5,videoStart:0,videoEnd:null,seed:null,referenceUrls:[],audioIds:[],characterIds:[],wanAudio:true,wanNsfwChecker:true,referenceMaterials:[{id:"old-failed-upload",url:"",included:true,upload:{operationId:"old-operation",status:"uploading",name:"old.png",size:5,contentType:"image/png"}}]}}}));
+    sessionStorage.setItem("apix:ux2:drafts:v3:1",JSON.stringify({version:3,owner:1,drafts:{video:{kind:"video",model:modelKey,prompt:"Synthetic saved scene",promptId:null,aspectRatio:"16:9",quality:"basic",mode:"text",resolution:"720p",videoUrl:"",grokMode:"normal",count:1,taskCount:1,duration:5,videoStart:0,videoEnd:null,seed:null,referenceUrls:[],audioIds:[],characterIds:[],wanAudio:true,wanNsfwChecker:true,referenceMaterials:[{id:"old-failed-upload",url:"",included:true,upload:{operationId:"old-operation",status:"uploading",name:"old.png",size:5,contentType:"image/png"}}]}}}));
   },model.key);
   await page.route("**/api/web/**",r=>{legacy.push(r.request().url());return r.fulfill({status:500});});
   await page.route("**/api/v1/**",async r=>{
@@ -756,6 +756,7 @@ test("native typed Wan uploads photo and audio privately, protects ordinals and 
   await page.getByRole("button",{name:/Оживить фото/}).first().click();
   await page.getByRole("button",{name:"Фото",exact:true}).click();
   const panel=page.getByLabel("Референсы MAX",{exact:true}),photoInput=panel.getByLabel("Загрузить фото MAX"),audioInput=panel.getByLabel("Загрузить аудио MAX");
+  await expect(page.getByPlaceholder("Сцена, стиль, свет, движение, детали")).toHaveValue("Synthetic saved scene");
   await page.getByRole("button",{name:"Очистить прежние материалы",exact:true}).click();
   await page.getByRole("button",{name:"Подтвердить очистку прежних материалов",exact:true}).click();
   await expect(page.getByRole("button",{name:"Очистить прежние материалы",exact:true})).toHaveCount(0);
