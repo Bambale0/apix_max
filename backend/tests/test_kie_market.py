@@ -1,0 +1,155 @@
+import json
+from datetime import datetime,timedelta,timezone
+from uuid import uuid4
+import httpx
+import pytest
+from sqlalchemy import select
+from apix_max.auth import Identity
+from apix_max.catalog import Catalog,CatalogDenied,PriceChange
+from apix_max.db import CatalogModel,GenerationJob,Store,WalletReservation
+from apix_max.generation import GenerationService,GenerationInput,SubmitInput,GenerationDisabled
+from apix_max.generation_worker import cycle_once
+from apix_max.kie_candidates import stage_local
+from apix_max.kie_market import MarketAdapter,SEEDREAM_KEY,SEEDREAM_VERSION,market_routes
+from apix_max.kie_runtime import KieRuntime
+from apix_max.media import MediaStore
+from apix_max.wallet import Wallet
+
+PNG=b'\x89PNG\r\n\x1a\nsynthetic-result'
+HOST='media.example.test'
+URL='https://'+HOST+'/result.png?signature=synthetic'
+TASK='task_synthetic_123'
+
+@pytest.fixture
+def setup(tmp_path):
+    store=Store('sqlite:///'+str(tmp_path/'market.db'));store.initialize_local_schema();catalog=Catalog(store);catalog.seed()
+    with store.transaction() as s:uid=store.get_or_create(s,Identity(1,'QA','',None,'ru')).id
+    catalog.grant_local_admin(1)
+    assert stage_local(store,1)=={'staged':1,'unchanged':0,'enabled':0}
+    Wallet(store).credit(uid,'synthetic',10000)
+    return store,uid,catalog
+
+def payload(**changes):
+    return {'model':SEEDREAM_KEY,'provider_route_version':SEEDREAM_VERSION,'prompt':'Synthetic geometric pattern','mode':'text',
+        'count':1,'aspect_ratio':'16:9','quality':'2K','reference_ids':[],**changes}
+
+def response(*,quality='basic',ratio='16:9',prompt='Synthetic geometric pattern',**values):
+    param=json.dumps({'model':SEEDREAM_KEY,'input':json.dumps({'prompt':prompt,'aspect_ratio':ratio,'quality':quality})})
+    return {'code':200,'data':{'taskId':TASK,'model':SEEDREAM_KEY,'state':'success','creditsConsumed':6.5,'param':param,
+        'resultJson':json.dumps({'resultUrls':[URL]}),**values}}
+
+def test_candidate_source_price_and_edit_preserved(setup):
+    store,uid,catalog=setup
+    with store.transaction() as s:
+        row=s.get(CatalogModel,SEEDREAM_KEY);assert not row.enabled and row.contract['generation']['quality_price_minor']=={'2K':150,'4K':250}
+        assert row.contract['candidate_evidence']['upstream_public_kie_credits_per_image']=='6.5';rev=row.revision
+    with pytest.raises(CatalogDenied):stage_local(store,22)
+    with pytest.raises(GenerationDisabled):GenerationService(store,enabled=True).quote(uid,'image',GenerationInput(model=SEEDREAM_KEY,prompt='x',quality='2K',aspect_ratio='1:1'))
+    change=catalog.change_price(uid,SEEDREAM_KEY,PriceChange(expected_revision=rev,credits_minor=175,quality_price_minor={'2K':175,'4K':275}))
+    assert not change['enabled'] and stage_local(store,1)=={'staged':0,'unchanged':1,'enabled':0}
+    with store.transaction() as s:assert s.get(CatalogModel,SEEDREAM_KEY).contract['generation']['quality_price_minor']=={'2K':175,'4K':275}
+
+def test_live_worker_hard_closed(monkeypatch,capsys):
+    from apix_max import kie_worker
+    env={'MAX_GENERATION_KIE_ROUTE_ALLOWLIST':SEEDREAM_KEY+'@'+SEEDREAM_VERSION,
+        'MAX_GENERATION_KIE_RESULT_HOSTS':HOST,'MAX_GENERATION_KIE_REVIEWED':'1',
+        'MAX_GENERATION_KIE_DISPATCH_ENABLED':'1','MAX_GENERATION_KIE_RECOVERY_ENABLED':'1'}
+    runtime=KieRuntime.from_env(env)
+    assert runtime.reviewed and runtime.scope==frozenset({(SEEDREAM_KEY,'image',SEEDREAM_VERSION)})
+    assert not runtime.live_dispatch and not runtime.live_recovery
+    for bad in ('127.0.0.1','*.example.test','api.kie.ai','https://media.example.test'):
+        with pytest.raises(ValueError):KieRuntime.from_env({**env,'MAX_GENERATION_KIE_RESULT_HOSTS':bad})
+    with pytest.raises(ValueError):KieRuntime.from_env({**env,'MAX_GENERATION_KIE_ROUTE_ALLOWLIST':SEEDREAM_KEY+'@unknown'})
+    for k,v in env.items():monkeypatch.setenv(k,v)
+    monkeypatch.delenv('APIX_MAX_DATABASE_URL',raising=False);monkeypatch.delenv('MAX_GENERATION_KIE_API_KEY',raising=False)
+    monkeypatch.setattr(kie_worker,'Store',lambda *a,**k:pytest.fail('Disabled worker opened DB'))
+    monkeypatch.setattr(kie_worker.httpx,'Client',lambda *a,**k:pytest.fail('Disabled worker opened client'))
+    kie_worker.main();assert 'disabled' in capsys.readouterr().out
+
+def test_transport_exact_and_unverified_failures(setup):
+    store,uid,_=setup;calls=[];raw_calls=[];outcome=[response()]
+    def api(req):
+        calls.append(req);assert req.headers['Authorization']=='Bearer synthetic' and 'cookie' not in req.headers
+        if req.method=='POST':
+            assert req.url.path=='/api/v1/jobs/createTask'
+            assert json.loads(req.content)=={'model':SEEDREAM_KEY,'input':{'prompt':payload()['prompt'],'aspect_ratio':'16:9','quality':'basic'}}
+            return httpx.Response(200,json={'code':200,'data':{'taskId':TASK}},headers={'set-cookie':'sid=unsafe'})
+        assert req.url.path=='/api/v1/jobs/recordInfo' and req.url.params['taskId']==TASK
+        return httpx.Response(200,json=outcome[0])
+    def raw(req):
+        raw_calls.append(req);assert req.method=='GET' and str(req.url)==URL
+        assert 'authorization' not in req.headers and 'cookie' not in req.headers
+        return httpx.Response(200,content=PNG,headers={'set-cookie':'sid=unsafe'})
+    with httpx.Client(transport=httpx.MockTransport(api),cookies={'unsafe':'x'}) as a,httpx.Client(transport=httpx.MockTransport(raw),headers={'Authorization':'Bearer must-not-leak'},cookies={'unsafe':'x'}) as b:
+        adapter=MarketAdapter(a,b,'synthetic',market_routes(),MediaStore(store),result_hosts={HOST},enabled=True)
+        args={'request_key':str(uuid4()),'actor_id':uid,'kind':'image'}
+        for changes in ({'count':2},{'mode':'image'},{'quality':'1K'},{'aspect_ratio':'auto'},{'reference_ids':['x']},{'provider_route_version':'wrong'},{'prompt':'x'*3001}):
+            assert adapter.submit(**args,payload=payload(**changes)).state=='rejected'
+        assert not calls
+        assert adapter.submit(**args,payload=payload()).task_id==TASK
+        poll={'task_id':TASK,'request_key':args['request_key'],'actor_id':uid,'payload':payload()}
+        assert adapter.poll(**poll).media[0].data==PNG
+        assert adapter.poll(**poll).media[0].data==PNG
+        assert len(raw_calls)==2
+        for data in (response(taskId='other'),response(model='other'),response(creditsConsumed=7),response(creditsConsumed=None),response(resultJson=json.dumps({'resultUrls':['https://evil.example/x']})),response(resultJson=json.dumps({'resultUrls':[URL,URL]})),response(resultJson='{"resultUrls":[],"resultUrls":["x"]}')):
+            outcome[0]=data;assert adapter.poll(**poll).state=='unknown'
+        outcome[0]=response(state='fail',creditsConsumed=0);assert adapter.poll(**poll).result=={'reason':'terminal_unverified'}
+        outcome[0]=response(state='generating');assert adapter.poll(**poll).state=='accepted'
+        before=len(calls)
+        assert adapter.recover(**args,payload=payload()).state=='unknown' and len(calls)==before
+        assert len(raw_calls)==2 and sum(x.method=='POST' for x in calls)==1
+
+def test_worker_one_shot_private_settlement_and_unknown_hold(setup):
+    store,uid,_=setup;scope={(SEEDREAM_KEY,'image',SEEDREAM_VERSION)}
+    with store.transaction() as s:s.get(CatalogModel,SEEDREAM_KEY).enabled=True # synthetic only
+    svc=GenerationService(store,enabled=True)
+    def job():
+        p=GenerationInput(model=SEEDREAM_KEY,prompt='Synthetic',quality='4K',aspect_ratio='21:9');q=svc.quote(uid,'image',p)
+        assert q.cost_minor==250
+        return svc.submit(uid,'image',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))['id']
+    good=job();failed=job();lost=job();duplicate=job();posts=[];stage=[response(quality='high',ratio='21:9',prompt='Synthetic')]
+    def api(req):
+        if req.method=='POST':
+            posts.append(req);assert json.loads(req.content)['input']['quality']=='high'
+            if len(posts)==3:raise httpx.ReadTimeout('unknown acceptance',request=req)
+            return httpx.Response(200,json={'code':200,'data':{'taskId':TASK if len(posts)!=2 else TASK+'2'}})
+        return httpx.Response(200,json=stage[0])
+    with httpx.Client(transport=httpx.MockTransport(api)) as a,httpx.Client(transport=httpx.MockTransport(lambda req:httpx.Response(200,content=PNG))) as b:
+        adapter=MarketAdapter(a,b,'synthetic',market_routes(),MediaStore(store),result_hosts={HOST},enabled=True)
+        assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        now=datetime.now(timezone.utc)+timedelta(seconds=5)
+        assert cycle_once(store,adapter,scope,recovery=True,now=now)['polled_terminal']
+        assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        stage[0]=response(quality='high',ratio='21:9',prompt='Synthetic',state='fail',creditsConsumed=0,taskId=TASK+'2')
+        assert cycle_once(store,adapter,scope,recovery=True,now=now)['polled_terminal']
+        assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        assert not cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        cycle_once(store,adapter,scope,recovery=True,now=now+timedelta(minutes=1))
+    with store.transaction() as s:
+        assert s.get(GenerationJob,good).status=='done'
+        assert s.get(GenerationJob,failed).status=='unknown' and s.get(GenerationJob,failed).error_code=='terminal_unverified'
+        assert s.get(GenerationJob,lost).status=='unknown' and s.get(GenerationJob,lost).provider_task_id is None
+        assert s.get(GenerationJob,duplicate).status=='unknown' and s.get(GenerationJob,duplicate).error_code=='provider_task_conflict'
+        rows=s.scalars(select(WalletReservation).where(WalletReservation.user_id==uid)).all()
+        assert sum(r.status=='captured' for r in rows)==1 and sum(r.status=='held' for r in rows)==3
+        media_id=s.get(GenerationJob,good).result['media_ids'][0]
+    assert MediaStore(store).get(uid,media_id,'result').data==PNG and len(posts)==4
+
+def test_redirect_bounded_and_no_replay(setup):
+    store,uid,_=setup;calls=[];media_response=[httpx.Response(302,headers={'location':'https://evil.example/x'})]
+    def api(req):
+        calls.append(req)
+        if req.method=='POST':return httpx.Response(200,json={'code':429,'msg':'unverified rejection'})
+        return httpx.Response(200,json=response())
+    raw=[]
+    def download(req):raw.append(req);return media_response[0]
+    with httpx.Client(transport=httpx.MockTransport(api)) as a,httpx.Client(transport=httpx.MockTransport(download)) as b:
+        adapter=MarketAdapter(a,b,'synthetic',market_routes(),MediaStore(store,max_bytes=32),result_hosts={HOST},enabled=True)
+        key=str(uuid4());assert adapter.submit(request_key=key,actor_id=uid,kind='image',payload=payload()).state=='unknown'
+        assert adapter.recover(request_key=key,actor_id=uid,kind='image',payload=payload()).state=='unknown'
+        assert len(calls)==1
+        poll={'task_id':TASK,'request_key':key,'actor_id':uid,'payload':payload()}
+        assert adapter.poll(**poll).state=='unknown' and len(raw)==1
+        media_response[0]=httpx.Response(200,content=PNG*5)
+        assert adapter.poll(**poll).state=='unknown' and len(raw)==2

@@ -601,3 +601,34 @@ def test_pg_own_result_reference_clone_is_idempotent(monkeypatch):
         assert s.scalar(select(func.count(MediaObject.id)).where(MediaObject.user_id==uid))==2
         assert s.get(MediaObject,source).purpose=='result' and s.get(MediaObject,ids[0]).purpose=='reference'
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_market_duplicate_provider_id_cannot_cross_actor_boundary(monkeypatch):
+    from sqlalchemy import select
+    from apix_max.db import CatalogModel,GenerationJob,MarketTaskClaim,WalletReservation
+    from apix_max.generation import GenerationService,GenerationInput,SubmitInput,ProviderOutcome
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'));cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);key='pg-market-'+uuid.uuid4().hex;version='kie-market-synthetic-v1';wallet=Wallet(store)
+    scope={(key,'image',version)};svc=GenerationService(store,enabled=True,route_scope=scope)
+    with store.transaction() as s:
+        users=[store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'QA','',None,'ru')).id for _ in range(2)]
+        s.add(CatalogModel(key=key,kind='image',enabled=True,revision=1,contract={'display_name':'Synthetic','credits_minor':100,'generation':{'verified':True,'modes':['text'],'counts':[1],'max_prompt':1000,'max_refs':0,'reference_kinds':[],'pricing':'fixed','provider_route_version':version}}))
+    jobs=[]
+    for uid in users:
+        wallet.credit(uid,'initial',100);p=GenerationInput(model=key,prompt='synthetic');q=svc.quote(uid,'image',p)
+        jobs.append(svc.submit(uid,'image',SubmitInput(**p.model_dump(),request_key=uuid.uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))['id'])
+    with store.transaction() as s:
+        for jid in jobs:s.get(GenerationJob,jid).status='submitting'
+    task='pg-market-'+uuid.uuid4().hex
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert all(pool.map(lambda jid:svc._settle(jid,'submitting',ProviderOutcome('accepted',task_id=task)),jobs))
+    with store.transaction() as s:
+        binding=s.get(MarketTaskClaim,task);assert binding.job_id in jobs
+        winner=s.get(GenerationJob,binding.job_id);loser=s.get(GenerationJob,next(j for j in jobs if j!=winner.id))
+        assert winner.status=='processing' and winner.provider_task_id==task
+        assert loser.status=='unknown' and loser.provider_task_id is None and loser.error_code=='provider_task_conflict'
+        assert s.scalars(select(WalletReservation.status).where(WalletReservation.user_id.in_(users))).all()==['held','held']
+        winner.status='unknown'
+    store.engine.dispose()

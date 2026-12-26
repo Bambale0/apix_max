@@ -86,3 +86,12 @@ text/edit, GPT Image 2 text/edit and GPT2.5 Sunburst exact documented sizes,
 Wan3/Prime, MiniMax H3 and Kling4 text-only conservative routes. Native controls
 reflect confirmed options, no legacy quote for staged routes, Kling usage
 seconds required. Not actual activation or full advanced model parity.
+
+### KIE Market independent transport
+Seedream 4.5 text-to-image candidate adds exact source 2K/4K retail tiers
+and eight verified ratios, public KIE credit cost separately documented.
+One submit, durable task ID, authenticated exact read-only status, bounded
+private original result bytes via separate reviewed CDN hosts; no automatic
+retry/refund on uncertainty or terminal failure without billing proof.
+Separate hard-closed worker and local-only staging. See KIE-MARKET-CONTRACT.md.
+No live provider call, activation, or deployment.
