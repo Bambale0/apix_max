@@ -49,6 +49,7 @@ class VerifiedModel(BaseModel):
     fixed_bundle_outputs: int|None=Field(default=None,ge=2,le=4,strict=True)
     provider_route_version: str | None = Field(default=None,max_length=128)
     aspect_ratio: list[str] = Field(default_factory=list)
+    aspect_ratio_min_refs: int=Field(default=0,ge=0,le=50,strict=True)
     quality: list[str] = Field(default_factory=list)
     resolution: list[str] = Field(default_factory=list)
     duration: list[int] = Field(default_factory=list)
@@ -57,6 +58,7 @@ class VerifiedModel(BaseModel):
 
     @model_validator(mode='after')
     def tier_contract(self):
+        if self.aspect_ratio_min_refs and (self.aspect_ratio_min_refs<2 or self.aspect_ratio_min_refs>self.max_refs or not self.aspect_ratio or self.modes!=['image']):raise ValueError('Invalid conditional aspect ratio')
         if self.fixed_bundle_outputs is not None and (self.pricing!='fixed' or self.counts!=[self.fixed_bundle_outputs] or self.duration or self.sponsored_actor_limit or self.sponsored_global_limit):raise ValueError('Invalid fixed output bundle')
         if bool(self.sponsored_actor_limit)!=bool(self.sponsored_global_limit) or self.sponsored_actor_limit>self.sponsored_global_limit:raise ValueError('Invalid sponsored quota')
         if any(k not in self.reference_kinds or not 1<=v<=self.max_refs for k,v in self.reference_limits.items()):raise ValueError('Invalid reference limits')
@@ -154,6 +156,7 @@ class GenerationService:
         if params.generate_audio is not None and not config['generate_audio_option']:raise GenerationError('Управление звуком не поддерживается')
         for name,value in [('aspect_ratio',params.aspect_ratio),('quality',params.quality),('resolution',params.resolution),('duration',params.duration)]:
             choices=config.get(name,[])
+            if name=='aspect_ratio' and config['aspect_ratio_min_refs'] and len(params.reference_ids)<config['aspect_ratio_min_refs']:choices=[]
             if (choices and value not in choices) or (not choices and value is not None):
                 raise GenerationError('Неподдерживаемый параметр: '+name)
         ids=params.reference_ids

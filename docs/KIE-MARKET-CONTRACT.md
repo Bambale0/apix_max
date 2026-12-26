@@ -123,3 +123,29 @@ used to recalculate cost). No transcode or extra media fetch; text-only
 public tier. Actual results above local 20 MiB cap need storage review.
 No live provider call, unverified failure refund/retry, or deployment.
 Explicit `stage-local-kie-grok-video` disabled staging preserves price edits.
+
+## Legacy Grok Animate — owned photo references
+
+Exact historical `grok-imagine/image-to-video`, separate from 1.5 and text.
+Source `lena_bot@c310c499:artflow/api/kie_model_specs.py` 235–246 and
+`artflow/bot/keyboards/models.py` 197–206: normal mode, decimal-string
+6/10/15/20/30 duration, 480p/720p at 60/100 minor credits/sec; with one photo
+omit ratio, with multiple photos use the selected fixed ratio. Official
+https://docs.kie.ai/market/grok-imagine/image-to-video and
+https://kie.ai/grok-imagine?model=grok-imagine%2Fimage-to-video confirm
+`image_urls`, up to 7 JPEG/PNG/WebP ≤10 MB, `@image1` one-based prompt
+references, source-photo aspect for a single photo, same 2.4/4.5 KIE credits
+per second. Local cap 10 MiB/file and 48 MiB aggregate.
+
+Shared canonical `@Image N` checked at quote/native/transport, raw provider
+markers rejected; maps to `@imageN` solely in KIE payload. Exact source
+photo count 1–7, conditional aspect_ratio required for two or more and
+forbidden for one. Mini App shows fixed ratio controls only for multiple
+owned typed images; bot confirmation explicitly says format follows source
+for one; own recipe and curated trend validation honor the same condition.
+Owner-scoped immutable file hash and exact generation kind, model, input,
+operation checked before upload; durable claim and URL hashes before paid
+POST, verified echoed URL order at poll. No provider task ID/index, external
+URL, mute, video input, spicy mode, or 1080p. Same explicit credit usage and
+bounded measured original MP4 checks as text. Separate upload review gate,
+`stage-local-kie-grok-animate` audited local disabled staging. No live call.

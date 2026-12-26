@@ -161,3 +161,18 @@ test("native fixed two-output bundle quotes one task price without weakening ord
  assert.equal(nativeImageEstimateMinor({...m,price_per_output:true},"",2),null);
  assert.equal(nativeImageEstimateMinor({...m,fixed_bundle_outputs:null,price_per_output:true},"",2),450);
 });
+
+test("legacy native Grok image-to-video uses source aspect for one photo and explicit ratio for multiple",async()=>{
+ const {nativeInput}=await import("../../src/lib/max-generation.ts");
+ const {effectiveVideoAspectRatio}=await import("../../src/lib/draft-media.ts");
+ const {ownRecipeDraft}=await import("../../src/lib/own-recipe.ts");
+ const photo="/api/v1/media/"+key;
+ const base={kind:"video",model:"grok-imagine/image-to-video",prompt:"Animate @Image 1",promptId:null,mode:"image",referenceUrls:[],videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seed:null,grokMode:"normal",wanAudio:true,wanNsfwChecker:true,taskCount:1,duration:6,aspectRatio:"16:9",resolution:"720p",quality:"basic",count:1,typedVideoRefs:{image:[photo],audio:[]}} as import("../../src/lib/types.ts").GenerationDraft;
+ const m={key:base.model,display_name:"Grok Animate",credits:1,native_generation:true,native_omni:true,native_typed_references:true,require_billed_duration:true,modes:["image"],counts:[1],reference_limits:{image:7},resolution_options:["720p"],duration_options:[6],aspect_ratios:["16:9","9:16"],aspect_ratio_min_refs:2,max_refs:7};
+ assert.equal(effectiveVideoAspectRatio(base,m),null);assert.equal(nativeInput("video",base,m,"https://app.example").aspect_ratio,undefined);
+ const multi={...base,typedVideoRefs:{image:[photo,photo],audio:[]},prompt:"@Image 2"};
+ assert.equal(effectiveVideoAspectRatio(multi,m),"16:9");assert.equal(nativeInput("video",multi,m,"https://app.example").aspect_ratio,"16:9");
+ const recipe={job_id:1,kind:"video",model:m.key,prompt:base.prompt,mode:"image",count:1,duration:6,aspect_ratio:null,quality:null,resolution:"720p",generate_audio:null,references:[{url:photo,kind:"image"}]} as import("../../src/lib/own-recipe.ts").OwnRecipe;
+ const restored=ownRecipeDraft(recipe,base,m,"https://app.example");assert.equal(nativeInput("video",restored,m,"https://app.example").aspect_ratio,undefined);
+ assert.throws(()=>ownRecipeDraft({...recipe,aspect_ratio:"16:9"},base,m,"https://app.example"));
+});

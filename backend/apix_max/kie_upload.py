@@ -31,16 +31,16 @@ class PrivateMarketUpload:
     def __init__(self,media,client,key,parse):
         self.media=media;self.client=client;self._key=key;self.parse=parse
 
-    def _job(self,s,actor,operation,payload,*,lock=False):
+    def _job(self,s,actor,operation,payload,*,kind="image",lock=False):
         q=select(GenerationJob).where(GenerationJob.user_id==actor,GenerationJob.provider_client_id==operation,
-            GenerationJob.kind=='image',GenerationJob.model_key==payload['model'])
+            GenerationJob.kind==kind,GenerationJob.model_key==payload['model'])
         row=s.scalar(q.with_for_update() if lock else q)
         if row is None or row.payload!=payload:raise UploadConflict('Generation identity not confirmed')
         return row
 
-    def _files(self,actor,operation,payload):
+    def _files(self,actor,operation,payload,*,kind="image",policy=None):
         with self.media.store.transaction() as s:
-            row=self._job(s,actor,operation,payload,lock=True)
+            row=self._job(s,actor,operation,payload,kind=kind,lock=True)
             if row.status!='submitting' or s.get(MarketUploadBinding,row.id) is not None:raise UploadConflict('Submission may already exist')
             files=[];total=0
             for mid in payload['reference_ids']:
@@ -52,6 +52,8 @@ class PrivateMarketUpload:
                 total+=obj.size_bytes
                 if total>TOTAL_LIMIT:raise MediaError('Reference byte budget exceeded')
                 files.append((mid,obj.sha256,obj.data,fmt))
+            if policy is not None:
+                policy.check(mode=payload["mode"],prompt=payload["prompt"],duration=payload.get("duration"),refs=[("image",len(data),None) for _,_,data,_ in files])
             # Commit a durable upload claim before any external upload. No
             # retry after interruption; an empty evidence list is incomplete.
             s.add(MarketUploadBinding(job_id=row.id,evidence=[]))
@@ -88,8 +90,8 @@ class PrivateMarketUpload:
             return url
         finally:res.close()
 
-    def prepare(self,actor,operation,payload):
-        files=self._files(actor,operation,payload)
+    def prepare(self,actor,operation,payload,*,kind="image",policy=None):
+        files=self._files(actor,operation,payload,kind=kind,policy=policy)
         urls=[];proof=[];folder='max-studio/'+uuid4().hex
         for mid,sha,data,fmt in files:
             url=self._upload(data,fmt,folder)
@@ -98,16 +100,16 @@ class PrivateMarketUpload:
         # Persist only binding hashes, before the one paid generation POST.
         # Job row lock also fences simultaneous attempts using the same operation.
         with self.media.store.transaction() as s:
-            row=self._job(s,actor,operation,payload,lock=True)
+            row=self._job(s,actor,operation,payload,kind=kind,lock=True)
             binding=s.get(MarketUploadBinding,row.id)
             if row.status!='submitting' or binding is None or binding.evidence!=[]:raise UploadConflict('Submission may already exist')
             binding.evidence=proof
         return urls
 
-    def matches(self,actor,operation,payload,urls):
+    def matches(self,actor,operation,payload,urls,*,kind="image"):
         if not isinstance(urls,list) or len(urls)!=len(payload['reference_ids']) or any(not checkout_url(u,{TEMP_HOST}) for u in urls):return False
         with self.media.store.transaction() as s:
-            row=self._job(s,actor,operation,payload)
+            row=self._job(s,actor,operation,payload,kind=kind)
             binding=s.get(MarketUploadBinding,row.id)
             if binding is None:return False
             proof=binding.evidence

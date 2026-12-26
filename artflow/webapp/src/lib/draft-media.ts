@@ -22,7 +22,7 @@ function keepOrFirst<T>(current: T, allowed?: T[]): T {
 export function effectiveVideoAspectRatio(draft: GenerationDraft, model: ModelInfo | undefined): string | null {
   if (draft.promptId !== null) return draft.aspectRatio;
   const minReferences = model?.aspect_ratio_min_refs || 0;
-  return draft.mode === "image" && new Set(selectGenerationInputs(draft).referenceUrls).size < minReferences
+  return draft.mode === "image" && (model?.native_typed_references ? (draft.typedVideoRefs?.image.length??0) : new Set(selectGenerationInputs(draft).referenceUrls).size) < minReferences
     ? null
     : draft.aspectRatio;
 }

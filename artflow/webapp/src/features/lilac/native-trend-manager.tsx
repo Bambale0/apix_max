@@ -13,7 +13,7 @@ type Draft={title:string;description:string;category:string;kind:"image"|"video"
   duration:number|null;aspect_ratio:string|null;quality:string|null;resolution:string|null;reference_slots:string[];cover_id:string|null};
 type Record=Draft&{id:number;revision:number;status:"draft"|"published"|"archived"};
 const defaults=(m:ModelInfo,kind:Draft["kind"]):Draft=>({title:"",description:"",category:"",kind,model:m.key,prompt:"",mode:m.modes.includes("text")?"text":"image",
-  count:m.counts?.[0]??1,duration:m.duration_options?.[0]??null,aspect_ratio:m.aspect_ratios?.[0]??null,
+  count:m.counts?.[0]??1,duration:m.duration_options?.[0]??null,aspect_ratio:m.aspect_ratio_min_refs?null:m.aspect_ratios?.[0]??null,
   quality:m.quality_options?.[0]?.value??null,resolution:m.resolution_options?.[0]??null,reference_slots:m.modes.includes("text")?[]:["Ваш референс"],cover_id:null});
 export function NativeTrendManager({api,imageModels,videoModels,onChanged}:{api:MiniAppApi;imageModels:ModelInfo[];videoModels:ModelInfo[];onChanged:()=>void}){
   const models=[...imageModels.map(m=>({model:m,kind:"image" as const})),...videoModels.map(m=>({model:m,kind:"video" as const}))].filter(row=>row.model.native_generation&&row.model.modes.some(mode=>mode==="image"||mode==="text"));
@@ -29,9 +29,11 @@ export function NativeTrendManager({api,imageModels,videoModels,onChanged}:{api:
   const begin=()=>{const row=models[0];if(!row){setError("Нет проверенных моделей.");return;}setEditing(null);setDraft(defaults(row.model,row.kind));setCoverName("");};
   const edit=(row:Record)=>{setEditing(row);const {id,revision,status,...values}=row;setDraft(values);setCoverName(row.cover_id?"Обложка загружена":"");};
   const save=()=>void run(async()=>{
-    if(!draft)return;
+    if(!draft||!chosen)return;
+    const ratio=chosen.aspect_ratio_min_refs&&draft.reference_slots.length<chosen.aspect_ratio_min_refs?null:draft.aspect_ratio??chosen.aspect_ratios?.[0]??null;
+    const data={...draft,aspect_ratio:ratio};
     const saved=await api.request<Record>(editing?`/max-admin/trends/${editing.id}`:"/max-admin/trends",
-      {method:editing?"PATCH":"POST",body:JSON.stringify(editing?{...draft,expected_revision:editing.revision}:draft),redirect:"error"});
+      {method:editing?"PATCH":"POST",body:JSON.stringify(editing?{...data,expected_revision:editing.revision}:data),redirect:"error"});
     if(!Number.isSafeInteger(saved.id))throw Error("Сервер не подтвердил черновик.");
     setDraft(null);setEditing(null);await load();
   });
@@ -64,7 +66,7 @@ export function NativeTrendManager({api,imageModels,videoModels,onChanged}:{api:
         {draft.mode==="image"&&<label>Подпись каждого референса (по одной на строку)<Textarea value={draft.reference_slots.join("\n")} onChange={e=>patch({reference_slots:e.target.value.split("\n")})}/></label>}
         <label>Количество<Select value={String(draft.count)} onChange={e=>patch({count:Number(e.target.value)})}>{(chosen.counts||[1]).map(n=><option key={n}>{n}</option>)}</Select></label>
         {chosen.duration_options?.length?<label>Длительность<Select value={String(draft.duration)} onChange={e=>patch({duration:Number(e.target.value)})}>{chosen.duration_options.map(n=><option key={n}>{n}</option>)}</Select></label>:null}
-        {chosen.aspect_ratios?.length?<label>Формат<Select value={draft.aspect_ratio||""} onChange={e=>patch({aspect_ratio:e.target.value})}>{chosen.aspect_ratios.map(n=><option key={n}>{n}</option>)}</Select></label>:null}
+        {chosen.aspect_ratios?.length&&draft.reference_slots.length>=(chosen.aspect_ratio_min_refs??0)?<label>Формат<Select value={draft.aspect_ratio||chosen.aspect_ratios[0]} onChange={e=>patch({aspect_ratio:e.target.value})}>{chosen.aspect_ratios.map(n=><option key={n}>{n}</option>)}</Select></label>:null}
         {chosen.quality_options?.length?<label>Качество<Select value={draft.quality||""} onChange={e=>patch({quality:e.target.value})}>{chosen.quality_options.map(n=><option key={n.value} value={n.value}>{n.label||n.value}</option>)}</Select></label>:null}
         {chosen.resolution_options?.length?<label>Разрешение<Select value={draft.resolution||""} onChange={e=>patch({resolution:e.target.value})}>{chosen.resolution_options.map(n=><option key={n}>{n}</option>)}</Select></label>:null}
         <label>Обложка (необязательно)<Input type="file" accept={draft.kind+"/*"} disabled={busy} onChange={e=>{upload(e.target.files?.[0]);e.target.value="";}}/></label>

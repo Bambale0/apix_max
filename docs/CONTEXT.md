@@ -177,3 +177,11 @@ Exact source normal text-only video, five source durations 6–30 seconds,
 Market video route in hard-closed worker; exact request/receipt and KIE
 credits-consumed arithmetic, bounded private MP4 with measured output
 length before capture. Disabled local staging; no live call or deployment.
+
+### Legacy Grok Animate KIE image candidate
+1–7 original owned ordered image references, 10 MiB/file and 48 MiB total,
+conditional ratio (one derives from source, multi uses explicit fixed ratio),
+canonical @Image labels translated only in transport. Durable upload binding
+now also supports exact typed video job identity; no external source URL or
+source task ID. Exact per-second receipt and bounded measured original MP4;
+local disabled route; native/bot/own recipe/trend conditional ratio support.

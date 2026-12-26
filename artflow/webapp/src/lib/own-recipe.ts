@@ -15,8 +15,9 @@ function matches<T>(value:T|null,options:T[]|undefined){return options?.length?v
 /** Restore only exact current supported parameters. Never invent or submit a new request. */
 export function ownRecipeDraft(recipe:OwnRecipe,base:GenerationDraft,model:ModelInfo,origin:string):GenerationDraft {
   if(recipe.kind!==base.kind||recipe.model!==model.key||!model.native_generation||!recipe.prompt?.trim()||!model.modes.includes(recipe.mode)||!(model.counts??[1]).includes(recipe.count))throw new Error("Рецепт или модель изменились.");
-  if(!matches(recipe.quality,model.quality_options?.map(x=>x.value))||!matches(recipe.resolution,model.resolution_options)||!matches(recipe.aspect_ratio,model.aspect_ratios)||!matches(recipe.duration,recipe.kind==="video"?model.duration_options:undefined)||(recipe.generate_audio!==null&&!model.generate_audio_option))throw new Error("Настройки модели изменились. Исходная работа сохранена.");
-  const ref=groups(recipe.references,origin);let next={...uniqueModel(base,model),prompt:recipe.prompt,mode:recipe.mode,count:recipe.count,
+  const ref=groups(recipe.references,origin);
+  if(!matches(recipe.quality,model.quality_options?.map(x=>x.value))||!matches(recipe.resolution,model.resolution_options)||!matches(recipe.aspect_ratio,recipe.mode==="image"&&ref.image.length<(model.aspect_ratio_min_refs??0)?[]:model.aspect_ratios)||!matches(recipe.duration,recipe.kind==="video"?model.duration_options:undefined)||(recipe.generate_audio!==null&&!model.generate_audio_option))throw new Error("Настройки модели изменились. Исходная работа сохранена.");
+  let next={...uniqueModel(base,model),prompt:recipe.prompt,mode:recipe.mode,count:recipe.count,
     duration:recipe.duration??base.duration,aspectRatio:recipe.aspect_ratio??base.aspectRatio,quality:recipe.quality??base.quality,resolution:recipe.resolution??base.resolution,wanAudio:recipe.generate_audio??true};
   if(model.key===HAPPYWAN&&recipe.kind==="video"){
     const options=decodeHappyWan({...nativeHappyWanDefaults(model),scenario:recipe.mode==="text"?"text":"reference",duration:recipe.duration,resolution:recipe.resolution,aspect_ratio:recipe.aspect_ratio,generate_audio:recipe.generate_audio??true,image_urls:ref.image,video_urls:ref.video,audio_urls:ref.audio});

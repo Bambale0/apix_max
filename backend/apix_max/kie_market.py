@@ -13,6 +13,7 @@ import httpx
 from .generation import ProviderOutcome
 from .media import MediaStore,Output,MediaError
 from .media_probe import duration_us
+from .reference_policy import ReferencePolicy
 from .kie_upload import PrivateMarketUpload,UploadConflict
 from .neironych import image_type
 from .payment_runtime import checkout_url,reviewed_host
@@ -28,6 +29,8 @@ GROK_TEXT_VERSION='kie-market-grok-text-bundle-v1'
 GROK_TEXT_RATIOS=('1:1','2:3','3:2','16:9','9:16')
 GROK_VIDEO_KEY='grok-imagine/text-to-video'
 GROK_VIDEO_VERSION='kie-market-grok-video-text-v1'
+GROK_ANIMATE_KEY='grok-imagine/image-to-video'
+GROK_ANIMATE_VERSION='kie-market-grok-video-image-v1'
 GROK_VIDEO_RATIOS=('2:3','3:2','1:1','16:9','9:16')
 GROK_VIDEO_DURATIONS=(6,10,15,20,30)
 SEEDREAM_RATIOS=('1:1','4:3','3:4','16:9','9:16','2:3','3:2','21:9')
@@ -57,6 +60,8 @@ class MarketVideoRoute:
     kind:str='video'
     references:int=0
     output_count:int=1
+    reference_policy:ReferencePolicy|None=None
+    aspect_ratio_min_refs:int=0
 
 
 def market_routes():
@@ -64,7 +69,8 @@ def market_routes():
         (('2K','basic'),('4K','high')),3000,Decimal('6.5')),
         EDIT_KEY:MarketImageRoute(EDIT_KEY,EDIT_VERSION,SEEDREAM_RATIOS,(('2K','basic'),('4K','high')),3000,Decimal('6.5'),references=3),
         GROK_TEXT_KEY:MarketImageRoute(GROK_TEXT_KEY,GROK_TEXT_VERSION,GROK_TEXT_RATIOS,(),2000,Decimal('4'),output_count=2),
-        GROK_VIDEO_KEY:MarketVideoRoute(GROK_VIDEO_KEY,GROK_VIDEO_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000)}
+        GROK_VIDEO_KEY:MarketVideoRoute(GROK_VIDEO_KEY,GROK_VIDEO_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000),
+        GROK_ANIMATE_KEY:MarketVideoRoute(GROK_ANIMATE_KEY,GROK_ANIMATE_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000,references=7,reference_policy=ReferencePolicy(limits={'image':7},total=7,max_bytes=48*1024*1024,max_file_bytes=10*1024*1024,marker_style='grok_one_based'),aspect_ratio_min_refs=2)}
 
 
 def strict_json(data):
@@ -121,13 +127,21 @@ class MarketAdapter:
         if isinstance(route,MarketVideoRoute):
             allowed={'model','provider_route_version','prompt','mode','count','aspect_ratio','quality','reference_ids','duration','resolution','generate_audio','conversation','billable_duration_us'}
             prompt=payload.get('prompt');seconds=payload.get('duration');billed=payload.get('billable_duration_us')
-            if (set(payload)-allowed or payload.get('mode')!='text' or type(payload.get('count')) is not int or payload['count']!=1
-                or payload.get('reference_ids')!=[] or any(payload.get(k) is not None for k in ('quality','generate_audio','conversation'))
+            refs=payload.get('reference_ids');ratio=payload.get('aspect_ratio')
+            ratio_choices=route.ratios if not route.aspect_ratio_min_refs or isinstance(refs,list) and len(refs)>=route.aspect_ratio_min_refs else ()
+            if (set(payload)-allowed or payload.get('mode')!=('image' if route.references else 'text') or type(payload.get('count')) is not int or payload['count']!=1
+                or not isinstance(refs,list) or (not 1<=len(refs)<=route.references if route.references else refs!=[]) or any(payload.get(k) is not None for k in ('quality','generate_audio','conversation'))
                 or type(seconds) is not int or seconds not in route.durations or type(billed) is not int or billed!=seconds*1_000_000
-                or not isinstance(prompt,str) or not prompt.strip() or len(prompt)>route.max_prompt or '@' in prompt
-                or payload.get('aspect_ratio') not in route.ratios or payload.get('resolution') not in dict(route.credits_per_second)):
+                or not isinstance(prompt,str) or not prompt.strip() or len(prompt)>route.max_prompt
+                or (ratio not in ratio_choices if ratio_choices else ratio is not None) or payload.get('resolution') not in dict(route.credits_per_second)):
                 raise ValueError('Unverified Market video parameters')
-            return {'model':route.upstream_model,'input':{'prompt':prompt,'aspect_ratio':payload['aspect_ratio'],'duration':str(seconds),'resolution':payload['resolution'],'mode':'normal'}}
+            if route.reference_policy is not None:
+                route.reference_policy.check(mode=payload['mode'],prompt=prompt,duration=seconds,refs=[('image',1,None) for _ in refs])
+                prompt=route.reference_policy.provider_prompt(prompt)
+            elif '@' in prompt:raise ValueError('Unverified Market video reference')
+            body={'prompt':prompt,'duration':str(seconds),'resolution':payload['resolution'],'mode':'normal'}
+            if ratio is not None:body['aspect_ratio']=ratio
+            return {'model':route.upstream_model,'input':body}
         prompt=payload.get('prompt');quality=dict(route.quality_map).get(payload.get('quality'))
         allowed={'model','provider_route_version','prompt','mode','count','aspect_ratio','quality','reference_ids','duration','resolution','generate_audio','conversation'}
         refs=payload.get('reference_ids')
@@ -147,7 +161,7 @@ class MarketAdapter:
         except (ValueError,TypeError,AttributeError):return ProviderOutcome('rejected')
         if route.references:
             if self.upload is None:return ProviderOutcome('unknown')
-            try:body['input']['image_urls']=self.upload.prepare(actor_id,request_key,payload)
+            try:body['input']['image_urls']=self.upload.prepare(actor_id,request_key,payload,kind=route.kind,policy=route.reference_policy if isinstance(route,MarketVideoRoute) else None)
             except UploadConflict:return ProviderOutcome('unknown')
             except (MediaError,httpx.HTTPError,ValueError,TypeError,AttributeError,RecursionError):
                 # KIE documents free uploads; paid createTask has not been called.
@@ -199,10 +213,11 @@ class MarketAdapter:
             if isinstance(original_input,str):original_input=strict_json(original_input)
             if original.get('model')!=expected['model'] or not isinstance(original_input,dict) or any(original_input.get(k)!=v for k,v in expected['input'].items()):
                 return ProviderOutcome('unknown')
-            if isinstance(route,MarketVideoRoute) and set(original_input)-{'prompt','aspect_ratio','duration','resolution','mode','nsfw_checker'}:return ProviderOutcome('unknown')
+            if isinstance(route,MarketVideoRoute) and set(original_input)-({'prompt','aspect_ratio','duration','resolution','mode','nsfw_checker'}|({'image_urls'} if route.references else set())):return ProviderOutcome('unknown')
             if route.upstream_model==GROK_TEXT_KEY and (original_input.get('enable_pro',False) is not False or set(original_input)-{'prompt','aspect_ratio','enable_pro','nsfw_checker'}):return ProviderOutcome('unknown')
+            if isinstance(route,MarketVideoRoute) and 'aspect_ratio' not in expected['input'] and original_input.get('aspect_ratio') is not None:return ProviderOutcome('unknown')
             if route.references:
-                if self.upload is None or not self.upload.matches(actor_id,request_key,payload,original_input.get('image_urls')):
+                if self.upload is None or not self.upload.matches(actor_id,request_key,payload,original_input.get('image_urls'),kind=route.kind):
                     return ProviderOutcome('unknown')
             state=data.get('state')
             if state in ('waiting','queuing','generating'):return ProviderOutcome('accepted',task_id=task_id)

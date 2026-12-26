@@ -87,7 +87,7 @@ class BotFlow:
             field=d['field'];choices=self._options(d,field)
             buttons=[self._control(d,'option:'+str(i),('Со звуком' if x else 'Без звука') if field=='generate_audio' else f'{x} с' if field=='duration' else str(x)) for i,x in enumerate(choices)]
             rows=[buttons[i:i+4] for i in range(0,len(buttons),4)]
-            return body(prefix+f"{d['label']} · {FIELDS[field]}",rows+[self._cancel_row(d)],self.username)
+            return body(prefix+f"{d['label']} · {FIELDS[field]}"+(" (для нескольких фото; одно сохраняет свой формат)" if field=="aspect_ratio" and d.get("aspect_ratio_min_refs") else ""),rows+[self._cancel_row(d)],self.username)
         if step=='prompt':
             count=len(d.get('prompt',''))
             media_rows=[]
@@ -100,7 +100,8 @@ class BotFlow:
         if step=='confirm':
             q=d['quote']
             billable=f"\nК оплате: {q['billable_us']/1000000:g} сек." if q.get('billable_us') is not None else ''
-            summary=', '.join(f"{FIELDS[k]}: {v}" for k,v in d['params'].items())
+            summary=', '.join(f"{FIELDS[k]}: {v}" for k,v in d['params'].items() if not (k=='aspect_ratio' and d.get('aspect_ratio_min_refs') and q.get('input',{}).get('aspect_ratio') is None))
+            if d.get('aspect_ratio_min_refs') and q.get('input',{}).get('aspect_ratio') is None:summary+=', формат: по исходному фото'
             rows=[[self._control(d,'confirm','Запустить')]] if q['can_run'] else [[button('Пополнить баланс','apix:menu:balance')]]
             media_info='\n'+d.get('media_summary','Пока нет референсов.') if d.get('input_mode','text')!='text' else ''
             return body(prefix+f"{d['label']}\n{summary}\nПромпт: {len(d['prompt'])} символов{media_info}\nСтоимость: {money(q['minor'])}{billable}\nБаланс: {balance(credits)}\nПроверьте параметры. Без подтверждения задача не уйдёт.",
@@ -131,7 +132,7 @@ class BotFlow:
         if not modes:return d,self._render(d,credits,'Нет доступных режимов.')
         base={'kind':d['kind'],'model':row.key,'label':selected['label'],'max_prompt':spec.max_prompt,
             'options':options,'params':params,'prompt':('Составь подробный промпт по видимым материалам на русском.' if d['kind']=='analysis' else ''),'audio_control':spec.generate_audio_option,'draft_id':str(uuid4()),
-            'modes':modes,'reference_kinds':spec.reference_kinds,'reference_limits':spec.reference_limits,'max_refs':spec.max_refs}
+            'modes':modes,'aspect_ratio_min_refs':spec.aspect_ratio_min_refs,'reference_kinds':spec.reference_kinds,'reference_limits':spec.reference_limits,'max_refs':spec.max_refs}
         d=self._next(self._state('option',input_mode=modes[0],**base)) if len(modes)==1 else self._state('mode',**base)
         return d,self._render(d,credits)
     def _refs(self,s,user,d):
@@ -176,6 +177,7 @@ class BotFlow:
             rows=sorted(rows,key=lambda r:(kind_order[r.kind],r.ordinal))
             refs=[r.media_id for r in rows]
             if mode=='reference':mode='video' if any(r.kind=='video' for r in rows) else 'image' if any(r.kind=='image' for r in rows) else 'audio'
+        if d.get('aspect_ratio_min_refs',0)>len(refs):args.pop('aspect_ratio',None)
         conversation=None
         if d['kind']=='assistant':
             context=[];remaining=20000-len(d['prompt'])
