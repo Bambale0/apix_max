@@ -642,6 +642,22 @@ class FeedRewardIntent(Base):
     settled_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
 
 
+class FeedFundingClaim(Base):
+    """Immutable observation at new repeat admission, never an entitlement."""
+    __tablename__="max_feed_funding_claims"
+    __table_args__=(CheckConstraint("cost_minor > 0 AND remixer_id != author_id AND evidence_version = 1",name="ck_max_feed_funding_claim"),)
+    generation_id:Mapped[int]=mapped_column(ForeignKey("max_generation_jobs.id"),primary_key=True)
+    source_id:Mapped[int]=mapped_column(ForeignKey("max_generation_jobs.id"),nullable=False)
+    root_id:Mapped[int]=mapped_column(ForeignKey("max_generation_jobs.id"),nullable=False)
+    author_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False)
+    remixer_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False)
+    debit_id:Mapped[int]=mapped_column(ForeignKey("max_wallet_entries.id"),nullable=False,unique=True)
+    cost_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    ledger_digest:Mapped[str]=mapped_column(String(64),nullable=False)
+    evidence_version:Mapped[int]=mapped_column(Integer,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
 class FeedRewardPayout(Base):
     __tablename__="max_feed_reward_payouts"
     generation_id:Mapped[int]=mapped_column(ForeignKey("max_feed_reward_intents.generation_id"),primary_key=True)
@@ -780,7 +796,7 @@ class Store:
         with self.engine.begin() as conn:
             conn.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS max_user_access_update_locked BEFORE UPDATE ON max_user_access_events BEGIN SELECT RAISE(ABORT,'Immutable MAX access audit'); END")
             conn.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS max_user_access_delete_locked BEFORE DELETE ON max_user_access_events BEGIN SELECT RAISE(ABORT,'Immutable MAX access audit'); END")
-            for table in ("max_manual_credit_intents","max_manual_credit_applied"):
+            for table in ("max_manual_credit_intents","max_manual_credit_applied","max_feed_funding_claims"):
                 for action in ("UPDATE","DELETE"):
                     conn.exec_driver_sql(f"CREATE TRIGGER IF NOT EXISTS {table}_{action.lower()}_locked BEFORE {action} ON {table} BEGIN SELECT RAISE(ABORT,'Immutable MAX credit audit'); END")
 

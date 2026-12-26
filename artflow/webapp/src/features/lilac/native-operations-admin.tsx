@@ -9,7 +9,7 @@ type Job={id:number;model:string;kind:string;status:string;catalog_revision:numb
 type Overview={scope:"recent_jobs";sample_limit:number;sample_count:number;status_counts:Record<string,number>;review_count:number;ledger_issue_count:number;matched_held_minor:number;as_of:string};
 type Page={items:Job[];next_before:number|null;as_of:string};
 type Filters={status:string;kind:string;model:string;job:string};
-type Funding={job_id:number;state:string;reason:string;minimum_cash_funded_minor:number|null;cost_minor:number|null;ledger_rows_checked:number;capture_verified:boolean;payout_authorized:false};
+type Funding={job_id:number;state:string;reason:string;minimum_cash_funded_minor:number|null;cost_minor:number|null;ledger_rows_checked:number;capture_verified:boolean;forward_evidence?:string;payout_authorized:false};
 const INITIAL:Filters={status:"",kind:"",model:"",job:""};
 const states:Record<string,string>={pending:"В очереди",submitting:"Отправляется",processing:"Обрабатывается",unknown:"Требует сверки",done:"Готово",failed:"Не принято"};
 const kinds:Record<string,string>={image:"Фото",video:"Видео",music:"Музыка",analysis:"Анализ",assistant:"Ассистент"};
@@ -19,6 +19,7 @@ const evidence:Record<string,string>={matched:"Локальный учёт со�
 const reserves:Record<string,string>={held:"Удержано",captured:"Списано",refunded:"Возвращено"};
 const amount=(n:number|null)=>n===null?"—":exactMoney(n);
 const fundingLabels:Record<string,string>={review:"Нужна дополнительная проверка",not_applicable:"Не применяется",fully_cash_lower_bound:"Вся стоимость подтверждается консервативной нижней границей",partial_cash_lower_bound:"Подтверждена только часть стоимости",cash_not_proven:"Денежное происхождение не доказано"};
+const forwardLabels:Record<string,string>={no_admission_evidence:"Нет доказательства при принятии повтора",capture_pending:"Доказательство при принятии есть, списание не подтверждено",captured_candidate_only:"Доказательство при принятии и списание подтверждены; только кандидат",review:"Доказательство при принятии требует повторной сверки"};
 const fundingReasons:Record<string,string>={debt_history_requires_review:"История долга",refund_or_dispute_requires_review:"Возврат или спор",ledger_bound_exceeded:"История превышает предел проверки",invoice_bound_exceeded:"Слишком много счетов для проверки",payment_credit_unverified:"Нет точного подтверждения платежной записи",ledger_balance_mismatch:"История баланса не совпадает",reserve_evidence_mismatch:"Расхождение резерва",capture_not_verified:"Списание не подтверждено",sponsored_zero:"Бесплатная задача",reservation_released:"Резерв возвращён",reserve_evidence_missing:"Отсутствует запись резерва",conservative_shadow:"Консервативная проверка истории"};
 
 
@@ -78,7 +79,7 @@ export function NativeOperationsAdmin({api,actor}:{api:MiniAppApi;actor:number})
       {selected.attention&&<p role="status">{attention[selected.attention]||"Нужна сверка"}</p>}
       {selected.error_code&&<p>{errors[selected.error_code]||"Ошибка не классифицирована"}</p>}
       <p className="text-sm">Локальная сверка не подтверждает окончательное списание поставщиком.</p><Button variant="outline" disabled={busy} onClick={checkFunding}>Проверить происхождение кредитов</Button>
-      {funding&&<div className="border rounded-lg p-2"><p>{fundingLabels[funding.state]||"Нужна сверка"}</p><p>{fundingReasons[funding.reason]||"Нет подтверждения"} · проверено записей: {funding.ledger_rows_checked}</p><p>Минимум оплаченных кредитов: {amount(funding.minimum_cash_funded_minor)} из {amount(funding.cost_minor)}</p><p>Только предварительная проверка. Выплата не разрешена.</p></div>}
+      {funding&&<div className="border rounded-lg p-2"><p>{fundingLabels[funding.state]||"Нужна сверка"}</p><p>{fundingReasons[funding.reason]||"Нет подтверждения"} · проверено записей: {funding.ledger_rows_checked}</p><p>Минимум оплаченных кредитов: {amount(funding.minimum_cash_funded_minor)} из {amount(funding.cost_minor)}</p><p>{forwardLabels[funding.forward_evidence||""]||"Нет подтверждения при принятии повтора"}</p><p>Только предварительная проверка. Выплата не разрешена.</p></div>}
     </section>}
     {busy&&<p role="status">Загрузка…</p>}{error&&<p role="alert">{error}</p>}
   </div>;

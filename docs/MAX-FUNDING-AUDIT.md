@@ -46,3 +46,28 @@ No cashout or reward is authorized by this audit (response hardcoded
 false), no payment/referral/balance mutation and no deployment.
 A next step is immutable forward funding allocation, margin and
 clawback/review policy, plus anti-farming and payout admission review.
+
+## New repeat admission evidence (forward-only)
+
+For **newly inserted** public feed repeat jobs only, after the exact wallet
+reserve in the same transaction, the admission callback may store one
+immutable observation. The remixer account lock serializes wallet mutations;
+SQLite serializes writes. The claim requires a full conservative cash lower
+bound, eligible original root, matching user/source/root attribution,
+and the exact debit as the final ledger row. The debit ID is the cutoff;
+a SHA-256 digest binds the complete bounded ledger prefix through that debit.
+The immutable database record binds cost, root, source, author and remixer.
+No claim is created for partial/zero/ambiguous funding or old/idempotently
+replayed jobs. No historical backfill. This does not assign individual
+credits to invoice lots; a concurrent or later refund notice can invalidate
+this observation.
+
+The operations GET rechecks the immutable claim, exact ledger prefix, root
+attribution and current conservative audit. Only a captured positive debit
+with current full lower bound returns `captured_candidate_only`; pending,
+failed, missing, mismatched and refund/dispute histories cannot qualify.
+The response always has `payout_authorized: false`. Existing direct synthetic
+reward settlement contract tests remain isolated; the live admission and
+worker gates remain closed. No financial award is made from the new table.
+Actual supplier margin, linked-account farming, repeat caps, allocation and
+refund clawback must each be designed and reviewed before real release.
