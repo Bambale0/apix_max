@@ -125,6 +125,10 @@ test("native typed Wan and Kling keep exact numbered owned references and billed
  const valid={...next,prompt:"@Image 2",typedVideoRefs:{image:[photo,photo],audio:[]}};
  assert.equal(inspectDraftMedia(valid,kling).issues.length,0);assert.deepEqual(nativeInput("video",selectGenerationInputs(valid,true),kling,"https://app.example").reference_ids,[key,key]);
  const legacy={...valid,referenceUrls:[photo]};assert.throws(()=>nativeInput("video",selectGenerationInputs(legacy,true),kling,"https://app.example"),/Прежние материалы/);
+ const failedUpload={...valid,referenceMaterials:[{id:"old",url:"",included:true,upload:{operationId:"old-operation",status:"error",name:"old.png",size:1,contentType:"image/png",error:"source_required"}}]} as typeof valid;
+ const {legacyVideoMaterials}=await import("../../src/lib/typed-video-references.ts");
+ assert.equal(legacyVideoMaterials(failedUpload),true);
+ assert.ok(inspectDraftMedia(failedUpload,kling).issues.some(i=>i.code==="typed_reference_upload"));
  const other={...model,key:"other",native_typed_references:false};assert.throws(()=>nativeInput("video",switchDraftModel(draft,other),other,"https://app.example"));
  const store=fixture().deps.storage;assert.equal(hasDraftInput({...draft,prompt:""}),true);saveUserDrafts(store,7,{video:draft});
  assert.deepEqual(readUserDrafts(store,7).video?.typedVideoRefs,draft.typedVideoRefs);assert.deepEqual(readUserDrafts(store,8),{});

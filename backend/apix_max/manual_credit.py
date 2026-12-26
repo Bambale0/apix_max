@@ -81,15 +81,17 @@ class ManualCredit:
         if after_balance>MAX_BALANCE:raise ManualConflict('Превышен лимит баланса')
         return after_balance,after_debt
 
-    def _view(self,s,intent,stamp):
+    def _view(self,s,intent,stamp,*,locked=False):
         applied=s.get(Applied,intent.id);target=s.get(User,intent.target_id)
         bal,debt=self._expected(intent.before_balance,intent.before_debt,intent.delta_minor)
+        status='applied' if applied else 'expired' if utc(intent.expires_at)<=stamp else 'prepared'
+        if locked and status=='prepared' and (target.credits_minor,target.credit_debt_minor,target.access_revision,*self._seq(s,target.id))!=(intent.before_balance,intent.before_debt,intent.access_revision,intent.wallet_seq,intent.debt_seq):status='stale'
         return {'id':intent.id,'request_key':intent.request_key,'target_max_id':str(target.max_user_id),'target_id':target.id,
             'target_name':' '.join(filter(None,(target.first_name,target.last_name))),
             'delta_minor':intent.delta_minor,'reason':intent.reason,'funding':'manual_non_cash',
             'before_balance':intent.before_balance,'before_debt':intent.before_debt,'after_balance':applied.after_balance if applied else bal,
             'after_debt':applied.after_debt if applied else debt,
-            'status':'applied' if applied else 'expired' if utc(intent.expires_at)<=stamp else 'prepared',
+            'status':status,
             'expires_at':utc(intent.expires_at).isoformat(),'applied_at':utc(applied.created_at).isoformat() if applied else None}
 
     def preview(self,actor,body:ManualPreview,now=None):
@@ -106,7 +108,7 @@ class ManualCredit:
             prior=s.scalar(select(Intent).where(Intent.actor_id==actor,Intent.request_key==body.request_key))
             if prior:
                 if (prior.target_id,prior.delta_minor,prior.reason)!=(target.id,body.delta_minor,body.reason):raise ManualConflict('Ключ уже использован для другой корректировки')
-                return self._view(s,prior,stamp)
+                return self._view(s,prior,stamp,locked=True)
             self._expected(target.credits_minor,target.credit_debt_minor,body.delta_minor)
             wallet_seq,debt_seq=self._seq(s,target.id)
             iid=str(uuid4())
@@ -128,7 +130,7 @@ class ManualCredit:
 
     def status(self,actor,iid,now=None):
         with self.store.transaction() as s:
-            self._require(s,actor);row=self._own(s,actor,iid);self._lock(s,row.target_id);return self._view(s,row,now or datetime.now(timezone.utc))
+            self._require(s,actor);row=self._own(s,actor,iid);self._lock(s,row.target_id);return self._view(s,row,now or datetime.now(timezone.utc),locked=True)
 
     def by_request(self,actor,key,now=None):
         with self.store.transaction() as s:
@@ -136,7 +138,7 @@ class ManualCredit:
             row=s.scalar(select(Intent).where(Intent.actor_id==actor,Intent.request_key==key))
             if not row:raise ManualMissing('Корректировка не найдена')
             self._lock(s,row.target_id)
-            return self._view(s,row,now or datetime.now(timezone.utc))
+            return self._view(s,row,now or datetime.now(timezone.utc),locked=True)
 
     def apply(self,actor,iid,body:ManualConfirm,now=None):
         if body.confirmed is not True:raise ManualDenied('Требуется подтверждение')

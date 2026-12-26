@@ -185,3 +185,11 @@ canonical @Image labels translated only in transport. Durable upload binding
 now also supports exact typed video job identity; no external source URL or
 source task ID. Exact per-second receipt and bounded measured original MP4;
 local disabled route; native/bot/own recipe/trend conditional ratio support.
+
+### Pending local review fixes (after Grok Animate candidate)
+
+- Private reference preview checks declared length before reading and bounds streamed bytes at 20 MiB; large accepted files retain their original reference and show an explicit original-download action instead of an endless spinner.
+- Typed video editor surfaces restored legacy upload records without URLs and clears them after confirmation; replacing an existing reference parks its preceding original rather than deleting it.
+- Text bot reset checks the same canonical marker parser used at admission, including adjacent @Image 1@Audio 1, plus conservative legacy labels.
+- Synthetic-only manual credit per-request status checks exact monotonic wallet/access revision under the target lock; a definitively stale quote can be discarded after authenticated lookup, while transport ambiguity retains the same key. No real admission enabled.
+- Local changes pending publication; nothing here constitutes a deployed or device-verified change.

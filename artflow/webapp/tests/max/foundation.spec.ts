@@ -282,7 +282,7 @@ test("native trend deep link displays custom ordered slots and submits only afte
 
 test("native HappyWan uploads typed refs and confirms exact measured seconds before admission", async ({page}) => {
   const submitted:any[]=[];const uploads:string[]=[];let quoteCalls=0;
-  const largeVideo=Buffer.alloc(9*1024*1024,23),partSize=2*1024*1024;
+  const largeVideo=Buffer.alloc(21*1024*1024,23),partSize=2*1024*1024;
   const sha=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("hex");
   const partHashes=Array.from({length:Math.ceil(largeVideo.length/partSize)},(_,i)=>sha(largeVideo.subarray(i*partSize,(i+1)*partSize)));
   const receivedParts:number[]=[];const uploadSession="10000000-0000-4000-8000-000000000022";
@@ -303,7 +303,7 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
     if(path==="/api/v1/models/video")return route.fulfill({json:[model]});
     if(path==="/api/v1/catalog")return route.fulfill({json:{cards:{image:[],video:["HappyWan"],music:[]},variants:[],generation_enabled:true}});
     if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
-    if(path==="/api/v1/media-uploads/policy")return route.fulfill({json:{max_bytes:20*1024*1024,chunk_bytes:partSize}});
+    if(path==="/api/v1/media-uploads/policy")return route.fulfill({json:{max_bytes:100*1024*1024,chunk_bytes:partSize}});
     if(path==="/api/v1/media-uploads"){
       const body=route.request().postDataJSON();expect(body.size_bytes).toBe(largeVideo.length);
       expect(body.manifest_sha256).toBe(sha(partHashes.join("")));
@@ -317,6 +317,7 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
     if(path==="/api/v1/media-uploads/"+uploadSession+"/finalize"){
       uploads.push("video");return route.fulfill({json:{id:uploadSession,status:"complete",media:{id:ids[1],kind:"video",purpose:"reference",content_type:"video/mp4",size:largeVideo.length}}});
     }
+    if(path==="/api/v1/media/"+ids[1])return route.fulfill({body:largeVideo,contentType:"application/octet-stream",headers:{"X-Media-Content-Type":"video/mp4","Content-Length":String(largeVideo.length)}});
     if(path==="/api/v1/media/reference"){
       expect(route.request().method()).toBe("PUT");
       const kind=route.request().headers()["content-type"].split("/")[0];const index=uploads.length;uploads.push(kind);
@@ -344,6 +345,9 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
   await expect(page.getByText("@Image 1",{exact:true})).toBeVisible();
   await page.getByLabel("Загрузить видео HappyWan").setInputFiles({name:"ref.mp4",mimeType:"video/mp4",buffer:largeVideo});
   await expect(page.getByText("@Video 1",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Просмотреть",exact:true}).nth(1).click();
+  await expect(page.getByText("Файл сохранён. Предпросмотр файлов больше 20 МиБ недоступен.")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Скачать оригинал",exact:true})).toBeVisible();
   await page.getByLabel("Загрузить аудио HappyWan").setInputFiles({name:"ref.wav",mimeType:"audio/wav",buffer:Buffer.from("synthetic audio")});
   await expect(page.getByText("@Audio 1",{exact:true})).toBeVisible();
   await page.getByLabel("Видео со звуком").uncheck();
@@ -355,7 +359,7 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
   await page.getByRole("button",{name:/Запустить за 72.5/}).click();
   await expect.poll(()=>submitted.length).toBe(1);
   expect(uploads).toEqual(["image","video","audio"]);
-  expect(receivedParts).toEqual([1,2,3,4]);
+  expect(receivedParts).toEqual(partHashes.slice(1).map((_,index)=>index+1));
   expect(quoteCalls).toBeGreaterThan(1);
   expect(submitted[0]).toMatchObject({model:"happywan",mode:"video",prompt:"Сцена @Image 1 @Video 1 @Audio 1",reference_ids:ids,generate_audio:false,duration:5,aspect_ratio:"9:16",quoted_minor:7250,quote_revision:4});
 });
@@ -724,6 +728,9 @@ test("native typed Wan uploads photo and audio privately, protects ordinals and 
     available_in_studio:true,modes:["text","image"],aspect_ratios:[],resolution_options:["720p"],duration_options:[5],counts:[1],max_refs:15,reference_limits:{image:10,audio:5},is_per_second:true,resolution_credits_per_sec:{"720p":4},price_table:{"720p":{"5":20}},max_prompt:4500};
   await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
   await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.addInitScript(modelKey=>{
+    localStorage.setItem("apix:ux2:drafts:v3:1",JSON.stringify({version:3,owner:1,drafts:{video:{kind:"video",model:modelKey,prompt:"Synthetic saved scene",promptId:null,aspectRatio:"16:9",quality:"basic",mode:"text",resolution:"720p",videoUrl:"",grokMode:"normal",count:1,taskCount:1,duration:5,videoStart:0,videoEnd:null,seed:null,referenceUrls:[],audioIds:[],characterIds:[],wanAudio:true,wanNsfwChecker:true,referenceMaterials:[{id:"old-failed-upload",url:"",included:true,upload:{operationId:"old-operation",status:"uploading",name:"old.png",size:5,contentType:"image/png"}}]}}}));
+  },model.key);
   await page.route("**/api/web/**",r=>{legacy.push(r.request().url());return r.fulfill({status:500});});
   await page.route("**/api/v1/**",async r=>{
     const path=new URL(r.request().url()).pathname;
@@ -749,6 +756,9 @@ test("native typed Wan uploads photo and audio privately, protects ordinals and 
   await page.getByRole("button",{name:/Оживить фото/}).first().click();
   await page.getByRole("button",{name:"Фото",exact:true}).click();
   const panel=page.getByLabel("Референсы MAX",{exact:true}),photoInput=panel.getByLabel("Загрузить фото MAX"),audioInput=panel.getByLabel("Загрузить аудио MAX");
+  await page.getByRole("button",{name:"Очистить прежние материалы",exact:true}).click();
+  await page.getByRole("button",{name:"Подтвердить очистку прежних материалов",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Очистить прежние материалы",exact:true})).toHaveCount(0);
   await expect(photoInput).toBeEnabled();await expect(audioInput).toBeDisabled();
   await photoInput.setInputFiles({name:"ref.png",mimeType:"image/png",buffer:Buffer.from("synthetic photo")});
   await expect(panel.getByText("@Image 1",{exact:true})).toBeVisible();await expect(audioInput).toBeEnabled();
@@ -1017,6 +1027,52 @@ test("MAX synthetic manual credit preview confirms once and recovers same receip
   await expect(page.getByRole("button",{name:"Отменить расчёт"})).toHaveCount(0);
   await page.getByRole("button",{name:"Проверить статус корректировки"}).click();
   await expect(page.getByText("Статус: Учтено")).toBeVisible();
+  expect(confirmCount).toBe(1);expect(previewCount).toBe(1);expect(legacy).toEqual([]);
+});
+
+test("MAX synthetic manual credit stale quote can be discarded only after exact status lookup",async({page})=>{
+  const id="11111111-2222-4333-8444-555555555555";let key="",previewCount=0,confirmCount=0,stale=false;
+  const intent=()=>({id,request_key:key,target_max_id:"9007199254740993",target_id:42,target_name:"QA Target",delta_minor:1250,reason:"correction",funding:"manual_non_cash",before_balance:1000,before_debt:0,after_balance:2250,after_debt:0,status:stale?"stale":"prepared",expires_at:"2026-12-26T02:20:00Z",applied_at:null});
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  const legacy:string[]=[];await page.route("**/api/web/**",r=>{if(r.request().url().includes("/admin/"))legacy.push(r.request().url());return r.fulfill({status:404,json:{error:"unavailable"}});});
+  await page.route("**/api/v1/**",r=>{
+    const p=new URL(r.request().url()).pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false,manual_credit_admin:true}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:false}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(p==="/api/v1/max-admin/manual-credits")return r.fulfill({json:key?[intent()]:[]});
+    if(p==="/api/v1/max-admin/manual-credits/preview"){
+      const body=r.request().postDataJSON();key=body.request_key;previewCount++;expect(body.target_max_id).toBe("9007199254740993");expect(body.delta_minor).toBe(1250);
+      return r.fulfill({json:intent()});
+    }
+    if(p==="/api/v1/max-admin/manual-credits/"+id+"/confirm"){
+      confirmCount++;expect(r.request().postDataJSON()).toEqual({confirmed:true});stale=true;
+      return r.fulfill({status:409,json:{error:{message:"Баланс изменился"}}});
+    }
+    if(p==="/api/v1/max-admin/manual-credits/by-request/"+key)return r.fulfill({json:intent()});
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await page.getByRole("navigation",{name:"Основная навигация"}).getByRole("tab",{name:"Профиль"}).click();
+  await page.getByRole("button",{name:"Управление APIX"}).click();
+  await page.getByLabel("MAX ID получателя").fill("9007199254740993");
+  await page.getByLabel("Сумма корректировки").fill("+12,50");
+  await page.getByRole("button",{name:"Рассчитать корректировку"}).click();
+  await expect(page.getByText("Статус: Ожидает подтверждения")).toBeVisible();
+  expect(previewCount).toBe(1);expect(confirmCount).toBe(0);
+  await page.getByRole("button",{name:"Подтвердить корректировку"}).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  expect(confirmCount).toBe(1);
+  await expect(page.getByRole("button",{name:"Отменить расчёт"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Проверить статус корректировки"}).click();
+  await expect(page.getByText("Статус: Расчёт устарел — не применён")).toBeVisible();
+  await page.getByRole("button",{name:"Новая корректировка",exact:true}).click();
+  await expect(page.getByLabel("MAX ID получателя")).toBeVisible();
   expect(confirmCount).toBe(1);expect(previewCount).toBe(1);expect(legacy).toEqual([]);
 });
 

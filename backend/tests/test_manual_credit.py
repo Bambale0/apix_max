@@ -64,6 +64,8 @@ def test_debt_held_funds_stale_aba_and_expiry(env):
     q1=svc.preview(admin,preview(-100));q2=svc.preview(other,preview(-100))
     assert svc.apply(admin,q1['id'],ManualConfirm(confirmed=True))['after_balance']==200
     with pytest.raises(ManualConflict):svc.apply(other,q2['id'],ManualConfirm(confirmed=True))
+    assert svc.status(other,q2['id'])['status']=='stale'
+    assert svc.by_request(other,q2['request_key'])['status']=='stale'
     with store.transaction() as s:
         hold=s.scalar(select(WalletReservation).where(WalletReservation.user_id==target))
         assert hold.status=='held' and hold.amount_minor==700
@@ -71,6 +73,8 @@ def test_debt_held_funds_stale_aba_and_expiry(env):
     wallet.credit(target,'aba',100);wallet.reserve(target,'aba-reserve',100)
     assert wallet.balance(target)==200
     with pytest.raises(ManualConflict):svc.apply(admin,stale['id'],ManualConfirm(confirmed=True))
+    assert svc.status(admin,stale['id'])['status']=='stale'
+    assert svc.by_request(admin,stale['request_key'])['status']=='stale'
     with store.transaction() as s:wallet.reverse_payment_in(s,target,'synthetic-reversal',350)
     q=svc.preview(admin,preview(200));assert q['before_balance']==0 and q['before_debt']==150 and q['after_balance']==50 and q['after_debt']==0
     result=svc.apply(admin,q['id'],ManualConfirm(confirmed=True))

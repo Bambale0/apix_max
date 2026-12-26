@@ -24,7 +24,7 @@ export function typedRemovalAllowed(prompt:string,kind:keyof TypedVideoRefs,inde
 }
 export function legacyVideoMaterials(draft:GenerationDraft):boolean{
   const k=draft.kling4,h=draft.happywan;
-  return Boolean(draft.referenceUrls.length||draft.videoUrl||draft.audioIds.length||draft.characterIds.length||draft.seedanceControlIds?.length||draft.seedanceVideoRefs?.length||
+  return Boolean(draft.referenceMaterials?.some(item=>item.upload||(item.included&&item.url))||draft.referenceUrls.length||draft.videoUrl||draft.audioIds.length||draft.characterIds.length||draft.seedanceControlIds?.length||draft.seedanceVideoRefs?.length||
     draft.wanFirstFrameUrl||draft.wanLastFrameUrl||draft.wanReferenceAudioUrls?.length||draft.wanReferenceVideoUrls?.length||draft.wanReferenceFileUrls?.length||draft.wanReferenceLinkUrls?.length||
     k&&(k.image_urls?.length||k.video_urls?.length||k.elements?.length||k.voices?.length||k.first_frame_url||k.last_frame_url||k.keyframe_urls?.length||k.keep_original_sound)||
     h&&(h.image_urls.length||h.video_urls.length||h.audio_urls.length));

@@ -5,7 +5,7 @@ import {readStudioActor} from "@/lib/studio-balance";
 import {readMaxInitData} from "@/lib/max";
 import {exactMoney} from "@/lib/max-payments";
 
-type Intent={id:string;request_key:string;target_max_id:string;target_id:number;target_name:string;delta_minor:number;reason:string;funding:"manual_non_cash";before_balance:number;before_debt:number;after_balance:number;after_debt:number;status:"prepared"|"applied"|"expired";expires_at:string;applied_at:string|null};
+type Intent={id:string;request_key:string;target_max_id:string;target_id:number;target_name:string;delta_minor:number;reason:string;funding:"manual_non_cash";before_balance:number;before_debt:number;after_balance:number;after_debt:number;status:"prepared"|"applied"|"expired"|"stale";expires_at:string;applied_at:string|null};
 type Pending={key:string;attempted:boolean};
 const REASONS={correction:"Корректировка",support:"Поддержка",promotional:"Промо",reversal:"Отмена ручного начисления"};
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -28,7 +28,7 @@ export function NativeManualCredit({api,actor}:{api:MiniAppApi;actor:number}){
     finally{window.clearTimeout(timer);if(controller.current===c){controller.current=null;lock.current=false;if(safe())setBusy(false);}}
   };
   const history=async(signal:AbortSignal)=>{const data=await request<Intent[]>("?limit=30",signal);if(!Array.isArray(data))throw Error("История недоступна.");setRows(data);};
-  const accept=(v:Intent,key:string)=>{if(v.request_key!==key||!UUID.test(v.id)||v.funding!=="manual_non_cash"||!["prepared","applied","expired"].includes(v.status))throw Error("Сервер не подтвердил корректировку.");setIntent(v);};
+  const accept=(v:Intent,key:string)=>{if(v.request_key!==key||!UUID.test(v.id)||v.funding!=="manual_non_cash"||!["prepared","applied","expired","stale"].includes(v.status))throw Error("Сервер не подтвердил корректировку.");setIntent(v);};
   const lookup=()=>void run(async signal=>{if(!ref.current)return;accept(await request<Intent>("/by-request/"+ref.current.key,signal),ref.current.key);await history(signal);});
   useEffect(()=>{
     active.current=true;auth.current=readMaxInitData();
@@ -57,9 +57,9 @@ export function NativeManualCredit({api,actor}:{api:MiniAppApi;actor:number}){
       <label>Причина<select aria-label="Причина корректировки" className="block rounded-lg border p-2 w-full bg-background" value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}>{Object.entries(REASONS).map(([v,label])=><option key={v} value={v}>{label}</option>)}</select></label>
       <Button type="submit" disabled={busy||!target.trim()||!delta.trim()}>Рассчитать корректировку</Button>
     </form></section>}
-    {pending&&<section className="lilac-panel grid gap-2"><h2>Проверка корректировки</h2>{intent?<><p>{intent.target_name||"Учётная запись"} · MAX ID {intent.target_max_id}</p><p>Изменение: {exactMoney(intent.delta_minor)} кредитов</p><p>Баланс: {exactMoney(intent.before_balance)} → {exactMoney(intent.after_balance)}</p><p>Долг: {exactMoney(intent.before_debt)} → {exactMoney(intent.after_debt)}</p><p>Статус: {intent.status==="applied"?"Учтено":intent.status==="expired"?"Истекло":"Ожидает подтверждения"}</p>{intent.status==="prepared"&&<Button disabled={busy} onClick={confirm}>{pending.attempted?"Проверить и подтвердить ту же операцию":"Подтвердить корректировку"}</Button>}</>:<p>Проверьте ранее рассчитанную корректировку.</p>}
+    {pending&&<section className="lilac-panel grid gap-2"><h2>Проверка корректировки</h2>{intent?<><p>{intent.target_name||"Учётная запись"} · MAX ID {intent.target_max_id}</p><p>Изменение: {exactMoney(intent.delta_minor)} кредитов</p><p>Баланс: {exactMoney(intent.before_balance)} → {exactMoney(intent.after_balance)}</p><p>Долг: {exactMoney(intent.before_debt)} → {exactMoney(intent.after_debt)}</p><p>Статус: {intent.status==="applied"?"Учтено":intent.status==="expired"?"Истекло":intent.status==="stale"?"Расчёт устарел — не применён":"Ожидает подтверждения"}</p>{intent.status==="prepared"&&<Button disabled={busy} onClick={confirm}>{pending.attempted?"Проверить и подтвердить ту же операцию":"Подтвердить корректировку"}</Button>}</>:<p>Проверьте ранее рассчитанную корректировку.</p>}
       <Button variant="outline" disabled={busy} onClick={lookup}>Проверить статус корректировки</Button>
-      {(!pending.attempted||intent?.status==="applied"||intent?.status==="expired")&&<Button variant="outline" disabled={busy} onClick={clear}>{intent?.status==="applied"||intent?.status==="expired"?"Новая корректировка":"Отменить расчёт"}</Button>}
+      {(!pending.attempted||intent?.status==="applied"||intent?.status==="expired"||intent?.status==="stale")&&<Button variant="outline" disabled={busy} onClick={clear}>{intent?.status==="applied"||intent?.status==="expired"||intent?.status==="stale"?"Новая корректировка":"Отменить расчёт"}</Button>}
     </section>}
     <section className="lilac-panel grid gap-2"><h2>Мои корректировки</h2>{rows.map(row=><p key={row.id}>MAX {row.target_max_id} · {exactMoney(row.delta_minor)} кредитов · {row.status==="applied"?"Учтено":row.status==="expired"?"Истекло":"Расчёт"}</p>)}{!rows.length&&<p>Нет операций.</p>}</section>
     {busy&&<p role="status">Загрузка…</p>}{notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}

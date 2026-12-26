@@ -1,5 +1,6 @@
 import { privateMediaId } from "@/lib/max-generation";
-import { usePrivateMediaSource } from "@/lib/private-media";
+import { usePrivateMediaPreview } from "@/lib/private-media";
+import { PrivatePreviewStatus } from "./private-preview-status";
 import type { ModelInfo } from "@/lib/types";
 import { useEffect, useRef, useState } from "react";
 import { Select } from "@/components/ui/select";
@@ -26,9 +27,9 @@ const slotData = {
 
 function NativePreview({url,kind}:{url:string;kind:"image"|"video"|"audio"}){
   const [open,setOpen]=useState(false);
-  const preview=usePrivateMediaSource(url,open);
+  const state=usePrivateMediaPreview(url,open),preview=state.url;
   return <div className="min-w-0"><button type="button" className="underline" onClick={()=>setOpen(!open)}>{open?"Скрыть":"Просмотреть"}</button>
-    {open && (preview ? kind==="image"?<img src={preview} alt="Фотореференс" className="max-h-28 rounded"/>:kind==="video"?<video src={preview} controls playsInline className="max-h-36 max-w-full"/>:<audio src={preview} controls className="max-w-full"/>:<span>Загрузка превью…</span>)}</div>;
+    {open && (preview ? kind==="image"?<img src={preview} alt="Фотореференс" className="max-h-28 rounded"/>:kind==="video"?<video src={preview} controls playsInline className="max-h-36 max-w-full"/>:<audio src={preview} controls className="max-w-full"/>:<PrivatePreviewStatus source={url} status={state.status}/>)}</div>;
 }
 export function HappyWanMaterials({value, nativeModel, prompt, busy, onBusyChange, onChange, onUpload}: Props) {
   const limits=nativeModel?{image_urls:nativeModel.reference_limits?.image??0,video_urls:nativeModel.reference_limits?.video??0,audio_urls:nativeModel.reference_limits?.audio??0}:happyWanSlots;

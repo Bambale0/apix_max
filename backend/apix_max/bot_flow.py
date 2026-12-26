@@ -15,6 +15,7 @@ from .max_media import attachment_source
 from .max_results import request_result,result_status
 from .generation import GenerationInput,SubmitInput,VerifiedModel,GenerationError,GenerationDisabled,QuoteChanged
 from .wallet import InsufficientCredits,WalletConflict
+from .reference_policy import MARKER
 
 MENU={'image':'Фото','video':'Видео','assistant':'Помощник','analysis':'Анализ'}
 MODES={'text':'По описанию','image':'С фото','video':'С видео','audio':'С аудио','reference':'С референсами'}
@@ -503,7 +504,7 @@ class BotFlow:
             if not self.media_enabled or d.get('step') not in ('prompt','confirm') or d.get('input_mode','text')=='text':return d,self._render(d,credits,'В этом режиме референсы недоступны.')
             kinds={'audio'} if action=='media_clear_audio' else {'image','video','audio'}
             if action=='media_clear_audio' and ('audio' not in d.get('reference_kinds',[]) or d.get('input_mode') not in ('reference','audio')):return d,self._render(d,credits,'Аудиореференсы в этом режиме не используются.')
-            if any(m.group(1).lower() in kinds for m in REFERENCE_MENTION.finditer(d.get('prompt',''))):
+            if any(m.group(1).lower() in kinds for pattern in (MARKER,REFERENCE_MENTION) for m in pattern.finditer(d.get('prompt',''))):
                 return d,self._render(d,credits,'Сначала уберите из промпта ярлыки удаляемых референсов. Материалы и расчёт сохранены.')
             self._cancel_media(s,user,d,kinds=kinds)
             d=self._summary(s,user,self._rotate(d,step='prompt',quote=None))
