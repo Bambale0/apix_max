@@ -11,7 +11,7 @@ import uuid
 from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator, StrictInt
 from sqlalchemy import and_, false, func, or_, select, true, update
-from .db import CatalogModel, GenerationJob, MediaObject, Store, User
+from .db import CatalogModel, GenerationJob, MarketTaskClaim, MediaObject, Store, User
 from .wallet import Wallet, validate_key, validate_amount, WalletConflict
 from .media import MediaStore, MediaError, MediaMissing, Output
 from .reference_policy import ReferencePolicy
@@ -298,6 +298,11 @@ class GenerationService:
             state=outcome.state; result=None; task_id=None; error=None; completed=None
             if state=='accepted' and isinstance(outcome.task_id,str) and 0<len(outcome.task_id)<=256:
                 status='processing'; task_id=outcome.task_id
+                if str(row.payload.get('provider_route_version','')).startswith('kie-market-'):
+                    s.execute(self.store.insert(MarketTaskClaim).values(task_id=task_id,job_id=row.id).on_conflict_do_nothing())
+                    binding=s.get(MarketTaskClaim,task_id)
+                    if binding is None or binding.job_id!=row.id:
+                        status='unknown';task_id=None;error='provider_task_conflict'
             elif state=='done' and row.kind in ('analysis','assistant') and not outcome.media and isinstance(outcome.result,dict) and set(outcome.result)=={'text'} and isinstance(outcome.result['text'],str) and 0<len(outcome.result['text'])<=100000:
                 status='done'; result={'text':outcome.result['text']}; completed=datetime.now(timezone.utc)
             elif state=='done' and row.kind in ('image','video','music') and outcome.result is None:
@@ -310,7 +315,7 @@ class GenerationService:
                 else: status='unknown'; error='invalid_result'
             elif state=='rejected':
                 status='failed'; error='not_accepted'; completed=datetime.now(timezone.utc)
-            else: status='unknown'; error='billing_mismatch' if outcome.result=={'reason':'billing_mismatch'} else 'outcome_unknown'
+            else: status='unknown'; error=outcome.result['reason'] if outcome.result in ({'reason':'billing_mismatch'},{'reason':'terminal_unverified'}) else 'outcome_unknown'
             values={'status':status,'result':result,'error_code':error,'completed_at':completed}
             if task_id is not None:
                 values['provider_task_id']=task_id; values['poll_after']=datetime.now(timezone.utc)
@@ -356,6 +361,11 @@ class GenerationService:
                 GenerationJob.poll_after<=now).order_by(GenerationJob.poll_after,GenerationJob.id).limit(1))
             if row is None:return False
             job_id=row.id; task_id=row.provider_task_id; operation_id=row.provider_client_id; actor_id=row.user_id;payload=row.payload
+            if str(payload.get('provider_route_version','')).startswith('kie-market-'):
+                binding=s.get(MarketTaskClaim,task_id)
+                if binding is None or binding.job_id!=job_id:
+                    s.execute(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status=='processing',self._worker_scope()).values(status='unknown',error_code='provider_task_conflict',poll_after=now))
+                    return False
             changed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status=='processing',self._worker_scope(),GenerationJob.poll_after<=now)
                 .values(poll_after=now+timedelta(seconds=10)).returning(GenerationJob.id).execution_options(synchronize_session=False))
             if changed is None:return False
@@ -364,7 +374,7 @@ class GenerationService:
         if not operation_id:return False
         try: outcome=provider.poll(task_id=task_id,request_key=operation_id,actor_id=actor_id,payload=payload)
         except Exception:return False
-        if outcome.state=='unknown' and outcome.result=={'reason':'billing_mismatch'}:
+        if outcome.state=='unknown' and outcome.result in ({'reason':'billing_mismatch'},{'reason':'terminal_unverified'}):
             return self._settle(job_id,'processing',outcome)
         if outcome.state in ('accepted','unknown'):return False
         return self._settle(job_id,'processing',outcome)

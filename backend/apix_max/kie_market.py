@@ -1,0 +1,165 @@
+"""Offline KIE Market image transport: one POST, authenticated status, private bytes.
+
+No client-request-ID lookup or definitive nonchargeable receipt is documented
+for this route. Never retry a submission or release a held debit on upstream
+failure, absent ID, ambiguous receipt or unexpected reported usage.
+"""
+from dataclasses import dataclass
+from decimal import Decimal
+import json
+import re
+from uuid import UUID
+import httpx
+from .generation import ProviderOutcome
+from .media import MediaStore,Output
+from .neironych import image_type
+from .payment_runtime import checkout_url,reviewed_host
+
+ORIGIN='https://api.kie.ai'
+MAX_JSON=1024*1024
+SEEDREAM_KEY='seedream/4.5-text-to-image'
+SEEDREAM_VERSION='kie-market-seedream45-text-v1'
+SEEDREAM_RATIOS=('1:1','4:3','3:4','16:9','9:16','2:3','3:2','21:9')
+
+
+@dataclass(frozen=True)
+class MarketImageRoute:
+    upstream_model:str
+    version:str
+    ratios:tuple[str,...]
+    quality_map:tuple[tuple[str,str],...]
+    max_prompt:int
+    public_credits:Decimal
+    kind:str='image'
+
+
+def market_routes():
+    return {SEEDREAM_KEY:MarketImageRoute(SEEDREAM_KEY,SEEDREAM_VERSION,SEEDREAM_RATIOS,
+        (('2K','basic'),('4K','high')),3000,Decimal('6.5'))}
+
+
+def strict_json(data):
+    def pairs(items):
+        result={}
+        for k,v in items:
+            if k in result:raise ValueError('Duplicate provider field')
+            result[k]=v
+        return result
+    def constant(_):raise ValueError('Invalid provider number')
+    result=json.loads(data,object_pairs_hook=pairs,parse_float=Decimal,parse_constant=constant)
+    if not isinstance(result,dict):raise ValueError('Provider object required')
+    return result
+
+
+def task_id(value):
+    return value if isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9_-]{1,256}',value) else None
+
+
+class MarketAdapter:
+    def __init__(self,api:httpx.Client,raw:httpx.Client,api_key:str,routes,media:MediaStore,*,result_hosts,enabled=False):
+        if api is raw:raise ValueError('Distinct credential-free media client required')
+        if not isinstance(api_key,str) or not api_key or any(ord(c)<33 or ord(c)>126 for c in api_key):raise ValueError('Separate provider credential required')
+        known=market_routes()
+        if any(known.get(k)!=v for k,v in routes.items()):raise ValueError('Unreviewed Market route')
+        self.routes=dict(routes);self.api=api;self.raw=raw;self.media=media;self._key=api_key;self.enabled=enabled
+        self.hosts=frozenset(result_hosts)
+        if len(self.hosts)>20 or any(not reviewed_host(h) or h=='api.kie.ai' for h in self.hosts):raise ValueError('Exact reviewed CDN hosts required')
+
+    def _api(self,method,path,*,body=None,params=None):
+        # Build explicit requests instead of inheriting default cookies/headers.
+        req=httpx.Request(method,ORIGIN+path,json=body,params=params,
+            headers={'Authorization':'Bearer '+self._key,'Accept':'application/json'})
+        r=self.api.send(req,auth=None,stream=True,follow_redirects=False)
+        try:
+            if r.status_code!=200:return None
+            raw=bytearray()
+            for chunk in r.iter_bytes():
+                if len(raw)+len(chunk)>MAX_JSON:raise ValueError('Oversized provider JSON')
+                raw.extend(chunk)
+            obj=strict_json(raw)
+            if type(obj.get('code')) is not int or obj['code']!=200 or not isinstance(obj.get('data'),dict):return None
+            return obj['data']
+        finally:r.close()
+
+    def _route(self,payload,kind='image'):
+        if not isinstance(payload,dict) or kind!='image':raise ValueError('Unsupported Market kind')
+        route=self.routes.get(payload.get('model'))
+        if route is None or payload.get('provider_route_version')!=route.version:raise ValueError('Unsupported Market version')
+        return route
+
+    def _prepare(self,payload,route):
+        prompt=payload.get('prompt');quality=dict(route.quality_map).get(payload.get('quality'))
+        allowed={'model','provider_route_version','prompt','mode','count','aspect_ratio','quality','reference_ids','duration','resolution','generate_audio','conversation'}
+        if set(payload)-allowed or payload.get('mode')!='text' or type(payload.get('count')) is not int or payload['count']!=1 or payload.get('reference_ids')!=[] or any(payload.get(k) is not None for k in ('duration','resolution','generate_audio','conversation')):
+            raise ValueError('Unverified Market options')
+        if not isinstance(prompt,str) or not prompt.strip() or len(prompt)>route.max_prompt or quality is None or payload.get('aspect_ratio') not in route.ratios:
+            raise ValueError('Unverified Market image parameters')
+        return {'model':route.upstream_model,'input':{'prompt':prompt,'aspect_ratio':payload['aspect_ratio'],'quality':quality}}
+
+    def submit(self,*,request_key,actor_id,kind,payload):
+        if not self.enabled or not self.hosts:return ProviderOutcome('unknown')
+        try:
+            if str(UUID(request_key))!=request_key:raise ValueError('Invalid local operation')
+            route=self._route(payload,kind);body=self._prepare(payload,route)
+        except (ValueError,TypeError,AttributeError):return ProviderOutcome('rejected')
+        try:
+            data=self._api('POST','/api/v1/jobs/createTask',body=body)
+            task=task_id(data.get('taskId')) if data is not None else None
+            return ProviderOutcome('accepted',task_id=task) if task else ProviderOutcome('unknown')
+        except (httpx.HTTPError,ValueError,TypeError):return ProviderOutcome('unknown')
+
+    def _download(self,url):
+        if not checkout_url(url,self.hosts):raise ValueError('Unreviewed result URL')
+        # Never pass the provider bearer or cookies to result storage.
+        req=httpx.Request('GET',url,headers={'Accept':'image/*','Accept-Encoding':'identity'})
+        r=self.raw.send(req,auth=None,stream=True,follow_redirects=False)
+        try:
+            if r.status_code!=200:raise ValueError('Result unavailable')
+            length=r.headers.get('content-length')
+            if length is not None and (not length.isdecimal() or not 0<int(length)<=self.media.max_bytes):raise ValueError('Result exceeds bound')
+            data=bytearray()
+            for chunk in r.iter_bytes():
+                if len(data)+len(chunk)>self.media.max_bytes:raise ValueError('Result exceeds bound')
+                data.extend(chunk)
+            if length is not None and int(length)!=len(data):raise ValueError('Incomplete result')
+            fmt=image_type(data)
+            if fmt is None:raise ValueError('Unrecognized image bytes')
+            output=Output(bytes(data),'result.'+fmt[1],fmt[0]);self.media.validate(output)
+            return output
+        finally:r.close()
+
+    def poll(self,*,task_id: str,request_key,actor_id,payload=None):
+        if not self.enabled or not self.hosts:return ProviderOutcome('unknown')
+        try:
+            route=self._route(payload);expected=self._prepare(payload,route)
+            if not isinstance(task_id,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,256}',task_id):return ProviderOutcome('unknown')
+            data=self._api('GET','/api/v1/jobs/recordInfo',params={'taskId':task_id})
+            if data is None or data.get('taskId')!=task_id or data.get('model')!=route.upstream_model:return ProviderOutcome('unknown')
+            # The documented record contains the original model and nested
+            # input JSON. Cross-check it before trusting media or a final state.
+            param=data.get('param')
+            if not isinstance(param,str) or len(param)>MAX_JSON:return ProviderOutcome('unknown')
+            original=strict_json(param);original_input=original.get('input')
+            if isinstance(original_input,str):original_input=strict_json(original_input)
+            if original.get('model')!=expected['model'] or not isinstance(original_input,dict) or any(original_input.get(k)!=v for k,v in expected['input'].items()):
+                return ProviderOutcome('unknown')
+            state=data.get('state')
+            if state in ('waiting','queuing','generating'):return ProviderOutcome('accepted',task_id=task_id)
+            if state=='fail':return ProviderOutcome('unknown',result={'reason':'terminal_unverified'})
+            if state!='success':return ProviderOutcome('unknown')
+            # Public per-output price is not proof of actual usage. Require
+            # explicit matching usage; absence or mismatch goes to review.
+            consumed=data.get('creditsConsumed')
+            if type(consumed) not in (int,Decimal) or consumed!=route.public_credits:
+                return ProviderOutcome('unknown',result={'reason':'billing_mismatch'})
+            result=data.get('resultJson')
+            if not isinstance(result,str) or len(result)>MAX_JSON:return ProviderOutcome('unknown')
+            urls=strict_json(result).get('resultUrls')
+            if not isinstance(urls,list) or len(urls)!=1:return ProviderOutcome('unknown')
+            return ProviderOutcome('done',media=(self._download(urls[0]),))
+        except (httpx.HTTPError,ValueError,TypeError,AttributeError,RecursionError):return ProviderOutcome('unknown')
+
+    def recover(self,*,request_key,actor_id,kind,payload):
+        # Market has no documented lookup by our local UUID. A lost task ID
+        # stays held for operator reconciliation, not resubmitted or refunded.
+        return ProviderOutcome('unknown')

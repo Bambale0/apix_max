@@ -531,6 +531,13 @@ class GenerationJob(Base):
     poll_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class MarketTaskClaim(Base):
+    """Opaque KIE task IDs can be bound to only one local job, permanently."""
+    __tablename__="max_market_task_claims"
+    task_id:Mapped[str]=mapped_column(String(256),primary_key=True)
+    job_id:Mapped[int]=mapped_column(ForeignKey("max_generation_jobs.id"),nullable=False,unique=True)
+
+
 class FeedRewardPolicy(Base):
     __tablename__="max_feed_reward_policy"
     id:Mapped[int]=mapped_column(Integer,primary_key=True)

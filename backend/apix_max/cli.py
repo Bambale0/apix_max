@@ -14,11 +14,12 @@ from .referrals import ReferralService
 from .referral_cashout import CashoutService
 from .referral_risk import ReferralRiskService
 from .text_candidates import stage_local as stage_text_local
+from .kie_candidates import stage_local as stage_kie_local
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-video-references", "stage-local-image-references", "stage-local-text-contracts", "grant-local-payment-admin", "stage-local-referral-policy", "grant-local-referral-admin", "grant-local-referral-payout-reviewer","grant-local-referral-risk-reviewer"])
+    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-kie-contracts", "stage-local-video-references", "stage-local-image-references", "stage-local-text-contracts", "grant-local-payment-admin", "stage-local-referral-policy", "grant-local-referral-admin", "grant-local-referral-payout-reviewer","grant-local-referral-risk-reviewer"])
     parser.add_argument("--max-user-id", type=int)
     parser.add_argument("--sponsored-actor-limit",type=int)
     parser.add_argument("--sponsored-global-limit",type=int)
@@ -68,6 +69,9 @@ def main():
     elif args.command == "stage-local-model-contracts":
         if args.max_user_id is None:parser.error("Provide an existing synthetic catalog admin")
         print(ModelRegistry(store).stage_local(args.max_user_id))
+    elif args.command=="stage-local-kie-contracts":
+        if args.max_user_id is None:parser.error("Provide an existing synthetic catalog admin")
+        print(stage_kie_local(store,args.max_user_id))
     elif args.command=="stage-local-image-references":
         if args.max_user_id is None:parser.error("Provide an existing synthetic catalog admin")
         print(upgrade_local_images(store,args.max_user_id))
