@@ -356,6 +356,61 @@ class ReferralPolicyChange(Base):
     created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
+class ReferralRiskPolicy(Base):
+    __tablename__="max_referral_risk_policy"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    revision:Mapped[int]=mapped_column(Integer,nullable=False)
+    enabled:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    window_minutes:Mapped[int]=mapped_column(Integer,nullable=False)
+    min_l1:Mapped[int]=mapped_column(Integer,nullable=False)
+    inactive_bps:Mapped[int]=mapped_column(Integer,nullable=False)
+    __table_args__=(CheckConstraint("window_minutes > 0 AND min_l1 > 0 AND inactive_bps BETWEEN 1 AND 10000",name="ck_max_referral_risk_policy"),)
+
+
+class ReferralRiskPolicyChange(Base):
+    __tablename__="max_referral_risk_policy_changes"
+    revision:Mapped[int]=mapped_column(Integer,primary_key=True)
+    actor_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False)
+    before:Mapped[dict]=mapped_column(JSON,nullable=False)
+    after:Mapped[dict]=mapped_column(JSON,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class ReferralRiskCase(Base):
+    __tablename__="max_referral_risk_cases"
+    __table_args__=(Index("uq_max_referral_risk_open","referrer_id",unique=True,postgresql_where=text("status = 'open'"),sqlite_where=text("status = 'open'")),
+        CheckConstraint("status IN ('open','released') AND version >= 1 AND total_refs > 0 AND generation_refs BETWEEN 0 AND total_refs AND paid_refs BETWEEN 0 AND total_refs",name="ck_max_referral_risk_case"),)
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    referrer_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    status:Mapped[str]=mapped_column(String(16),nullable=False)
+    version:Mapped[int]=mapped_column(Integer,nullable=False)
+    policy_revision:Mapped[int]=mapped_column(Integer,nullable=False)
+    window_started_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    observed_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    total_refs:Mapped[int]=mapped_column(Integer,nullable=False)
+    generation_refs:Mapped[int]=mapped_column(Integer,nullable=False)
+    paid_refs:Mapped[int]=mapped_column(Integer,nullable=False)
+    inactive_bps:Mapped[int]=mapped_column(Integer,nullable=False)
+    released_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+
+
+class ReferralRiskEvent(Base):
+    __tablename__="max_referral_risk_events"
+    __table_args__=(UniqueConstraint("case_id","version",name="uq_max_referral_risk_event_version"),)
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    case_id:Mapped[str]=mapped_column(ForeignKey("max_referral_risk_cases.id"),nullable=False,index=True)
+    version:Mapped[int]=mapped_column(Integer,nullable=False)
+    actor_id:Mapped[int|None]=mapped_column(ForeignKey("max_users.id"),nullable=True)
+    action:Mapped[str]=mapped_column(String(16),nullable=False)
+    reason:Mapped[str]=mapped_column(String(32),nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class ReferralRiskReviewer(Base):
+    __tablename__="max_referral_risk_reviewers"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+
+
 class ReferralCashout(Base):
     __tablename__="max_referral_cashouts"
     __table_args__=(
@@ -621,7 +676,7 @@ class Store:
         with self.sessions.begin() as session:
             yield session
 
-    def get_or_create(self, session: Session, identity: Identity, *, referral_enabled=False) -> User:
+    def get_or_create(self, session: Session, identity: Identity, *, referral_enabled=False, referral_risk_enabled=False) -> User:
         stmt = self.insert(User).values(
             max_user_id=identity.max_user_id, chat_id=identity.chat_id,
             first_name=identity.first_name, last_name=identity.last_name,
@@ -637,7 +692,7 @@ class Store:
             user.chat_id = identity.chat_id
         if created and referral_enabled:
             from .referrals import ReferralService
-            ReferralService(self,enabled=True).attribute_in(session,user.id,identity.start_param)
+            ReferralService(self,enabled=True,risk_enabled=referral_risk_enabled).attribute_in(session,user.id,identity.start_param)
         return user
 
     def queue_reply(self, session: Session, event_key: str, user: User, payload: dict) -> bool:

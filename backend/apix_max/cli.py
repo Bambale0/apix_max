@@ -10,12 +10,13 @@ from .model_registry import ModelRegistry
 from .payment_admin import PaymentAdmin
 from .referrals import ReferralService
 from .referral_cashout import CashoutService
+from .referral_risk import ReferralRiskService
 from .text_candidates import stage_local as stage_text_local
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-text-contracts", "grant-local-payment-admin", "stage-local-referral-policy", "grant-local-referral-admin", "grant-local-referral-payout-reviewer"])
+    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-text-contracts", "grant-local-payment-admin", "stage-local-referral-policy", "grant-local-referral-admin", "grant-local-referral-payout-reviewer","grant-local-referral-risk-reviewer"])
     parser.add_argument("--max-user-id", type=int)
     parser.add_argument("--sponsored-actor-limit",type=int)
     parser.add_argument("--sponsored-global-limit",type=int)
@@ -50,6 +51,10 @@ def main():
         if args.max_user_id is None:parser.error("Provide an existing synthetic MAX user ID")
         CashoutService(store).grant_local(args.max_user_id)
         print("Local referral payout reviewer granted")
+    elif args.command == "grant-local-referral-risk-reviewer":
+        if args.max_user_id is None:parser.error("Provide an existing synthetic MAX user ID")
+        ReferralRiskService(store).grant_local(args.max_user_id)
+        print("Local referral risk reviewer granted")
     elif args.command == "grant-local-referral-admin":
         if args.max_user_id is None:parser.error("Provide an existing synthetic MAX user ID")
         ReferralService(store).grant_local(args.max_user_id)

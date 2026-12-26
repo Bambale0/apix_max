@@ -6,8 +6,9 @@ import {readStudioActor} from "@/lib/studio-balance";
 import {readMaxInitData} from "@/lib/max";
 import type {UserProfile} from "@/lib/types";
 import {NativeReferralCashouts,NativeReferralReview} from "./native-referral-cashouts";
+import {NativeReferralRisk} from "./native-referral-risk";
 type Policy={revision:number;enabled:boolean;l1_bps:number;l2_bps:number;l3_bps:number;first_bonus_minor:number;withdraw_min_minor:number;exchange_min_minor:number;exchange_rate_minor:number};
-type Stats={enabled:boolean;commissions_enabled:boolean;code:string;bot_link:string|null;miniapp_link:string|null;counts:{l1:number;l2:number;l3:number};policy:Policy|null;balance_minor:number;earned_minor:number;held_minor?:number;available_minor?:number;debt_minor?:number;cashouts_enabled?:boolean;refund_review_hold?:boolean;feed_earned_minor?:number;commission_earned_minor?:number;feed_reward_history?:{root_id:number;amount_minor:number;created_at:string}[];
+type Stats={enabled:boolean;commissions_enabled:boolean;code:string;bot_link:string|null;miniapp_link:string|null;counts:{l1:number;l2:number;l3:number};policy:Policy|null;balance_minor:number;earned_minor:number;held_minor?:number;available_minor?:number;debt_minor?:number;cashouts_enabled?:boolean;refund_review_hold?:boolean;antifraud_review_hold?:boolean;feed_earned_minor?:number;commission_earned_minor?:number;feed_reward_history?:{root_id:number;amount_minor:number;created_at:string}[];
   ledger:{id:number;invoice_id:string;level:number;rate_bps:number;payment_minor:number;amount_minor:number;event:string;created_at:string}[]};
 type Admin={activation_allowed:boolean;policy:Policy};
 type RewardPolicy={revision:number;enabled:boolean;reward_minor:number};
@@ -67,6 +68,7 @@ export function NativeReferrals({api,user}:{api:MiniAppApi;user:UserProfile}){
         <h3 className="font-semibold">Начисления</h3>
         <p>Награды за повторы оригинальных работ: <b>{exactMoney(stats.feed_earned_minor??0)} ₽</b></p>
         {(stats.feed_reward_history??[]).map((row,i)=><article key={row.root_id+":"+row.created_at+":"+i} className="rounded-lg border p-2"><b>{exactMoney(row.amount_minor)} ₽</b> · Повтор вашей работы #{row.root_id}<p className="text-xs">{row.created_at}</p></article>)}
+        {stats.antifraud_review_hold&&<p role="status">Приглашения, обмен и вывод временно на проверке. Баланс и генерации сохранены.</p>}
         {stats.refund_review_hold&&<p role="status">Обмен и вывод временно недоступны: проверяется возврат партнёрского платежа.</p>}
         {!stats.ledger.length?<p>Начислений пока нет.</p>:stats.ledger.map(row=><article key={row.id} className="rounded-lg border p-2"><b>{exactMoney(row.amount_minor)} ₽</b> · L{row.level} · {exactMoney(row.rate_bps)}%<p className="text-xs">Платёж: {exactMoney(row.payment_minor)} ₽ · {row.created_at}</p></article>)}
         
@@ -75,6 +77,7 @@ export function NativeReferrals({api,user}:{api:MiniAppApi;user:UserProfile}){
     </div>
     {user.native_referrals_enabled&&stats&&<NativeReferralCashouts api={api} actor={actor} enabled={!!stats.cashouts_enabled} onChanged={refresh}/>}
     {user.referral_payout_reviewer&&<NativeReferralReview api={api} actor={actor}/>}
+    {(user.referral_admin||user.referral_risk_reviewer)&&<NativeReferralRisk api={api} user={user}/>}
     {user.referral_admin&&admin&&draft&&<div className="rounded-xl border p-3 grid gap-2"><h2 className="font-semibold">Условия партнёрки</h2><p>{admin.activation_allowed?"Начисления разрешены конфигурацией":"Активация пока закрыта"} · версия {admin.policy.revision}</p>
       {input("l1","Первая линия, %")}{input("l2","Вторая линия, %")}{input("l3","Третья линия, %")}{input("bonus","Бонус первого пополнения, кредитов")}{input("withdraw","Минимум вывода, ₽")}{input("exchange","Минимум обмена, ₽")}{input("rate","Рублей за кредит")}
       <label className="flex items-center gap-2"><input type="checkbox" checked={draft.enabled} disabled={busy||(!admin.activation_allowed&&!draft.enabled)} onChange={e=>setDraft({...draft,enabled:e.target.checked})}/> Включить начисления</label>

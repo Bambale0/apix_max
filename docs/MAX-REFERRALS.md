@@ -107,3 +107,26 @@ admission until anti-abuse, funding and payout policy review. Real admission
 is hard-closed, and the one-shot worker is independently disabled default.
 No automatic real-generation, bank transfer, migration of source user
 balances or server deployment.
+
+## Referral burst review
+Source c310c499 artflow/core/referral_antifraud.py uses a 60-minute L1 window,
+25 signups, no positive paid transactions and 95% inactive (any generation
+counts as activity; distinct paying/generating users; max of both). MAX keeps
+these editable revisioned defaults with exact integer threshold and verifies
+net positive paid invoices (fully refunded invoices no longer exempt a burst).
+The detector is disabled by default; no blanket role exemption and no
+automatic account ban or notification. A threshold burst creates one durable
+open review case. PostgreSQL NO KEY UPDATE on the parent serializes first-touch
+attribution, existing case detection and exchange/withdrawal admission or
+approval. The 25th accepted signup can create the case; later referrals
+remain registered but are not attached. Existing immutable lineage and
+ordinary wallet/generations are preserved; commissions are not confiscated
+and an existing withdrawal reserve may be rejected/released. No account data
+or money sent externally. A separate reviewer role cannot review their own
+case; versioned keep/release and reason codes are audited. Releasing a case
+starts a new observation window without retroactive attribution. Disabling
+detection does not silently clear open holds. An independent disabled
+bounded local catch-up scan can review recent existing bursts with a cursor;
+normal runtime detection remains explicit. Native policy/reviewer screens and
+the user profile/bot report the scoped hold. Funding-origin and feed reward
+farming controls are separate; real reward accrual and payments remain closed.

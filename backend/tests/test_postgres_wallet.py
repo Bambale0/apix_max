@@ -514,3 +514,33 @@ def test_pg_feed_reward_concurrent_exact_once(monkeypatch):
         assert s.get(ReferralAccount,a).balance_minor==500
         assert s.scalar(select(func.count(FeedRewardPayout.generation_id)).where(FeedRewardPayout.generation_id==ids[0]))==1
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_first_touch_risk_burst_serializes_and_preserves_lineage(monkeypatch):
+    from test_referral_risk import enable_risk,referred
+    from test_referrals import make_user
+    from apix_max.db import ReferralLineage,ReferralRiskCase,ReferralRiskEvent
+    from apix_max.referral_risk import RiskReview
+    from sqlalchemy import select,func
+    parsed=urlparse(URL)
+    assert parsed.hostname in ('localhost','127.0.0.1') and parsed.path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    config=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    config.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(config,'head')
+    store=Store(URL);parent=make_user(store);admin=make_user(store);reviewer=make_user(store)
+    risk=enable_risk(store,admin,reviewer,minimum=5)
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        ids=list(pool.map(lambda _:referred(store,parent),range(12)))
+    with store.transaction() as s:
+        assert s.scalar(select(func.count(ReferralLineage.user_id)).where(ReferralLineage.l1_id==parent))==5
+        row=s.scalar(select(ReferralRiskCase).where(ReferralRiskCase.referrer_id==parent))
+        assert row.total_refs==5 and row.status=='open'
+        cid=row.id
+        assert s.scalar(select(func.count(ReferralRiskEvent.id)).where(ReferralRiskEvent.case_id==cid))==1
+        assert not s.get(User,parent).is_blocked
+    decision=risk.review(reviewer,cid,RiskReview(expected_version=1,action='release',reason='insufficient_evidence'))
+    assert decision['status']=='released'
+    new=referred(store,parent)
+    with store.transaction() as s:assert s.get(ReferralLineage,new).l1_id==parent
+    store.engine.dispose()

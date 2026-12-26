@@ -48,9 +48,9 @@ def commission_minor(amount,rate):
 
 
 class ReferralService:
-    def __init__(self,store,*,enabled=False,commissions_enabled=False,admin_enabled=False,username=""):
+    def __init__(self,store,*,enabled=False,commissions_enabled=False,admin_enabled=False,username="",risk_enabled=False):
         self.store=store;self.enabled=enabled;self.commissions_enabled=bool(enabled and commissions_enabled)
-        self.admin_enabled=admin_enabled;self.username=username
+        self.admin_enabled=admin_enabled;self.username=username;self.risk_enabled=risk_enabled
 
     def account_in(self,s,user_id):
         row=s.get(ReferralAccount,user_id)
@@ -70,14 +70,19 @@ class ReferralService:
         if not match:return
         parent=s.scalar(select(ReferralAccount).where(ReferralAccount.code==match[1]))
         if not parent or parent.user_id==user_id:return
-        account=s.get(User,parent.user_id)
+        account=s.scalar(select(User).where(User.id==parent.user_id).with_for_update(key_share=True))
         if not account or account.is_blocked:return
+        from .referral_risk import ReferralRiskService,risk_hold
+        risk=ReferralRiskService(self.store,detector_enabled=self.risk_enabled)
+        if risk_hold(s,parent.user_id) or risk.evaluate_locked_in(s,parent.user_id):return
         ancestor=s.get(ReferralLineage,parent.user_id)
         ids=[parent.user_id,ancestor.l1_id if ancestor else None,ancestor.l2_id if ancestor else None]
         actual=[i for i in ids if i is not None]
         if user_id in actual or len(actual)!=len(set(actual)):return
         s.execute(self.store.insert(ReferralLineage).values(user_id=user_id,l1_id=ids[0],l2_id=ids[1],l3_id=ids[2],created_at=now())
             .on_conflict_do_nothing(index_elements=[ReferralLineage.user_id]))
+        # Check the completed first-touch count at threshold, before releasing parent lock.
+        risk.evaluate_locked_in(s,parent.user_id)
 
     def snapshot_in(self,s,payer_id):
         if not self.commissions_enabled:return None
@@ -157,11 +162,13 @@ class ReferralService:
         base="https://max.ru/"+self.username if re.fullmatch(r"[A-Za-z0-9_]{3,64}",self.username or "") else ""
         from .lava_refunds import disputed_recipient
         dispute=disputed_recipient(s,user_id)
+        from .referral_risk import risk_hold
+        antifraud=risk_hold(s,user_id)
         from .feed_rewards import FeedRewardService
         rewards=FeedRewardService.owner_stats_in(s,user_id)
         return {"enabled":True,"commissions_enabled":active,"code":account.code,"bot_link":base+"?start=ref_"+account.code if base else None,
             "miniapp_link":base+"?startapp=ref_"+account.code if base else None,"counts":counts,
-            "policy":policy if active else None,"balance_minor":account.balance_minor,"available_minor":account.balance_minor if account.debt_minor==0 and not dispute else 0,"refund_review_hold":dispute,"held_minor":account.held_minor,"debt_minor":account.debt_minor,"earned_minor":total+rewards["feed_earned_minor"],"commission_earned_minor":total,**rewards,
+            "policy":policy if active else None,"balance_minor":account.balance_minor,"available_minor":account.balance_minor if account.debt_minor==0 and not dispute and not antifraud else 0,"refund_review_hold":dispute,"antifraud_review_hold":antifraud,"held_minor":account.held_minor,"debt_minor":account.debt_minor,"earned_minor":total+rewards["feed_earned_minor"],"commission_earned_minor":total,**rewards,
             "ledger":ledger[:100]}
 
     def stats(self,user_id):

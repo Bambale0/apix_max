@@ -73,3 +73,9 @@ repeat admission intent referencing the original root creator, exactly-once
 local terminal captured-payment settlement into the common referral balance.
 No self/curated/failed/free payout, no private remixer identity disclosed.
 Real reward admission and worker disabled pending funding/anti-fraud review.
+
+### Referral antifraud
+Source 60m/25 L1/95% inactive/no net paid threshold, revisioned policy,
+parent-serialized first touch, one durable scoped review hold, role-separated
+review release/keep with audit, no automatic ban or wallet confiscation.
+Disabled defaults and bounded local catch-up worker; no actual activation.

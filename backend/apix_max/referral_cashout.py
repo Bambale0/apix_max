@@ -56,7 +56,8 @@ class CashoutService:
             credits,remainder=divmod(data.amount_minor*100,policy.exchange_rate_minor)
             if remainder or credits<=0 or credits>10**12:raise ReferralError("Укажите сумму, которая конвертируется без округления")
         from .lava_refunds import disputed_recipient
-        available=account.balance_minor if account.debt_minor==0 and not disputed_recipient(s,user_id) else 0
+        from .referral_risk import risk_hold
+        available=account.balance_minor if account.debt_minor==0 and not disputed_recipient(s,user_id) and not risk_hold(s,user_id) else 0
         active=s.scalar(select(ReferralCashout.id).where(ReferralCashout.user_id==user_id,ReferralCashout.active.is_(True)).limit(1)) is not None
         return {"kind":data.kind,"amount_minor":data.amount_minor,"credits_minor":credits,"rate_minor":policy.exchange_rate_minor if data.kind=="exchange" else 0,
             "revision":policy.revision,"minimum_minor":minimum,"available_minor":available,
@@ -193,7 +194,8 @@ class CashoutService:
             if row.version!=data.expected_version or not row.active or row.status not in ("requested","approved"):
                 raise ReferralConflict("Заявка изменилась")
             from .lava_refunds import disputed_recipient
-            if data.action=="approve" and (row.status!="requested" or account.debt_minor or account.held_minor<row.amount_minor or disputed_recipient(s,row.user_id)):
+            from .referral_risk import risk_hold
+            if data.action=="approve" and (row.status!="requested" or account.debt_minor or account.held_minor<row.amount_minor or disputed_recipient(s,row.user_id) or risk_hold(s,row.user_id)):
                 raise ReferralConflict("Заявка или резерв требуют проверки")
             changed=s.scalar(update(ReferralCashout).where(ReferralCashout.id==id,ReferralCashout.version==data.expected_version,ReferralCashout.active.is_(True))
                 .values(status=target,active=data.action=="approve",reviewer_id=actor_id,version=row.version+1,updated_at=now()).returning(ReferralCashout.id))
