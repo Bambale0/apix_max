@@ -282,3 +282,67 @@ def test_legacy_grok_video_exact_unit_receipt_and_original_mp4(setup,tmp_path):
     assert MediaStore(store).get(uid,media_id,'result').data==six and Wallet(store).balance(uid)==9610
     runtime=KieRuntime.from_env({'MAX_GENERATION_KIE_ROUTE_ALLOWLIST':GROK_VIDEO_KEY+'@'+GROK_VIDEO_VERSION,'MAX_GENERATION_KIE_RESULT_HOSTS':HOST,'MAX_GENERATION_KIE_REVIEWED':'1','MAX_GENERATION_KIE_DISPATCH_ENABLED':'1'})
     assert runtime.scope==frozenset(scope) and not runtime.live_dispatch
+
+
+def test_kling_v3_turbo_native_audio_exact_resolution_and_receipt(setup,tmp_path):
+    import shutil,subprocess
+    from apix_max.kie_market import KLING_TURBO_TEXT_KEY as key,KLING_TURBO_TEXT_VERSION as version
+    from apix_max.generation import GenerationError
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):pytest.skip('requires local synthetic video fixture tools')
+    path=tmp_path/'three.mp4'
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10:d=3',
+        '-c:v','mpeg4','-y',str(path)],check=True,timeout=10)
+    mp4=path.read_bytes()
+    store,uid,catalog=setup;scope={(key,'video',version)}
+    assert stage_local(store,1,key=key)=={'staged':1,'unchanged':0,'enabled':0}
+    assert stage_local(store,1,key=key)=={'staged':0,'unchanged':1,'enabled':0}
+    with store.transaction() as s:
+        row=s.get(CatalogModel,key);assert not row.enabled
+        assert row.contract['generation']['resolution_price_minor']=={'720p':500,'1080p':700}
+        assert row.contract['candidate_evidence']['upstream_public_kie_credits_per_second']=={'720p':'20.2','1080p':'25.2'}
+        revision=row.revision
+    catalog.change_price(uid,key,PriceChange(expected_revision=revision,credits_minor=525,resolution_price_minor={'720p':525,'1080p':725}))
+    assert stage_local(store,1,key=key)['unchanged']==1
+    with store.transaction() as s:s.get(CatalogModel,key).enabled=True # synthetic only
+    public=next(m for m in store.catalog('video') if m['key']==key)
+    assert public['duration_options']==[3,5,8,10,15] and not public.get('generate_audio_option')
+    service=GenerationService(store,enabled=True)
+    p=GenerationInput(model=key,prompt='Synthetic scene',duration=3,aspect_ratio='9:16',resolution='1080p')
+    q=service.quote(uid,'video',p);assert q.cost_minor==2175 and q.billable_duration_us==3_000_000
+    assert service.quote(uid,'video',p.model_copy(update={'resolution':'720p'})).cost_minor==1575
+    invalid=({'duration':4},{'resolution':'480p'},{'aspect_ratio':'auto'},{'generate_audio':False},{'generate_audio':True},{'mode':'image','reference_ids':['x']},{'prompt':'@Image 1'},{'prompt':'x'*2501},{'count':2})
+    for change in invalid:
+        with pytest.raises(GenerationError):service.quote(uid,'video',p.model_copy(update=change))
+    request=SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor)
+    jid=service.submit(uid,'video',request)['id'];assert Wallet(store).balance(uid)==7825
+    expected={'model':key,'input':{'prompt':p.prompt,'aspect_ratio':'9:16','duration':'3','resolution':'1080p'}}
+    url='https://'+HOST+'/clip.mp4';calls=[];raw=[]
+    def data(**changes):return {'code':200,'data':{'taskId':TASK,'model':key,'state':'success','creditsConsumed':75.6,'param':json.dumps(expected),'resultJson':json.dumps({'resultUrls':[url]}),**changes}}
+    result=[data()]
+    def api(req):
+        calls.append(req)
+        if req.method=='POST':assert json.loads(req.content)==expected;return httpx.Response(200,json={'code':200,'data':{'taskId':TASK}})
+        return httpx.Response(200,json=result[0])
+    def storage(req):
+        assert 'authorization' not in req.headers;raw.append(str(req.url));return httpx.Response(200,content=mp4)
+    with httpx.Client(transport=httpx.MockTransport(api)) as a,httpx.Client(transport=httpx.MockTransport(storage)) as b:
+        adapter=MarketAdapter(a,b,'synthetic',market_routes(),MediaStore(store),result_hosts={HOST},enabled=True)
+        payload={**p.model_dump(),'provider_route_version':version,'billable_duration_us':3_000_000};op=str(uuid4())
+        for change in (*invalid,{'billable_duration_us':4_000_000}):
+            assert adapter.submit(request_key=op,actor_id=uid,kind='video',payload={**payload,**change}).state=='rejected'
+        assert not calls
+        poll={'task_id':TASK,'request_key':op,'actor_id':uid,'payload':payload}
+        for bad in (data(creditsConsumed=60.6),data(creditsConsumed='75.6'),data(param=json.dumps({'model':key,'input':{**expected['input'],'mode':'normal'}})),data(param=json.dumps({'model':key,'input':{**expected['input'],'sound':False}}))):
+            result[0]=bad;assert adapter.poll(**poll).state=='unknown'
+        assert not raw
+        result[0]=data()
+        assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        assert cycle_once(store,adapter,scope,recovery=True,now=datetime.now(timezone.utc)+timedelta(seconds=5))['polled_terminal']
+    assert raw==[url] and sum(x.method=='POST' for x in calls)==1
+    with store.transaction() as s:
+        j=s.get(GenerationJob,jid);assert j.status=='done' and j.cost_minor==2175
+        media_id=j.result['media_ids'][0]
+        reserve=s.scalar(select(WalletReservation).where(WalletReservation.operation_key==f'generation:{jid}'));assert reserve.status=='captured'
+    assert MediaStore(store).get(uid,media_id,'result').data==mp4 and Wallet(store).balance(uid)==7825
+    rt=KieRuntime.from_env({'MAX_GENERATION_KIE_ROUTE_ALLOWLIST':key+'@'+version,'MAX_GENERATION_KIE_RESULT_HOSTS':HOST,'MAX_GENERATION_KIE_REVIEWED':'1','MAX_GENERATION_KIE_DISPATCH_ENABLED':'1'})
+    assert rt.scope==frozenset(scope) and not rt.live_dispatch
