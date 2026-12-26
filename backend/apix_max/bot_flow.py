@@ -152,7 +152,8 @@ class BotFlow:
         for r in rows:
             counts[r.kind]=counts.get(r.kind,0)+1
             label={'image':'Image','video':'Video','audio':'Audio'}[r.kind]
-            labels.append(f'@{label} {counts[r.kind]}: '+{'done':'готов','pending':'ожидает','fetching':'загружается','failed':'ошибка'}.get(r.status,'проверка')+(' (версия MAX)' if r.source.get('variant')=='max_mp4' else ''))
+            display=('Начальный кадр' if counts[r.kind]==1 else 'Конечный кадр') if d.get('model')=='kling-3.0/video' and r.kind=='image' else f'@{label} {counts[r.kind]}'
+            labels.append(f'{display}: '+{'done':'готов','pending':'ожидает','fetching':'загружается','failed':'ошибка'}.get(r.status,'проверка')+(' (версия MAX)' if r.source.get('variant')=='max_mp4' else ''))
         return {**d,'media_summary':' · '.join(labels) if labels else 'Пока нет референсов.'}
     def _queue_media(self,s,user,event,d):
         if not self.media_enabled or d.get('step') not in ('prompt','confirm') or d.get('input_mode','text')=='text':
