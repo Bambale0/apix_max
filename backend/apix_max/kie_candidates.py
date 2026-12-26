@@ -4,7 +4,7 @@ from sqlalchemy import select
 from .catalog import CatalogDenied,CatalogConflict
 from .db import CatalogAdmin,CatalogModel,CatalogChange,User
 from .generation import VerifiedModel
-from .kie_market import market_routes,SEEDREAM_KEY,EDIT_KEY,GROK_TEXT_KEY,GROK_VIDEO_KEY,GROK_ANIMATE_KEY,KLING_TURBO_TEXT_KEY,MarketVideoRoute
+from .kie_market import market_routes,SEEDREAM_KEY,EDIT_KEY,GROK_TEXT_KEY,GROK_VIDEO_KEY,GROK_ANIMATE_KEY,KLING_TURBO_TEXT_KEY,KLING_TURBO_IMAGE_KEY,MarketVideoRoute
 from .kie_upload import TOTAL_LIMIT
 from .model_registry import SOURCE_COMMIT
 from .wallet import validate_amount
@@ -66,7 +66,7 @@ def stage_video_local(store,max_user_id,*,key=GROK_VIDEO_KEY):
         old=row.contract
         if old.get('provider')==mapping and old.get('candidate_evidence',{}).get('route_version')==route.version:
             current=VerifiedModel.model_validate(old['generation'])
-            if current.provider_route_version!=route.version or current.modes!=modes or current.counts!=[1] or current.aspect_ratio!=list(route.ratios) or current.aspect_ratio_min_refs!=route.aspect_ratio_min_refs or current.duration!=list(route.durations) or current.resolution!=list(tiers) or current.max_refs!=route.references or current.reference_policy!=policy or not current.require_billed_duration:raise CatalogConflict('Existing KIE video contract needs review')
+            if current.provider_route_version!=route.version or current.modes!=modes or current.counts!=[1] or current.aspect_ratio!=list(route.ratios) or current.aspect_ratio_min_refs!=route.aspect_ratio_min_refs or current.duration!=list(route.durations) or current.resolution!=list(tiers) or current.max_refs!=route.references or current.reference_policy!=policy or current.reference_content_types!=list(route.reference_mimes) or current.max_reference_bytes!=(policy.max_bytes if policy else route.reference_max_bytes) or not current.require_billed_duration:raise CatalogConflict('Existing KIE video contract needs review')
             return {'staged':0,'unchanged':1,'enabled':0}
         if old.get('generation') or old.get('provider'):raise CatalogConflict('Existing contract needs separate review')
         prices={}
@@ -74,15 +74,15 @@ def stage_video_local(store,max_user_id,*,key=GROK_VIDEO_KEY):
             variant=s.get(CatalogModel,tier_key)
             if variant is None or variant.enabled or variant.kind!='video':raise CatalogConflict('Source tier missing or active')
             value=variant.contract.get('credits_minor');validate_amount(value);prices[tier]=value
-        spec=VerifiedModel(verified=True,modes=modes,counts=[1],max_prompt=route.max_prompt,max_refs=route.references,reference_kinds=['image'] if policy else [],
-            reference_policy=policy,reference_limits=policy.limits if policy else {},max_reference_bytes=policy.max_bytes if policy else None,
+        spec=VerifiedModel(verified=True,modes=modes,counts=[1],max_prompt=route.max_prompt,max_refs=route.references,reference_kinds=['image'] if route.references else [],reference_content_types=list(route.reference_mimes),
+            reference_policy=policy,reference_limits=policy.limits if policy else {},max_reference_bytes=policy.max_bytes if policy else route.reference_max_bytes,
             pricing='per_second',provider_route_version=route.version,aspect_ratio=list(route.ratios),aspect_ratio_min_refs=route.aspect_ratio_min_refs,duration=list(route.durations),
             resolution=list(tiers),resolution_price_minor=prices,require_billed_duration=True,reject_reference_markers=not bool(policy))
         before=deepcopy(old);baseline=min(prices.values())
         after={**before,'credits_minor':baseline,'credits':baseline/100,'generation':spec.model_dump(),'provider':mapping,
             'available_in_studio':False,'candidate_evidence':{'route_version':route.version,'status':'offline_candidate','source_catalog_commit':SOURCE_COMMIT,
                 'source_tiers':tiers,'upstream_public_kie_credits_per_second':{r:str(c) for r,c in route.credits_per_second},
-                'notes':'Image normal mode; source-derived single-image ratio, explicit ratio for multiple images; exact billed usage and bounded MP4 duration required.' if policy else ('Text-only; native audio always enabled; exact billed usage and bounded MP4 duration required, live account/CDN unverified.' if key==KLING_TURBO_TEXT_KEY else 'Text-only normal mode; exact billed usage and bounded MP4 duration required, live account/CDN unverified.')}}
+                'notes':'Image normal mode; source-derived single-image ratio, explicit ratio for multiple images; exact billed usage and bounded MP4 duration required.' if policy else ('Text-only; native audio always enabled; exact billed usage and bounded MP4 duration required, live account/CDN unverified.' if key==KLING_TURBO_TEXT_KEY else 'Single source photo; native audio fixed; no explicit ratio or numbered markers; exact billing and bounded original MP4.' if key==KLING_TURBO_IMAGE_KEY else 'Text-only normal mode; exact billed usage and bounded MP4 duration required, live account/CDN unverified.')}}
         row.contract=after;row.revision+=1
         s.add(CatalogChange(model_key=key,admin_user_id=actor.id,revision=row.revision,before=before,after=after))
         return {'staged':1,'unchanged':0,'enabled':0}

@@ -38,7 +38,7 @@ class PrivateMarketUpload:
         if row is None or row.payload!=payload:raise UploadConflict('Generation identity not confirmed')
         return row
 
-    def _files(self,actor,operation,payload,*,kind="image",policy=None):
+    def _files(self,actor,operation,payload,*,kind="image",policy=None,max_bytes=None,allowed_mimes=()):
         with self.media.store.transaction() as s:
             row=self._job(s,actor,operation,payload,kind=kind,lock=True)
             if row.status!='submitting' or s.get(MarketUploadBinding,row.id) is not None:raise UploadConflict('Submission may already exist')
@@ -47,10 +47,11 @@ class PrivateMarketUpload:
                 obj=self.media.owned_in(s,actor,mid,'reference')
                 fmt=image_type(obj.data)
                 if (obj.kind!='image' or fmt is None or fmt[0] not in ('image/png','image/jpeg','image/webp')
+                    or allowed_mimes and fmt[0] not in allowed_mimes
                     or obj.content_type!=fmt[0] or not 0<len(obj.data)==obj.size_bytes<=min(FILE_LIMIT,self.media.max_bytes)
                     or hashlib.sha256(obj.data).hexdigest()!=obj.sha256):raise MediaError('Invalid owned reference')
                 total+=obj.size_bytes
-                if total>TOTAL_LIMIT:raise MediaError('Reference byte budget exceeded')
+                if total>min(TOTAL_LIMIT,max_bytes or TOTAL_LIMIT):raise MediaError('Reference byte budget exceeded')
                 files.append((mid,obj.sha256,obj.data,fmt))
             if policy is not None:
                 policy.check(mode=payload["mode"],prompt=payload["prompt"],duration=payload.get("duration"),refs=[("image",len(data),None) for _,_,data,_ in files])
@@ -90,8 +91,8 @@ class PrivateMarketUpload:
             return url
         finally:res.close()
 
-    def prepare(self,actor,operation,payload,*,kind="image",policy=None):
-        files=self._files(actor,operation,payload,kind=kind,policy=policy)
+    def prepare(self,actor,operation,payload,*,kind="image",policy=None,max_bytes=None,allowed_mimes=()):
+        files=self._files(actor,operation,payload,kind=kind,policy=policy,max_bytes=max_bytes,allowed_mimes=allowed_mimes)
         urls=[];proof=[];folder='max-studio/'+uuid4().hex
         for mid,sha,data,fmt in files:
             url=self._upload(data,fmt,folder)

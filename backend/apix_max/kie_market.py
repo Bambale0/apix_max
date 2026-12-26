@@ -35,6 +35,8 @@ GROK_VIDEO_RATIOS=('2:3','3:2','1:1','16:9','9:16')
 GROK_VIDEO_DURATIONS=(6,10,15,20,30)
 KLING_TURBO_TEXT_KEY='kling/v3-turbo-text-to-video'
 KLING_TURBO_TEXT_VERSION='kie-market-kling-v3-turbo-text-v1'
+KLING_TURBO_IMAGE_KEY='kling/v3-turbo-image-to-video'
+KLING_TURBO_IMAGE_VERSION='kie-market-kling-v3-turbo-image-v1'
 KLING_TURBO_DURATIONS=(3,5,8,10,15)
 KLING_TURBO_RATIOS=('16:9','9:16','1:1')
 SEEDREAM_RATIOS=('1:1','4:3','3:4','16:9','9:16','2:3','3:2','21:9')
@@ -67,6 +69,8 @@ class MarketVideoRoute:
     reference_policy:ReferencePolicy|None=None
     aspect_ratio_min_refs:int=0
     fixed_mode:str|None='normal'
+    reference_max_bytes:int|None=None
+    reference_mimes:tuple[str,...]=()
 
 
 def market_routes():
@@ -76,7 +80,8 @@ def market_routes():
         GROK_TEXT_KEY:MarketImageRoute(GROK_TEXT_KEY,GROK_TEXT_VERSION,GROK_TEXT_RATIOS,(),2000,Decimal('4'),output_count=2),
         GROK_VIDEO_KEY:MarketVideoRoute(GROK_VIDEO_KEY,GROK_VIDEO_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000),
         GROK_ANIMATE_KEY:MarketVideoRoute(GROK_ANIMATE_KEY,GROK_ANIMATE_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000,references=7,reference_policy=ReferencePolicy(limits={'image':7},total=7,max_bytes=48*1024*1024,max_file_bytes=10*1024*1024,marker_style='grok_one_based'),aspect_ratio_min_refs=2),
-        KLING_TURBO_TEXT_KEY:MarketVideoRoute(KLING_TURBO_TEXT_KEY,KLING_TURBO_TEXT_VERSION,KLING_TURBO_RATIOS,KLING_TURBO_DURATIONS,(('720p',Decimal('20.2')),('1080p',Decimal('25.2'))),2500,fixed_mode=None)}
+        KLING_TURBO_TEXT_KEY:MarketVideoRoute(KLING_TURBO_TEXT_KEY,KLING_TURBO_TEXT_VERSION,KLING_TURBO_RATIOS,KLING_TURBO_DURATIONS,(('720p',Decimal('20.2')),('1080p',Decimal('25.2'))),2500,fixed_mode=None),
+        KLING_TURBO_IMAGE_KEY:MarketVideoRoute(KLING_TURBO_IMAGE_KEY,KLING_TURBO_IMAGE_VERSION,(),KLING_TURBO_DURATIONS,(('720p',Decimal('20.2')),('1080p',Decimal('25.2'))),2500,references=1,fixed_mode=None,reference_max_bytes=10*1024*1024,reference_mimes=('image/jpeg','image/png'))}
 
 
 def strict_json(data):
@@ -168,7 +173,9 @@ class MarketAdapter:
         except (ValueError,TypeError,AttributeError):return ProviderOutcome('rejected')
         if route.references:
             if self.upload is None:return ProviderOutcome('unknown')
-            try:body['input']['image_urls']=self.upload.prepare(actor_id,request_key,payload,kind=route.kind,policy=route.reference_policy if isinstance(route,MarketVideoRoute) else None)
+            try:body['input']['image_urls']=self.upload.prepare(actor_id,request_key,payload,kind=route.kind,policy=route.reference_policy if isinstance(route,MarketVideoRoute) else None,
+                max_bytes=route.reference_max_bytes if isinstance(route,MarketVideoRoute) else None,
+                allowed_mimes=route.reference_mimes if isinstance(route,MarketVideoRoute) else ())
             except UploadConflict:return ProviderOutcome('unknown')
             except (MediaError,httpx.HTTPError,ValueError,TypeError,AttributeError,RecursionError):
                 # KIE documents free uploads; paid createTask has not been called.
