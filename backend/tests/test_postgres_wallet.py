@@ -757,3 +757,46 @@ def test_pg_manual_credit_same_intent_and_competing_preview_exact_once(monkeypat
         assert s.scalar(select(func.count(WalletEntry.id)).where(WalletEntry.user_id==target,WalletEntry.kind=='admin_adjustment'))==1
         assert s.get(ManualCreditApplied,q['id']) is not None
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_funding_shadow_read_only_snapshot_paid_vs_manual(monkeypatch):
+    from apix_max.db import OperationsAdminRole,CatalogModel,GenerationJob
+    from apix_max.funding_audit import FundingAudit
+    from apix_max.generation import GenerationService,GenerationInput,SubmitInput,ProviderOutcome
+    from apix_max.media import Output
+    from test_payments import setup as payment_setup,Adapter,proof,due
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'));cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);key='pg-funding-'+uuid.uuid4().hex;svc=GenerationService(store,enabled=True);wallet=Wallet(store)
+    with store.transaction() as s:
+        admin=store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'QA','',None,'ru')).id
+        s.add(OperationsAdminRole(user_id=admin))
+        s.add(CatalogModel(key=key,kind='image',enabled=True,revision=1,contract={'display_name':'Synthetic','credits_minor':100,'generation':{'verified':True,'modes':['text'],'counts':[1],'max_prompt':1000,'max_refs':0,'reference_kinds':[],'pricing':'fixed'}}))
+    # Unique merchant prevents worker selection of unrelated disposable invoices.
+    from apix_max.db import PaymentBinding
+    from apix_max.payments import PaymentService
+    from sqlalchemy import select
+    pay,uid,p=payment_setup(store,key='fund-'+uuid.uuid4().hex)
+    merchant='fund-'+uuid.uuid4().hex
+    with store.transaction() as s:
+        binding=s.scalar(select(PaymentBinding).where(PaymentBinding.plan_key==p.plan_key));binding.merchant_ref=merchant
+    pay=PaymentService(store,enabled=True,merchant_ref=merchant)
+    from apix_max.payments import PaymentQuote
+    q=pay.quote(PaymentQuote(plan_key=p.plan_key));p=p.model_copy(update={'quote':q['quote'],'price_rub_minor':q['price_rub_minor'],'credits_minor':q['credits_minor']})
+    def job():
+        params=GenerationInput(model=key,prompt='synthetic');quote=svc.quote(uid,'image',params)
+        jid=svc.submit(uid,'image',SubmitInput(**params.model_dump(),request_key=uuid.uuid4().hex,quote_revision=quote.revision,quoted_minor=quote.cost_minor))['id']
+        with store.transaction() as s:s.get(GenerationJob,jid).status='submitting'
+        assert svc._settle(jid,'submitting',ProviderOutcome('done',media=(Output(b'synthetic','private.png','image/png'),)))
+        return jid
+    with store.transaction() as s:wallet.adjust_in(s,uid,'synthetic-manual',100)
+    noncash=job()
+    invoice=pay.submit(uid,p)['id'];adapter=Adapter();adapter.merchant_ref=merchant
+    assert pay.create_once(adapter)=='awaiting_payment'
+    adapter.result=proof(store,invoice,adapter.external);due(store,invoice);assert pay.reconcile_once(adapter)=='paid'
+    cash=job();before=wallet.entries(uid);audit=FundingAudit(store,enabled=True)
+    assert audit.audit(admin,noncash)['minimum_cash_funded_minor']==0
+    assert audit.audit(admin,cash)['minimum_cash_funded_minor']==100
+    assert wallet.entries(uid)==before
+    store.engine.dispose()

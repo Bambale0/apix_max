@@ -132,3 +132,10 @@ and access checks, no self or service account changes. Debt-aware positive
 credit, available-only debit, no reserves affected, manual non-cash funding
 marker, no referral/payment events. Native confirmation and recovery of
 same attempt; no live app factory/environment admission.
+
+### Conservative shadow funding provenance
+Exact verified paid invoice + corresponding wallet credit; no historical
+lot reconstruction or payout eligibility. Worst-case prior cash depletion,
+noncash-first target lower bound, releases not counted as new funding,
+all incomplete ledger/debt/refund/dispute histories fail closed. Read-only
+operations detail and hard-closed live feed reward worker.

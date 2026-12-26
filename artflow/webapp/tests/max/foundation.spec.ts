@@ -880,6 +880,7 @@ test("MAX operations admin shows read-only reconciliation evidence and scoped fi
     if(p==="/api/v1/max-admin/users")return r.fulfill({json:{items:[],next_before:null}});
     if(p==="/api/v1/max-admin/operations/overview"){methods.push(r.request().method());return r.fulfill({json:{scope:"recent_jobs",sample_limit:1000,sample_count:1,status_counts:{unknown:1},review_count:1,ledger_issue_count:0,matched_held_minor:2500,as_of:"2026-12-26T02:00:00Z"}});}
     if(p==="/api/v1/max-admin/operations/jobs"){methods.push(r.request().method());filters.push(url.search);return r.fulfill({json:{items:[job],next_before:null,as_of:"2026-12-26T02:00:00Z"}});}
+    if(p==="/api/v1/max-admin/operations/jobs/71/funding"){methods.push(r.request().method());return r.fulfill({json:{job_id:71,state:"review",reason:"capture_not_verified",minimum_cash_funded_minor:1000,cost_minor:2500,ledger_rows_checked:4,capture_verified:false,payout_authorized:false}});}
     return r.fulfill({json:[]});
   });
   await page.goto("/app/");
@@ -892,6 +893,8 @@ test("MAX operations admin shows read-only reconciliation evidence and scoped fi
   await expect(page.getByText("Неопределённый исход, нужна сверка")).toBeVisible();
   await expect(page.getByText(/Локальный учёт совпадает/)).toBeVisible();
   await expect(page.getByText(/Расхождение подтверждения оплаты/)).toBeVisible();
+  await page.getByRole("button",{name:"Проверить происхождение кредитов"}).click();
+  await expect(page.getByText("Только предварительная проверка. Выплата не разрешена.")).toBeVisible();
   await page.getByLabel("Статус задачи").selectOption("unknown");
   await page.getByLabel("Ключ модели").fill("happywan");
   await page.getByLabel("Номер задачи").fill("71");
