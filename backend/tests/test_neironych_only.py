@@ -27,7 +27,7 @@ def test_public_catalog_excludes_direct_provider_even_if_old_row_enabled(tmp_pat
         # A reviewed key with a substituted provider must not bypass policy.
         row=s.get(CatalogModel,'nano-banana-3');row.contract={**row.contract,'provider':{**row.contract['provider'],'provider':'kie-market'}}
     Wallet(store).credit(uid,'synthetic',1000)
-    policy=NeironychOnly();assert len(public_model_ids())==60 and len(policy.base_keys)==22
+    policy=NeironychOnly();assert len(public_model_ids())==60 and len(policy.base_keys)==32
     with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,bot_flows_enabled=True)) as c:
         headers=auth(1)
         route='/api/v1/models/image'

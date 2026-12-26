@@ -25,6 +25,8 @@ def route_registry():
     # Text route shape is independent of budget. Real sponsored quota is on
     # the versioned model contract, not invented by this worker.
     for key,(_,_,_,_,route) in text_candidates(actor_limit=1,global_limit=1).items():out[key,route.version]=route
+    from .extra_candidates import candidates
+    for key,(_,_,route,_,_) in candidates().items():out[key,route.version]=route
     return out
 
 

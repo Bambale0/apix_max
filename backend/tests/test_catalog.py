@@ -10,10 +10,10 @@ from test_foundation import TOKEN,SECRET,auth
 
 def test_catalog_seed_is_complete_and_disabled(tmp_path):
     store=Store('sqlite:///'+str(tmp_path/'catalog.db')); store.initialize_local_schema(); c=Catalog(store)
-    expected={'cards':44,'variants':170,'plans':6}
+    expected={'cards':54,'variants':180,'plans':6}
     assert c.seed()==c.seed()==expected
-    assert {k:len(v) for k,v in c.summary().items()}=={'image':18,'video':24,'music':2}
-    variants=c.reference(); assert len(variants)==170 and all(not v['available'] for v in variants)
+    assert {k:len(v) for k,v in c.summary().items()}=={'image':23,'video':29,'music':2}
+    variants=c.reference(); assert len(variants)==180 and all(not v['available'] for v in variants)
     assert store.catalog('image')==[] and store.catalog('video')==[]
     with store.transaction() as s:
         assert s.scalar(select(func.count(CreditPlan.key)))==6
@@ -30,7 +30,7 @@ def test_price_admin_auth_revision_and_owner_ledger(tmp_path):
     wallet=Wallet(store); wallet.credit(a,'test',123); wallet.credit(b,'test',456)
     with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,synthetic_model_catalog=True)) as client:
         assert client.get('/api/v1/max-admin/catalog',headers=auth(2)).status_code==403
-        assert len(client.get('/api/v1/max-admin/catalog',headers=auth(1)).json())==170
+        assert len(client.get('/api/v1/max-admin/catalog',headers=auth(1)).json())==180
         path='/api/v1/max-admin/catalog/muse-image-2'
         data={'expected_revision':1,'credits_minor':123}
         assert client.patch(path,headers=auth(2),json=data).status_code==403
