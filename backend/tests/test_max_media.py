@@ -126,3 +126,56 @@ def test_video_token_lookup_uses_only_official_api_and_highest_reviewed_mp4(tmp_
         tr=MaxMediaTransport(client,'synthetic',download_hosts=[HOST],enabled=True)
         assert tr.fetch(attachment_source({'type':'video','payload':{'token':'video-token'}})).data==path.read_bytes()
     assert calls==[('platform-api2.max.ru','/videos/video-token'),(HOST,'/720')]
+
+
+def test_audio_reset_preserves_other_originals_and_invalidates_only_confirmed_change(env):
+    from test_omni_refs import audio_bytes
+    from apix_max.db import BotFlowState
+    store,uid,c=env;enter_reference(env)
+    accepted=send(env,message('Сцена @Image 1 @Audio 1',attachments=[item('image'),item('audio')]))
+    def h(r):
+        mime,data=('image/png',PNG) if r.url.path=='/image' else ('audio/wav',audio_bytes())
+        return httpx.Response(200,headers={'Content-Type':mime},content=data)
+    tr=MaxMediaTransport(httpx.Client(transport=httpx.MockTransport(h)),'synthetic',download_hosts=[HOST],enabled=True)
+    assert import_once(store,tr,enabled=True)=='done' and import_once(store,tr,enabled=True)=='done'
+    quoted=send(env,callback(choose(accepted,'Проверить цену')))
+    assert '@Image 1: готов' in quoted['text'] and '@Audio 1: готов' in quoted['text']
+    blocked=send(env,callback(choose(quoted,'Обнулить аудиореференсы')))
+    assert 'Сначала уберите' in blocked['text'] and choose(blocked,'Запустить')==choose(quoted,'Запустить')
+    blocked_all=send(env,callback(choose(blocked,'Сбросить референсы')))
+    assert 'Сначала уберите' in blocked_all['text']
+    edit=send(env,callback(choose(blocked_all,'Изменить промпт')))
+    clear=send(env,callback(choose(edit,'Очистить промпт')))
+    new=send(env,message('Сцена @Image 1'));fresh=send(env,callback(choose(new,'Проверить цену')))
+    assert '@Audio 1: готов' in fresh['text']
+    reset_event=callback(choose(fresh,'Обнулить аудиореференсы'))
+    reset=send(env,reset_event);assert 'Остальные материалы сохранены' in reset['text'] and '@Image 1: готов' in reset['text'] and '@Audio 1:' not in reset['text']
+    assert send(env,reset_event) is None
+    assert 'устарела' in send(env,callback(choose(fresh,'Запустить')))['text']
+    with store.transaction() as s:
+        draft=s.get(BotFlowState,uid).data;assert draft['prompt']=='Сцена @Image 1' and draft['quote'] is None
+        rows={r.kind:r for r in s.scalars(select(BotMediaImport))};assert rows['image'].status=='done' and rows['audio'].status=='cancelled'
+        assert s.get(MediaObject,rows['audio'].media_id).data==audio_bytes() and s.get(MediaObject,rows['image'].media_id).data==PNG
+        assert s.scalar(select(GenerationJob)) is None
+    q=send(env,callback(choose(reset,'Проверить цену')));assert '5.00 кр.' in q['text']
+    assert 'принята' in send(env,callback(choose(q,'Запустить')))['text'] and Wallet(store).balance(uid)==1500
+    with store.transaction() as s:
+        job=s.scalar(select(GenerationJob));assert job.payload['prompt']=='Сцена @Image 1'
+        assert len(job.payload['reference_ids'])==1 and s.get(MediaObject,job.payload['reference_ids'][0]).kind=='image'
+
+
+def test_audio_reset_during_download_cancels_claim_without_losing_photo(env):
+    from test_omni_refs import audio_bytes
+    store,uid,c=env;enter_reference(env)
+    accepted=send(env,message('Сцена @Image 1',attachments=[item('image'),item('audio')]))
+    def h(r):
+        if r.url.path=='/image':return httpx.Response(200,headers={'Content-Type':'image/png'},content=PNG)
+        reset=send(env,callback(choose(accepted,'Обнулить аудиореференсы')));assert 'Остальные материалы сохранены' in reset['text']
+        return httpx.Response(200,headers={'Content-Type':'audio/wav'},content=audio_bytes())
+    tr=MaxMediaTransport(httpx.Client(transport=httpx.MockTransport(h)),'synthetic',download_hosts=[HOST],enabled=True)
+    assert import_once(store,tr,enabled=True)=='done';assert import_once(store,tr,enabled=True)=='superseded'
+    with store.transaction() as s:
+        rows={r.kind:r for r in s.scalars(select(BotMediaImport))}
+        assert rows['image'].status=='done' and s.get(MediaObject,rows['image'].media_id).data==PNG
+        assert rows['audio'].status=='cancelled' and rows['audio'].claim_token is None and rows['audio'].media_id is None
+        assert len(s.scalars(select(MediaObject)).all())==1

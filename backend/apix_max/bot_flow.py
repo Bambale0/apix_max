@@ -6,6 +6,7 @@ silently consume attachments or start a provider before confirmation.
 """
 from datetime import datetime,timezone
 import secrets
+import re
 from uuid import uuid4
 from sqlalchemy import select,update,func
 from pydantic import ValidationError
@@ -17,6 +18,9 @@ from .wallet import InsufficientCredits,WalletConflict
 
 MENU={'image':'Фото','video':'Видео','assistant':'Помощник','analysis':'Анализ'}
 MODES={'text':'По описанию','image':'С фото','video':'С видео','audio':'С аудио','reference':'С референсами'}
+# Recognize canonical numbered slots and legacy bare/underscore labels.
+# Removal must not silently retarget an existing prompt.
+REFERENCE_MENTION=re.compile(r'(?<![\w@])@?(image|video|audio)[ _]*[1-9][0-9]*(?!\w)',re.I)
 FIELDS={'aspect_ratio':'Формат','quality':'Качество','resolution':'Разрешение','duration':'Длительность','count':'Результатов','generate_audio':'Звук'}
 def balance(minor):return f'{minor//100}.{minor%100:02d} кр.'
 def money(minor):return 'Бесплатно' if minor==0 else balance(minor)
@@ -57,6 +61,14 @@ class BotFlow:
             choices=self._options(d,field)
             if choices and field not in d['params']:return self._rotate(d,step='option',field=field)
         return self._rotate(d,step='prompt')
+    def _media_controls(self,d):
+        if d.get('input_mode','text')=='text':return []
+        rows=[[self._control(d,'media_status','Проверить файлы')]]
+        if d.get('step')=='prompt':rows.append([self._control(d,'media_retry','Повторить загрузку')])
+        rows.append([self._control(d,'media_clear','Сбросить референсы')])
+        if 'audio' in d.get('reference_kinds',[]) and d.get('input_mode') in ('reference','audio'):
+            rows.append([self._control(d,'media_clear_audio','Обнулить аудиореференсы')])
+        return rows
     def _render(self,d,credits,notice=''):
         if not d:return menu(self.username,credits,notice)
         prefix=(notice+'\n') if notice else ''
@@ -82,7 +94,7 @@ class BotFlow:
             info=''
             if d.get('input_mode','text')!='text':
                 info="\nПришлите референсы в этот чат. "+d.get('media_summary','Пока нет референсов.')
-                media_rows=[[self._control(d,'media_status','Проверить файлы')],[self._control(d,'media_retry','Повторить загрузку')],[self._control(d,'media_clear','Сбросить референсы')]]
+                media_rows=self._media_controls(d)
             return body(prefix+f"{d['label']}\nОтправьте описание. Можно несколькими сообщениями.\nПромпт: {count}/{d['max_prompt']} символов."+info,
                 [[self._control(d,'quote','Проверить цену')],[self._control(d,'clear','Очистить промпт')]]+media_rows+[self._cancel_row(d)],self.username)
         if step=='confirm':
@@ -90,8 +102,9 @@ class BotFlow:
             billable=f"\nК оплате: {q['billable_us']/1000000:g} сек." if q.get('billable_us') is not None else ''
             summary=', '.join(f"{FIELDS[k]}: {v}" for k,v in d['params'].items())
             rows=[[self._control(d,'confirm','Запустить')]] if q['can_run'] else [[button('Пополнить баланс','apix:menu:balance')]]
-            return body(prefix+f"{d['label']}\n{summary}\nПромпт: {len(d['prompt'])} символов\nСтоимость: {money(q['minor'])}{billable}\nБаланс: {balance(credits)}\nПроверьте параметры. Без подтверждения задача не уйдёт.",
-                rows+[[self._control(d,'edit','Изменить промпт')],[self._control(d,'quote','Обновить цену')],self._cancel_row(d)],self.username)
+            media_info='\n'+d.get('media_summary','Пока нет референсов.') if d.get('input_mode','text')!='text' else ''
+            return body(prefix+f"{d['label']}\n{summary}\nПромпт: {len(d['prompt'])} символов{media_info}\nСтоимость: {money(q['minor'])}{billable}\nБаланс: {balance(credits)}\nПроверьте параметры. Без подтверждения задача не уйдёт.",
+                rows+[[self._control(d,'edit','Изменить промпт')],[self._control(d,'quote','Обновить цену')]]+self._media_controls(d)+[self._cancel_row(d)],self.username)
         return menu(self.username,credits,'Черновик недоступен. Используйте /cancel.')
     def _start(self,s,kind,d,credits,page=0):
         if d:return d,self._render(d,credits,'У вас уже есть черновик. Завершите или отмените его.')
@@ -186,6 +199,7 @@ class BotFlow:
         except (GenerationError,ValidationError) as exc:return d,self._render(d,user.credits_minor,str(exc)[:180])
         d=self._rotate(d,step='confirm',quote={'revision':q.revision,'minor':q.cost_minor,'can_run':q.balance_minor>=q.cost_minor,
             'request_key':'max-bot:'+str(uuid4()),'issued':int(datetime.now(timezone.utc).timestamp()),'input':inp.model_dump(mode='json'),'billable_us':q.billable_duration_us})
+        if d.get('input_mode','text')!='text':d=self._summary(s,user,d)
         return d,self._render(d,q.balance_minor)
     def _confirm(self,s,user,d):
         if d.get('step')!='confirm' or not d.get('quote',{}).get('can_run'):
@@ -481,11 +495,18 @@ class BotFlow:
             return {},menu(self.username,credits,'Черновик отменён.')
         if action=='mode' and len(parts)==4 and d.get('step')=='mode' and parts[3] in d['modes']:
             d=self._next(self._rotate(d,input_mode=parts[3]));return d,self._render(d,credits)
-        if action=='media_status':
+        if action=='media_status' and self.media_enabled and d.get('step') in ('prompt','confirm') and d.get('input_mode','text')!='text':
             d=self._summary(s,user,d);return d,self._render(d,credits)
-        if action=='media_clear':
-            self._cancel_media(s,user,d);d=self._summary(s,user,self._rotate(d,step='prompt',quote=None));return d,self._render(d,credits,'Референсы сброшены.')
-        if action=='media_retry':
+        if action in ('media_clear','media_clear_audio'):
+            if not self.media_enabled or d.get('step') not in ('prompt','confirm') or d.get('input_mode','text')=='text':return d,self._render(d,credits,'В этом режиме референсы недоступны.')
+            kinds={'audio'} if action=='media_clear_audio' else {'image','video','audio'}
+            if action=='media_clear_audio' and ('audio' not in d.get('reference_kinds',[]) or d.get('input_mode') not in ('reference','audio')):return d,self._render(d,credits,'Аудиореференсы в этом режиме не используются.')
+            if any(m.group(1).lower() in kinds for m in REFERENCE_MENTION.finditer(d.get('prompt',''))):
+                return d,self._render(d,credits,'Сначала уберите из промпта ярлыки удаляемых референсов. Материалы и расчёт сохранены.')
+            self._cancel_media(s,user,d,kinds=kinds)
+            d=self._summary(s,user,self._rotate(d,step='prompt',quote=None))
+            return d,self._render(d,credits,'Аудиореференсы сброшены. Остальные материалы сохранены.' if action=='media_clear_audio' else 'Референсы сброшены.')
+        if action=='media_retry' and self.media_enabled and d.get('step')=='prompt' and d.get('input_mode','text')!='text':
             for row in self._refs(s,user,d):
                 if row.status=='failed' and row.attempts<3 and row.source:row.status='pending';row.claim_token=None
             d=self._summary(s,user,d);return d,self._render(d,credits)
@@ -502,8 +523,10 @@ class BotFlow:
         if action=='quote':return self._quote(s,user,d)
         if action=='confirm':return self._confirm(s,user,d)
         return d,self._render(d,credits,'Выберите актуальную кнопку.')
-    def _cancel_media(self,s,user,d):
-        for row in self._refs(s,user,d):row.status='cancelled';row.source={}
+    def _cancel_media(self,s,user,d,*,kinds=None):
+        for row in self._refs(s,user,d):
+            if kinds is None or row.kind in kinds:
+                row.status='cancelled';row.source={};row.claim_token=None
     def process(self,s,user,event):
         now=datetime.now(timezone.utc)
         s.execute(self.store.insert(BotFlowState).values(user_id=user.id,data={},updated_at=now).on_conflict_do_nothing(index_elements=[BotFlowState.user_id]))
