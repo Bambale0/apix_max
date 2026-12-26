@@ -24,3 +24,84 @@ def seedance25_transport_candidate():
     # is separately reviewed. The generic registry stays text-only.
     return Route('seedance-2.5','video','video',('duration','resolution','aspect_ratio'),
         version='sdk-d27b658-omni-transport-v1:seedance-2.5',omni_refs=True)
+
+# These revisions are deliberately separate from the initial registry. No
+# video inputs are quotable until actual upstream billed-seconds arithmetic
+# is confirmed. Source Wan has measured output+input, not proof of upstream.
+from copy import deepcopy
+from sqlalchemy import select
+from .catalog import CatalogDenied,CatalogConflict
+from .db import CatalogAdmin,CatalogModel,CatalogChange,GenerationJob,User
+from .reference_policy import ReferencePolicy
+
+WAN_KEYS=('wan/3-0-video','wan/3-0-video-prime')
+KLING_KEY='kling-4.0/reference-to-video'
+
+
+def advanced_candidates():
+    out={}
+    for key in (*WAN_KEYS,KLING_KEY):
+        base=next(r for r in load_candidates() if r['key']==key)
+        version=base['version'].replace('matched-v2','ref-v3')
+        # Verified default tier pricing for references without VIDEO. Audio
+        # is deliberately only allowed alongside an image for both Wan models.
+        limits={'image':10,'audio':5} if key in WAN_KEYS else {'image':10}
+        p=ReferencePolicy(limits=limits,total=sum(limits.values()),max_bytes=96*1024*1024,
+            max_duration_us={'audio':15_000_000} if key in WAN_KEYS else {},
+            max_total_duration_us={'audio':15_000_000} if key in WAN_KEYS else {},audio_requires_visual=key in WAN_KEYS)
+        gen=VerifiedModel.model_validate({**base['generation'],'provider_route_version':version,'modes':['text','image'],
+            'reference_kinds':list(limits),'max_refs':p.total,'reference_limits':limits,'max_reference_bytes':p.max_bytes,
+            'reference_policy':p.model_dump(),'reject_reference_markers':False,'require_billed_duration':True,
+            'generate_audio_option':key!=WAN_KEYS[1]})
+        route=Route(base['upstream_model'],'video','video',version=version,**{**base['route'],'omni_refs':True,
+            'reference_policy':p,'allowed_modes':('text','image'),'reject_reference_markers':False,
+            'generate_audio_option':gen.generate_audio_option,'require_billed_duration':True})
+        out[key]=(base,gen,route)
+    return out
+
+
+def advanced_transport_candidates():
+    """Strict transport-only policy, not admission or tariff evidence."""
+    common=dict(max_bytes=96*1024*1024)
+    wan=ReferencePolicy(limits={'image':10,'video':5,'audio':5},total=20,
+        max_total_duration_us={'video':15_000_000,'audio':15_000_000},output_plus_video_max_us=30_000_000,
+        audio_requires_visual=True,**common)
+    h3=ReferencePolicy(limits={'image':9,'video':3,'audio':3},total=12,
+        min_duration_us={'video':2_000_000,'audio':2_000_000},max_duration_us={'video':15_000_000,'audio':15_000_000},
+        max_total_duration_us={'video':15_000_000,'audio':15_000_000},audio_requires_visual=True,**common)
+    kling=ReferencePolicy(limits={'image':10,'video':5},total=15,min_duration_us={'video':3_000_000},
+        max_duration_us={'video':30_000_000},max_total_duration_us={'video':30_000_000},**common)
+    # Policies may be used for synthetic transport validation only. They are
+    # not registered as enabled adapters, and no quote uses these policies.
+    return {'wan-3':wan,'wan-3-prime':wan,'minimax-h3':h3,'kling-4.0':kling}
+
+
+def upgrade_local_references(store,max_user_id):
+    """Audited explicit upgrade; preserve edited prices and require no jobs."""
+    if store.engine.dialect.name!='sqlite':raise CatalogDenied('Registry staging is local-only')
+    upgraded=unchanged=0
+    with store.transaction() as s:
+        actor=s.scalar(select(User).where(User.max_user_id==max_user_id,User.is_blocked.is_(False)))
+        if actor is None or s.get(CatalogAdmin,actor.id) is None:raise CatalogDenied('Catalog admin required')
+        for key,(base,gen,route) in advanced_candidates().items():
+            row=s.get(CatalogModel,key)
+            if row is None or row.enabled or row.kind!='video':raise CatalogConflict('Stage disabled base contracts first')
+            old=row.contract;old_version=old.get('provider',{}).get('version')
+            if old_version==route.version:
+                unchanged+=1;continue
+            if old_version!=base['version'] or old.get('candidate_evidence',{}).get('route_version')!=base['version'] or s.scalar(select(GenerationJob.id).where(GenerationJob.model_key==key).limit(1)) is not None:
+                raise CatalogConflict('Existing contract or job needs separate review')
+            prev=VerifiedModel.model_validate(old['generation'])
+            # Never backdate a price change or assume new rates for references.
+            if set(prev.resolution_price_minor)!=set(gen.resolution_price_minor) or prev.provider_route_version!=base['version']:
+                raise CatalogConflict('Tariff or route changed')
+            expected=VerifiedModel.model_validate({**base['generation'],'provider_route_version':base['version']})
+            if prev.model_dump(exclude={'resolution_price_minor'})!=expected.model_dump(exclude={'resolution_price_minor'}):raise CatalogConflict('Prior capabilities changed')
+            spec=VerifiedModel.model_validate({**gen.model_dump(),'resolution_price_minor':prev.resolution_price_minor})
+            after={**deepcopy(old),'generation':spec.model_dump(),'provider':{**old['provider'],'version':route.version},
+                'candidate_evidence':{**old['candidate_evidence'],'route_version':route.version,'supersedes':base['version'],
+                    'notes':'Offline image references; Wan audio with image. Video inputs remain unquotable; require exact billed duration.'},
+                'available_in_studio':False}
+            row.contract=after;row.revision+=1
+            s.add(CatalogChange(model_key=key,admin_user_id=actor.id,revision=row.revision,before=deepcopy(old),after=after));upgraded+=1
+    return {'upgraded':upgraded,'unchanged':unchanged,'enabled':0}

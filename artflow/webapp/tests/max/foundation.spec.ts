@@ -362,6 +362,7 @@ test("MAX assistant and video analysis explicitly confirm zero and paid quotes a
   await nav.getByRole("tab").first().click();
   await page.getByRole("button",{name:"Инструменты",exact:true}).first().click();
   const panel=page.getByLabel("Видео → промпт",{exact:true});
+  await expect(panel.getByLabel("Выбрать видео для анализа")).toBeEnabled();
   await panel.getByLabel("Выбрать видео для анализа").setInputFiles({name:"test.mp4",mimeType:"video/mp4",buffer:Buffer.from("synthetic video")});
   await expect(panel.getByText("test.mp4",{exact:false})).toBeVisible();
   await panel.getByRole("button",{name:"Проверить стоимость"}).click();
