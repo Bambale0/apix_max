@@ -117,3 +117,63 @@ def test_read_only_endpoint_and_hard_reward_gate(env,monkeypatch,capsys):
     monkeypatch.setenv('MAX_FEED_REWARD_REVIEWED','1');monkeypatch.setenv('MAX_FEED_REWARD_WORKER_ENABLED','1')
     monkeypatch.setattr(feed_reward_worker,'Store',lambda *a,**k:pytest.fail('Unreviewed worker opened DB'))
     feed_reward_worker.main();assert 'disabled' in capsys.readouterr().out
+
+
+def test_forward_repeat_claim_only_at_atomic_admission_and_current_review(env):
+    from sqlalchemy import update
+    from sqlalchemy.exc import IntegrityError
+    from apix_max.db import FeedFundingClaim,FeedRewardIntent,FeedRewardPayout
+    from apix_max.feed import FeedService
+    from apix_max.repeat import RepeatService
+    from test_feed_rewards import repeat
+    _,store,admin,ordinary,uid,pay,p=env
+    wallet=Wallet(store);wallet.credit(ordinary,'source-fixture',100)
+    source=job(store,ordinary);feed=FeedService(store,enabled=True);feed.publish(ordinary,source)
+    gen=GenerationService(store,enabled=True);repeats=RepeatService(store,gen,enabled=True)
+    audit=FundingAudit(store,enabled=True)
+    wallet.credit(uid,'bonus-fixture',100)
+    bonus=repeat(repeats,uid,source,'bonus-repeat')['id']
+    assert audit.audit(admin,bonus)['forward_evidence']=='no_admission_evidence'
+    invoice=paid(store,pay,uid,p)
+    # Top-up after the bonus repeat must not backfill a claim, even on replay.
+    assert repeat(repeats,uid,source,'bonus-repeat')['id']==bonus
+    assert audit.audit(admin,bonus)['forward_evidence']=='no_admission_evidence'
+    funded=repeat(repeats,uid,source,'funded-repeat')['id']
+    assert audit.audit(admin,funded)['forward_evidence']=='capture_pending'
+    with store.transaction() as s:
+        c=s.get(FeedFundingClaim,funded);assert c.cost_minor==100 and c.root_id==source and c.remixer_id==uid
+        assert s.get(FeedFundingClaim,bonus) is None and s.get(FeedRewardIntent,funded) is None
+    with pytest.raises(IntegrityError):
+        with store.transaction() as s:s.execute(update(FeedFundingClaim).where(FeedFundingClaim.generation_id==funded).values(cost_minor=200))
+    assert repeat(repeats,uid,source,'funded-repeat')['id']==funded
+    with store.transaction() as s:s.get(GenerationJob,funded).status='submitting'
+    assert gen._settle(funded,'submitting',ProviderOutcome('done',media=(Output(b'synthetic','private.png','image/png'),)))
+    v=audit.audit(admin,funded);assert v['forward_evidence']=='captured_candidate_only' and not v['payout_authorized']
+    # Subsequent top-up/bonus does not alter prefix, revocation does not rebind root.
+    wallet.credit(uid,'later-noncash',50);feed.remove(ordinary,source)
+    assert audit.audit(admin,funded)['forward_evidence']=='captured_candidate_only'
+    with store.transaction() as s:s.get(PaymentInvoice,invoice).refund_review='partial_unknown'
+    assert audit.audit(admin,funded)['forward_evidence']=='review'
+    with store.transaction() as s:assert s.get(FeedRewardPayout,funded) is None
+
+
+def test_forward_partial_and_released_repeat_never_qualify(env):
+    from apix_max.db import FeedFundingClaim
+    from apix_max.feed import FeedService
+    from apix_max.repeat import RepeatService
+    from test_feed_rewards import repeat
+    _,store,admin,ordinary,uid,pay,p=env
+    wallet=Wallet(store);wallet.credit(ordinary,'source-fixture',100)
+    source=job(store,ordinary);FeedService(store,enabled=True).publish(ordinary,source)
+    gen=GenerationService(store,enabled=True);repeats=RepeatService(store,gen,enabled=True);audit=FundingAudit(store,enabled=True)
+    paid(store,pay,uid,p);wallet.credit(uid,'bonus-fixture',60)
+    partial=repeat(repeats,uid,source,'partial')['id']
+    assert audit.audit(admin,partial)['minimum_cash_funded_minor']==40
+    with store.transaction() as s:assert s.get(FeedFundingClaim,partial) is None
+    # Fresh second payment account gives a full candidate before rejection.
+    pay2,uid2,p2=payment_setup(store,key='test-plan-two');paid(store,pay2,uid2,p2)
+    failed=repeat(repeats,uid2,source,'failed')['id']
+    assert audit.audit(admin,failed)['forward_evidence']=='capture_pending'
+    with store.transaction() as s:s.get(GenerationJob,failed).status='submitting'
+    assert gen._settle(failed,'submitting',ProviderOutcome('rejected'))
+    assert audit.audit(admin,failed)['forward_evidence']=='review'

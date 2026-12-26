@@ -29,7 +29,10 @@ class FundingAudit:
             conn=s.connection()
             conn.exec_driver_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY" if self.store.engine.dialect.name=='postgresql' else "BEGIN")
             self.ops._require(s,actor)
-            return self.audit_in(s,job_id)
+            result=self.audit_in(s,job_id)
+            from .feed_funding import ForwardFunding
+            result["forward_evidence"]=ForwardFunding(self.store).check_in(s,job_id,result)
+            return result
 
     def audit_in(self,s,job_id):
         """Caller must provide a consistent read-only snapshot for an audit."""

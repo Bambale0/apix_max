@@ -139,3 +139,11 @@ lot reconstruction or payout eligibility. Worst-case prior cash depletion,
 noncash-first target lower bound, releases not counted as new funding,
 all incomplete ledger/debt/refund/dispute histories fail closed. Read-only
 operations detail and hard-closed live feed reward worker.
+
+### Forward repeat funding observation
+New inserted public feed repeats only, after exact reserved debit under the
+same account lock: full conservative paid-credit lower bound, immutable
+root/remixer/debit cutoff and hash of the wallet prefix. No backfill on
+idempotent replay, no claim from partial/bonus/ambiguous funding. Read-only
+operations rechecks current capture, prefix and refund/dispute evidence;
+returns candidate/review only, never payout authorization or live reward.

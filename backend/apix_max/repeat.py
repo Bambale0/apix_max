@@ -12,6 +12,7 @@ from .db import CatalogModel, FeedPublication, GenerationJob, MediaObject, User
 from .generation import GenerationInput, GenerationService, SubmitInput, GenerationError, GenerationDisabled
 from .wallet import validate_key
 from .feed_rewards import FeedRewardService
+from .feed_funding import ForwardFunding
 
 
 class RepeatInput(BaseModel):
@@ -115,8 +116,10 @@ class RepeatService:
             self._validate_new_refs(s,actor,params)
             submit=SubmitInput(**params.model_dump(),request_key=request.request_key,
                 quote_revision=request.quote_revision,quoted_minor=request.quoted_minor)
+            def on_admitted(session,new_job):
+                ForwardFunding(self.store).stage_in(session,new_job,job,published)
+                self.rewards.stage_in(session,new_job,job,published)
             result=self.generation.admit_in(s,actor,job.kind,submit,params.model_dump(mode='json'),fingerprint,
                 attribution={'repeat_source_id':job.id,'root_source_id':job.root_source_id or job.id,
-                             'root_author_id':job.root_author_id or job.user_id})
-            self.rewards.stage_in(s,s.get(GenerationJob,result["id"]),job,published)
+                             'root_author_id':job.root_author_id or job.user_id},on_admitted=on_admitted)
             return result

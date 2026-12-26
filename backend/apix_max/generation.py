@@ -244,7 +244,7 @@ class GenerationService:
             raise GenerationConflict('Ключ уже использован для другой задачи')
         return prior
 
-    def admit_in(self,s,user_id,kind,params,payload,fingerprint,*,attribution=None):
+    def admit_in(self,s,user_id,kind,params,payload,fingerprint,*,attribution=None,on_admitted=None):
         # Shared atomic admission for direct and strictly server-derived repeat inputs.
         prior=self.prior_in(s,user_id,params.request_key,fingerprint)
         if prior is not None:
@@ -268,6 +268,8 @@ class GenerationService:
         if row is None: raise GenerationConflict('Задача не подтверждена')
         if inserted and quote.cost_minor>0:
             self.wallet.reserve_in(s,user_id,f'generation:{row.id}',quote.cost_minor)
+        if inserted and on_admitted is not None:
+            on_admitted(s,row)
         return self._view(row)
 
     def get(self,user_id,job_id):

@@ -799,4 +799,26 @@ def test_pg_funding_shadow_read_only_snapshot_paid_vs_manual(monkeypatch):
     assert audit.audit(admin,noncash)['minimum_cash_funded_minor']==0
     assert audit.audit(admin,cash)['minimum_cash_funded_minor']==100
     assert wallet.entries(uid)==before
+    # New admission callback must see flushed wallet evidence on PostgreSQL;
+    # old jobs and direct generation never get forward claims.
+    from apix_max.feed import FeedService
+    from apix_max.repeat import RepeatService
+    from apix_max.db import FeedFundingClaim
+    from test_feed_rewards import repeat
+    wallet.credit(admin,'source-fixture',100)
+    params=GenerationInput(model=key,prompt='synthetic root');quote=svc.quote(admin,'image',params)
+    source=svc.submit(admin,'image',SubmitInput(**params.model_dump(),request_key=uuid.uuid4().hex,quote_revision=quote.revision,quoted_minor=quote.cost_minor))['id']
+    with store.transaction() as s:s.get(GenerationJob,source).status='submitting'
+    assert svc._settle(source,'submitting',ProviderOutcome('done',media=(Output(b'synthetic','private.png','image/png'),)))
+    FeedService(store,enabled=True).publish(admin,source)
+    repeats=RepeatService(store,svc,enabled=True);request_key=uuid.uuid4().hex
+    funded=repeat(repeats,uid,source,request_key)['id']
+    assert repeat(repeats,uid,source,request_key)['id']==funded
+    assert audit.audit(admin,funded)['forward_evidence']=='capture_pending'
+    with store.transaction() as s:
+        assert s.get(FeedFundingClaim,cash) is None
+        assert s.get(FeedFundingClaim,funded).root_id==source
+        s.get(GenerationJob,funded).status='submitting'
+    assert svc._settle(funded,'submitting',ProviderOutcome('done',media=(Output(b'synthetic','private.png','image/png'),)))
+    assert audit.audit(admin,funded)['forward_evidence']=='captured_candidate_only'
     store.engine.dispose()
