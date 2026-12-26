@@ -37,6 +37,7 @@ from .media_upload import MediaUploads,UploadInit,UploadConflict,UploadExpired,U
 from .user_admin import UserAdmin,UserAdminDenied,UserAdminMissing,UserAdminConflict,AccessChange
 from .operations_admin import OperationsAdmin,OperationsDenied,OperationsConflict
 from .manual_credit import ManualCredit,ManualPreview,ManualConfirm,ManualDenied,ManualConflict,ManualMissing
+from .funding_audit import FundingAudit
 from .db import Store, User, MediaObject, profile
 
 
@@ -206,6 +207,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     def admin_operations_overview(user:User=Depends(current_user)):
         try:return operations.overview(user.id)
         except OperationsDenied as exc:raise HTTPException(403,str(exc)) from None
+
+    @app.get("/api/v1/max-admin/operations/jobs/{job_id}/funding")
+    def admin_funding_shadow(job_id:int,user:User=Depends(current_user)):
+        try:return FundingAudit(store,enabled=operations.enabled).audit(user.id,job_id)
+        except OperationsDenied as exc:raise HTTPException(403,str(exc)) from None
+        except OperationsConflict as exc:raise HTTPException(422,str(exc)) from None
 
     @app.get("/api/v1/max-admin/operations/jobs")
     def admin_operations_jobs(status:str|None=Query(default=None,max_length=24),kind:str|None=Query(default=None,max_length=16),model:str|None=Query(default=None,max_length=128),job_id:int|None=Query(default=None,ge=1,le=2**31-1),before:int|None=Query(default=None,ge=1,le=2**31-1),limit:int=Query(default=30,ge=1,le=100),user:User=Depends(current_user)):

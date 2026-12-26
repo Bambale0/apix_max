@@ -3,8 +3,12 @@ import os
 from .db import Store
 from .feed_rewards import FeedRewardService
 
+# Funding audit is shadow-only. A later reviewed forward funding policy,
+# refund clawback and anti-farming controls are required for live rewards.
+LIVE_FEED_REWARD_SETTLEMENT_VERIFIED=False
+
 def main():
-    if os.environ.get("MAX_FEED_REWARD_REVIEWED")!="1" or os.environ.get("MAX_FEED_REWARD_WORKER_ENABLED")!="1":
+    if not LIVE_FEED_REWARD_SETTLEMENT_VERIFIED or os.environ.get("MAX_FEED_REWARD_REVIEWED")!="1" or os.environ.get("MAX_FEED_REWARD_WORKER_ENABLED")!="1":
         print("MAX feed reward settlement disabled")
         return
     store=Store(os.environ["APIX_MAX_DATABASE_URL"])

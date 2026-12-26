@@ -9,6 +9,7 @@ type Job={id:number;model:string;kind:string;status:string;catalog_revision:numb
 type Overview={scope:"recent_jobs";sample_limit:number;sample_count:number;status_counts:Record<string,number>;review_count:number;ledger_issue_count:number;matched_held_minor:number;as_of:string};
 type Page={items:Job[];next_before:number|null;as_of:string};
 type Filters={status:string;kind:string;model:string;job:string};
+type Funding={job_id:number;state:string;reason:string;minimum_cash_funded_minor:number|null;cost_minor:number|null;ledger_rows_checked:number;capture_verified:boolean;payout_authorized:false};
 const INITIAL:Filters={status:"",kind:"",model:"",job:""};
 const states:Record<string,string>={pending:"В очереди",submitting:"Отправляется",processing:"Обрабатывается",unknown:"Требует сверки",done:"Готово",failed:"Не принято"};
 const kinds:Record<string,string>={image:"Фото",video:"Видео",music:"Музыка",analysis:"Анализ",assistant:"Ассистент"};
@@ -17,9 +18,12 @@ const errors:Record<string,string>={invalid_result:"Некорректный р�
 const evidence:Record<string,string>={matched:"Локальный учёт совпадает",not_applicable:"Без денежного списания",missing:"Нет резерва",mismatch:"Расхождение локального учёта"};
 const reserves:Record<string,string>={held:"Удержано",captured:"Списано",refunded:"Возвращено"};
 const amount=(n:number|null)=>n===null?"—":exactMoney(n);
+const fundingLabels:Record<string,string>={review:"Нужна дополнительная проверка",not_applicable:"Не применяется",fully_cash_lower_bound:"Вся стоимость подтверждается консервативной нижней границей",partial_cash_lower_bound:"Подтверждена только часть стоимости",cash_not_proven:"Денежное происхождение не доказано"};
+const fundingReasons:Record<string,string>={debt_history_requires_review:"История долга",refund_or_dispute_requires_review:"Возврат или спор",ledger_bound_exceeded:"История превышает предел проверки",invoice_bound_exceeded:"Слишком много счетов для проверки",payment_credit_unverified:"Нет точного подтверждения платежной записи",ledger_balance_mismatch:"История баланса не совпадает",reserve_evidence_mismatch:"Расхождение резерва",capture_not_verified:"Списание не подтверждено",sponsored_zero:"Бесплатная задача",reservation_released:"Резерв возвращён",reserve_evidence_missing:"Отсутствует запись резерва",conservative_shadow:"Консервативная проверка истории"};
+
 
 export function NativeOperationsAdmin({api,actor}:{api:MiniAppApi;actor:number}){
-  const [filters,setFilters]=useState(INITIAL),[applied,setApplied]=useState(INITIAL),[overview,setOverview]=useState<Overview|null>(null),[page,setPage]=useState<Page|null>(null),[selected,setSelected]=useState<Job|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const [filters,setFilters]=useState(INITIAL),[applied,setApplied]=useState(INITIAL),[overview,setOverview]=useState<Overview|null>(null),[page,setPage]=useState<Page|null>(null),[selected,setSelected]=useState<Job|null>(null),[funding,setFunding]=useState<Funding|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const active=useRef(false),auth=useRef(""),lock=useRef(false),controller=useRef<AbortController|null>(null);
   const safe=()=>active.current&&readStudioActor()===actor&&!!auth.current&&auth.current===readMaxInitData();
   const request=async<T,>(path:string,signal:AbortSignal)=>{
@@ -28,7 +32,7 @@ export function NativeOperationsAdmin({api,actor}:{api:MiniAppApi;actor:number})
     if(!safe())throw Error("Сессия изменена.");return result;
   };
   const load=(f:Filters,before?:number)=>void (async()=>{
-    if(!safe()||lock.current)return;lock.current=true;setBusy(true);setError("");setSelected(null);
+    if(!safe()||lock.current)return;lock.current=true;setBusy(true);setError("");setSelected(null);setFunding(null);
     const c=new AbortController();controller.current=c;const timer=window.setTimeout(()=>c.abort(),15000);
     try{
       const q=new URLSearchParams({limit:"30"});
@@ -39,6 +43,13 @@ export function NativeOperationsAdmin({api,actor}:{api:MiniAppApi;actor:number})
       if(summary.scope!=="recent_jobs"||!Array.isArray(listing.items))throw Error("Очередь недоступна.");
       setOverview(summary);setPage(listing);setApplied(f);
     }catch(e){if(safe())setError(e instanceof Error?e.message:"Не удалось загрузить очередь.");}
+    finally{window.clearTimeout(timer);if(controller.current===c){controller.current=null;lock.current=false;if(safe())setBusy(false);}}
+  })();
+  const checkFunding=()=>void (async()=>{
+    if(!selected||!safe()||lock.current)return;const id=selected.id;lock.current=true;setBusy(true);setError("");setFunding(null);
+    const c=new AbortController();controller.current=c;const timer=window.setTimeout(()=>c.abort(),15000);
+    try{const data=await request<Funding>("/jobs/"+id+"/funding",c.signal);if(data.job_id!==id||data.payout_authorized!==false)throw Error("Проверка недоступна.");setFunding(data);}
+    catch(e){if(safe())setError(e instanceof Error?e.message:"Не удалось проверить источник кредитов.");}
     finally{window.clearTimeout(timer);if(controller.current===c){controller.current=null;lock.current=false;if(safe())setBusy(false);}}
   })();
   useEffect(()=>{active.current=true;auth.current=readMaxInitData();load(INITIAL);return()=>{active.current=false;controller.current?.abort();controller.current=null;lock.current=false;};},[api,actor]);
@@ -53,7 +64,7 @@ export function NativeOperationsAdmin({api,actor}:{api:MiniAppApi;actor:number})
       <label>Точный ключ модели<input className="block rounded-lg border p-2 bg-background w-full" aria-label="Ключ модели" maxLength={128} disabled={busy} value={filters.model} onChange={e=>setFilters({...filters,model:e.target.value})}/></label>
       <label>Номер задачи<input className="block rounded-lg border p-2 bg-background w-full" aria-label="Номер задачи" inputMode="numeric" maxLength={10} disabled={busy} value={filters.job} onChange={e=>setFilters({...filters,job:e.target.value})}/></label>
       <Button type="submit" disabled={busy}>Найти задачи</Button></form>
-      {page?.items.map(row=><Button variant="outline" className="whitespace-normal h-auto text-left" key={row.id} disabled={busy} onClick={()=>setSelected(row)}>#{row.id} · {row.model} · {states[row.status]||row.status}{row.review_required?" · ⚠ Сверка":""}</Button>)}
+      {page?.items.map(row=><Button variant="outline" className="whitespace-normal h-auto text-left" key={row.id} disabled={busy} onClick={()=>{setSelected(row);setFunding(null);}}>#{row.id} · {row.model} · {states[row.status]||row.status}{row.review_required?" · ⚠ Сверка":""}</Button>)}
       {page&&!page.items.length&&<p>Задачи не найдены.</p>}
       <div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={()=>load(applied)}>Обновить очередь</Button>{!!page?.next_before&&<Button variant="outline" disabled={busy} onClick={()=>load(applied,page.next_before!)}>Следующая страница</Button>}</div>
     </section>
@@ -66,7 +77,8 @@ export function NativeOperationsAdmin({api,actor}:{api:MiniAppApi;actor:number})
       {selected.poll_after&&<p>Следующая проверка: {selected.poll_after}</p>}
       {selected.attention&&<p role="status">{attention[selected.attention]||"Нужна сверка"}</p>}
       {selected.error_code&&<p>{errors[selected.error_code]||"Ошибка не классифицирована"}</p>}
-      <p className="text-sm">Локальная сверка не подтверждает окончательное списание поставщиком.</p>
+      <p className="text-sm">Локальная сверка не подтверждает окончательное списание поставщиком.</p><Button variant="outline" disabled={busy} onClick={checkFunding}>Проверить происхождение кредитов</Button>
+      {funding&&<div className="border rounded-lg p-2"><p>{fundingLabels[funding.state]||"Нужна сверка"}</p><p>{fundingReasons[funding.reason]||"Нет подтверждения"} · проверено записей: {funding.ledger_rows_checked}</p><p>Минимум оплаченных кредитов: {amount(funding.minimum_cash_funded_minor)} из {amount(funding.cost_minor)}</p><p>Только предварительная проверка. Выплата не разрешена.</p></div>}
     </section>}
     {busy&&<p role="status">Загрузка…</p>}{error&&<p role="alert">{error}</p>}
   </div>;
