@@ -24,6 +24,7 @@ from .payment_runtime import PaymentRuntime, TbankRuntime
 from .lava_refunds import LavaRefundInbox,NoticeError,MAX_BODY
 from .referrals import ReferralService, PolicyChange, ReferralDenied, ReferralConflict, ReferralError
 from .feed_rewards import FeedRewardService,RewardPolicyChange
+from .referral_risk import ReferralRiskService,RiskPolicyChange,RiskReview
 from .referral_cashout import CashoutService, CashoutQuote, CashoutSubmit, CashoutReview
 from .generation import GenerationService, GenerationInput, SubmitInput, GenerationError, GenerationDisabled, GenerationConflict, QuoteChanged, GenerationMissing, Kind
 from .repeat import RepeatService, RepeatInput, RepeatSubmit, RepeatMissing
@@ -59,7 +60,7 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
     catalog = Catalog(store)
@@ -70,6 +71,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         # Explicit constructor injection is used for disposable synthetic tests only.
         referral_commissions_enabled=False
     if referral_admin_enabled is None:referral_admin_enabled=os.environ.get("MAX_REFERRAL_ADMIN_ENABLED")=="1"
+    if referral_risk_enabled is None:referral_risk_enabled=os.environ.get("MAX_REFERRAL_RISK_REVIEWED")=="1" and os.environ.get("MAX_REFERRAL_RISK_DETECTOR_ENABLED")=="1"
+    if referral_risk_review_enabled is None:referral_risk_review_enabled=os.environ.get("MAX_REFERRAL_RISK_REVIEW_ENABLED")=="1"
+    risk_service=ReferralRiskService(store,detector_enabled=referral_risk_enabled,admin_enabled=referral_admin_enabled,review_enabled=referral_risk_review_enabled)
     referral_commissions_enabled=bool(referrals_enabled and referral_commissions_enabled)
     referrals=ReferralService(store,enabled=referrals_enabled,commissions_enabled=referral_commissions_enabled,
         admin_enabled=referral_admin_enabled,username=settings.bot_username)
@@ -130,7 +134,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         except InvalidLaunch:
             raise HTTPException(401, "Откройте приложение через MAX") from None
         with store.transaction() as session:
-            user = store.get_or_create(session, identity,referral_enabled=referrals_enabled)
+            user = store.get_or_create(session, identity,referral_enabled=referrals_enabled,referral_risk_enabled=referral_risk_enabled)
             if user.is_blocked:
                 raise HTTPException(403, "Доступ ограничен")
             return user
@@ -152,7 +156,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/me")
     def me(user: User = Depends(current_user)):
-        return {**profile(user),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id)}
+        return {**profile(user),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id),"referral_risk_reviewer":risk_service.granted(user.id)}
 
     @app.put("/api/v1/settings/language")
     @app.post("/api/v1/settings/language")
@@ -548,6 +552,30 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     def feed_reward_audit(user:User=Depends(current_user)):
         return referral_call(reward_service.audit,user.id)
 
+    @app.get("/api/v1/max-admin/referral-risk")
+    def risk_policy(user:User=Depends(current_user)):
+        return referral_call(risk_service.admin_view,user.id)
+
+    @app.patch("/api/v1/max-admin/referral-risk")
+    def risk_policy_change(data:RiskPolicyChange,user:User=Depends(current_user)):
+        return referral_call(risk_service.change,user.id,data)
+
+    @app.get("/api/v1/max-admin/referral-risk/policy-audit")
+    def risk_policy_audit(user:User=Depends(current_user)):
+        return referral_call(risk_service.policy_audit,user.id)
+
+    @app.get("/api/v1/max-admin/referral-risk/cases")
+    def risk_cases(user:User=Depends(current_user)):
+        return referral_call(risk_service.queue,user.id)
+
+    @app.patch("/api/v1/max-admin/referral-risk/cases/{cid}")
+    def risk_review(cid:str,data:RiskReview,user:User=Depends(current_user)):
+        return referral_call(risk_service.review,user.id,cid,data)
+
+    @app.get("/api/v1/max-admin/referral-risk/cases/{cid}/audit")
+    def risk_case_audit(cid:str,user:User=Depends(current_user)):
+        return referral_call(risk_service.audit,user.id,cid)
+
     @app.get("/api/v1/referrals/operations/history")
     def referral_operation_history(user:User=Depends(current_user)):
         return referral_call(cashouts.history,user.id)
@@ -688,7 +716,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             return {"ok": True, "queued": False}
         def handle_update():
             with store.transaction() as session:
-                user = store.get_or_create(session, command.identity,referral_enabled=referrals_enabled)
+                user = store.get_or_create(session, command.identity,referral_enabled=referrals_enabled,referral_risk_enabled=referral_risk_enabled)
                 if user.is_blocked:
                     return {"ok": True, "queued": False}
                 if bot_flows_enabled:queued=bot_flow.process(session,user,command)

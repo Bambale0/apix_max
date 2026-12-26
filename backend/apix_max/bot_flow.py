@@ -339,9 +339,10 @@ class BotFlow:
         text+=f"\nРеферальный баланс: {data['balance_minor']//100}.{data['balance_minor']%100:02d} ₽"
         reward=data.get("feed_earned_minor",0)
         text+=f"\nНаграды за повторы: {reward//100}.{reward%100:02d} ₽"
+        if data.get("antifraud_review_hold"):text+="\nПриглашения, обмен и вывод временно на проверке. Баланс и генерации сохранены."
         if data.get("refund_review_hold"):text+="\nОбмен и вывод временно недоступны: проверяется возврат партнёрского платежа."
         rows=[[button('Обновить','apix:menu:referrals')]]
-        if self.cashouts and self.cashouts.enabled and not data.get('refund_review_hold'):rows.append([button('Обмен','apix:menu:referral_exchange'),button('Вывод','apix:menu:referral_withdraw')])
+        if self.cashouts and self.cashouts.enabled and not data.get('refund_review_hold') and not data.get('antifraud_review_hold'):rows.append([button('Обмен','apix:menu:referral_exchange'),button('Вывод','apix:menu:referral_withdraw')])
         rows.append([button('История операций','apix:menu:referral_history')]);rows.append([button('Назад','apix:menu:home')])
         return body(text,rows,self.username)
 

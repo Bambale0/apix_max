@@ -32,6 +32,7 @@ export interface UserProfile {
   referral_admin?:boolean;
   referral_cashouts_enabled?:boolean;
   referral_payout_reviewer?:boolean;
+  referral_risk_reviewer?:boolean;
   payment_admin?:boolean;
   tbank_payment_admin?:boolean;
   trend_manager?:boolean;

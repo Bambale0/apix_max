@@ -563,6 +563,7 @@ test("MAX original author reward history and separately gated admin policy",asyn
     if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
     if(path==="/api/v1/referrals/native")return route.fulfill({json:{enabled:true,commissions_enabled:false,code,bot_link:null,miniapp_link:null,counts:{l1:0,l2:0,l3:0},policy:null,balance_minor:500,earned_minor:500,feed_earned_minor:500,commission_earned_minor:0,feed_reward_history:[{root_id:42,amount_minor:500,created_at:"2026-12-25T10:00:00Z"}],ledger:[]}});
     if(path==="/api/v1/max-admin/referrals")return route.fulfill({json:{activation_allowed:false,policy}});
+    if(path==="/api/v1/max-admin/referral-risk")return route.fulfill({json:{activation_allowed:false,policy:{revision:1,enabled:false,window_minutes:60,min_l1:25,inactive_bps:9500}}});
     if(path==="/api/v1/max-admin/feed-rewards"){
       expect(route.request().headers()["x-max-init-data"]).toBe(signed);
       if(route.request().method()==="PATCH"){updates.push(route.request().postDataJSON());return route.fulfill({json:{revision:2,enabled:false,reward_minor:600}});}
@@ -581,4 +582,39 @@ test("MAX original author reward history and separately gated admin policy",asyn
   await page.getByRole("button",{name:"Сохранить награду"}).click();
   await expect(page.getByText("Награда сохранена. Уже принятые повторы не изменятся.")).toBeVisible();
   expect(updates).toEqual([{expected_revision:1,enabled:false,reward_minor:600}]);
+});
+
+test("MAX risk case review requires explicit reason and confirmation",async({page})=>{
+  const code="abcdefghijklmnop",updates:any[]=[];
+  const id="00000000-0000-4000-8000-000000000075";
+  const observation={id,referrer_id:2,status:"open",version:1,policy_revision:1,total_refs:25,generation_refs:0,paid_refs:0,inactive_bps:10000,observed_at:"2026-12-25T10:00:00Z"};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false,native_referrals_enabled:true,referral_admin:false,referral_risk_reviewer:true}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/referrals/native")return route.fulfill({json:{enabled:true,commissions_enabled:false,code,bot_link:null,miniapp_link:null,counts:{l1:0,l2:0,l3:0},policy:null,balance_minor:0,earned_minor:0,ledger:[]}});
+    if(path==="/api/v1/max-admin/referral-risk/cases")return route.fulfill({json:[observation]});
+    if(path==="/api/v1/max-admin/referral-risk/cases/"+id){
+      expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+      updates.push(route.request().postDataJSON());
+      return route.fulfill({json:{...observation,status:"released",version:2}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/");const nav=page.getByRole("navigation",{name:"Основная навигация"});
+  await expect(nav).toBeVisible({timeout:15000});
+  await nav.getByRole("tab",{name:"Профиль"}).click();
+  await page.getByRole("button",{name:"Партнёрский кабинет"}).click();
+  await expect(page.getByText("Пользователь #2 · На проверке")).toBeVisible();
+  await page.getByRole("button",{name:"Снять проверку"}).click();
+  await expect(page.getByRole("button",{name:"Подтвердить решение"})).toBeDisabled();
+  await page.getByLabel("Основание").selectOption("insufficient_evidence");
+  expect(updates).toHaveLength(0);
+  await page.getByRole("button",{name:"Подтвердить решение"}).click();
+  await expect(page.getByText("Пользователь #2 · Снята")).toBeVisible();
+  expect(updates).toEqual([{expected_version:1,action:"release",reason:"insufficient_evidence"}]);
 });
