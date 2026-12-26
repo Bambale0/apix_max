@@ -30,7 +30,7 @@ def body(text,rows,username):
     return {'text':text[:4000],'attachments':[{'type':'inline_keyboard','payload':{'buttons':rows+[[{'type':'open_app','text':'Открыть студию','web_app':username}]]}}]}
 def menu(username,credits,notice=''):
     text=('APIX MAX · текстовый бот\nБаланс: '+balance(credits)+'\nВыберите раздел.'+('\n'+notice if notice else ''))
-    return body(text,[[button(label,'apix:menu:'+kind) for kind,label in MENU.items()],[button('Мои работы','apix:menu:works'),button('Баланс','apix:menu:balance')],[button('Партнёрка','apix:menu:referrals')]],username)
+    return body(text,[[button(label,'apix:menu:'+kind) for kind,label in MENU.items()],[button('Мои работы','apix:menu:works'),button('Баланс','apix:menu:balance')],[button('Партнёрка','apix:menu:referrals')],[button('Каталог моделей','apix:menu:catalog')]],username)
 
 from .payments import PaymentQuote, PaymentSubmit, PaymentError, email_address, now
 from .referral_cashout import CashoutQuote,CashoutSubmit
@@ -117,10 +117,29 @@ class BotFlow:
             return body(prefix+f"{d['label']}\n{summary}\nПромпт: {len(d['prompt'])} символов{media_info}\nСтоимость: {money(q['minor'])}{billable}\nБаланс: {balance(credits)}\nПроверьте параметры. Без подтверждения задача не уйдёт.",
                 rows+[[self._control(d,'edit','Изменить промпт')],[self._control(d,'quote','Обновить цену')]]+self._media_controls(d)+[self._cancel_row(d)],self.username)
         return menu(self.username,credits,'Черновик недоступен. Используйте /cancel.')
+    def _catalog(self,s,kind=None):
+        from .catalog import Catalog
+        cards=Catalog(self.store).summary_in(s)
+        sections=(kind,) if kind in ('image','video') else ('image','video')
+        lines=['Каталог APIX MAX','Выберите раздел для запуска доступной модели. Отключённые модели не создают задачи.']
+        rows=[]
+        for section in sections:
+            label='Фото' if section=='image' else 'Видео'
+            names=cards[section]
+            active={row.contract.get('display_name',row.key) for row,_ in self._active(s,section)}
+            lines.append(f'\n{label} · {len(names)}')
+            for name in names:
+                lines.append(('✓ ' if name in active else '○ ')+name)
+            if not names:lines.append('Моделей пока нет.')
+            if active:rows.append([button('Выбрать: '+label,'apix:menu:'+section)])
+        lines.append('\n✓ Доступно · ○ Пока недоступно')
+        rows.append([button('Меню / черновик','apix:menu:home')])
+        return body('\n'.join(lines),rows,self.username)
+
     def _start(self,s,kind,d,credits,page=0):
         if d:return d,self._render(d,credits,'У вас уже есть черновик. Завершите или отмените его.')
         active=self._active(s,kind)
-        if not active:return {},menu(self.username,credits,'Модели этого раздела пока недоступны.')
+        if not active:return {},self._catalog(s,kind) if kind in ('image','video') else menu(self.username,credits,'Модели этого раздела пока недоступны.')
         # Bounded page of verified text models; no truncated option values.
         rows=[{'key':row.key,'label':row.contract.get('display_name',row.key)} for row,_ in active[page*24:(page+1)*24]]
         if not rows:return {},menu(self.username,credits,'Страница больше недоступна.')
@@ -453,13 +472,14 @@ class BotFlow:
         if self.payments and (name in ('/balance','/topup') or (name=='callback' and value=='apix:menu:balance')):
             if self.payments.enabled or self.payments.active_in(s,user.id):return self._pay_begin(s,user,d)
         if name in ('/start','/menu','/resume','/help'):
-            return d,self._render(d,credits,'Команды: /photo, /video, /assistant, /works, /status, /cancel.' if name=='/help' else '')
+            return d,self._render(d,credits,'Команды: /models, /photo, /video, /assistant, /works, /status, /cancel.' if name=='/help' else '')
         if name in ('/balance','/topup'):return d,self._render(d,credits,'Баланс: '+balance(credits)+' · Пополнение пока недоступно.')
         if name=='/cancel':
             self._cancel_media(s,user,d)
             return {},menu(self.username,credits,'Черновик отменён.')
-        if name in ('/photo','/video','/assistant','/analysis','/models'):
-            return self._start(s,{'/photo':'image','/video':'video','/assistant':'assistant','/analysis':'analysis','/models':'image'}[name],d,credits)
+        if name=='/models':return d,self._catalog(s)
+        if name in ('/photo','/video','/assistant','/analysis'):
+            return self._start(s,{'/photo':'image','/video':'video','/assistant':'assistant','/analysis':'analysis'}[name],d,credits)
         if name=='/referrals':return d,self._referral_view(s,user)
         if name=='/works':return d,self._works(s,user)
         if name=='/status':return d,self._status(s,user,value)
@@ -481,6 +501,7 @@ class BotFlow:
             target=parts[2]
             if target in MENU:return self._start(s,target,d,credits)
             if target=='home':return d,self._render(d,credits)
+            if target=='catalog':return d,self._catalog(s)
             if target=='works':return d,self._works(s,user)
             if target=='referrals':return d,self._referral_view(s,user)
             if target=='referral_exchange':return self._cash_start(s,user,d,'exchange')

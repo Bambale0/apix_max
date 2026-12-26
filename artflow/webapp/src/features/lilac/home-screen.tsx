@@ -1,4 +1,4 @@
-import { ArrowRight, Bot, Film, Flame, ImageIcon, Library, LifeBuoy, Music2, Orbit, Shapes, Sparkles, WandSparkles } from "lucide-react";
+import { ArrowRight, Bot, Film, Flame, ImageIcon, Library, LifeBuoy, Orbit, Shapes, Sparkles, WandSparkles } from "lucide-react";
 import { usePrivateMediaSource } from "@/lib/private-media";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { WinterHero } from "@/features/winter/winter-hero";
@@ -26,14 +26,12 @@ interface HomeProps {
 const tasks = [
   { tab: "photo", title: "Создать фото", text: "Из описания или вашего снимка", Icon: ImageIcon },
   { tab: "video", title: "Оживить фото", text: "Создать видео и добавить движение", Icon: Film },
-  { tab: "music", title: "Создать музыку", text: "Песня, инструментал и свой голос", Icon: Music2 },
   { tab: "assistant", title: "AI-помощник", text: "Идеи, тексты и помощь с заданием", Icon: Bot },
 ] as const;
 
 const homeLaunchers = [
   { tab: "photo", title: "Создать фото", Icon: ImageIcon },
   { tab: "video", title: "Оживить фото", Icon: Film },
-  { tab: "music", title: "Создать музыку", Icon: Music2 },
   { tab: "assistant", title: "AI-помощник", Icon: Bot },
   { tab: "models", title: "Все нейросети", Icon: Shapes },
   { tab: "services", title: "Инструменты", Icon: WandSparkles },
@@ -178,8 +176,8 @@ export function LilacHome({ api, data, drafts, onNavigate, onResume, onTask, onF
       <nav className="winter-primary-grid" aria-label="Быстрый запуск">
       {homeLaunchers.slice(0,3).map(({ tab, title, Icon }, i) => <button type="button" key={tab} aria-label={title} onClick={() => onNavigate(tab)}>
         <WinterCardFrost /><Icon className="winter-action-icon" aria-hidden="true" />
-        <strong>{(en ? ["Photo","Video","Music"] : ["Фото","Видео","Музыка"])[i]}</strong>
-        <small>{(en ? ["Create an image","Animate your idea","Create a track"] : ["Создать образ","Оживить идею","Создать трек"])[i]}</small>
+        <strong>{(en ? ["Photo","Video","Assistant"] : ["Фото","Видео","Помощник"])[i]}</strong>
+        <small>{(en ? ["Create an image","Animate your idea","Ideas and text"] : ["Создать образ","Оживить идею","Идеи и тексты"])[i]}</small>
       </button>)}
     </nav>
     </WinterHero> : <section className="lilac-showcase" aria-label="Витрина APIX">
@@ -238,7 +236,7 @@ export function LilacHome({ api, data, drafts, onNavigate, onResume, onTask, onF
       {data.recentTasks.length ? data.recentTasks.slice(0, 3).map(task => <button key={task.id} className="lilac-row" onClick={() => onTask(task)}>
         <span className="lilac-mini-preview"><HomeThumbnail url={task.gen_type === "image" ? firstMedia(task) : undefined} kind={task.gen_type === "image" ? "image" : "video"} reducedMotion={reducedMotion} fallback={task.gen_type === "image" ? <ImageIcon /> : <Film />} /></span>
         <span><strong>{task.prompt_hidden || task.prompt_actions_allowed === false ? "Работа по шаблону" : task.prompt || task.model}</strong><small>{generationStatusLabel(task.status)} · {formatRelativeDate(task.created_at)}</small></span><ArrowRight size={18} />
-      </button>) : <p className="lilac-note">Здесь появятся ваши фото, видео и песни после первого запуска.</p>}
+      </button>) : <p className="lilac-note">Здесь появятся ваши фото и видео после первого запуска.</p>}
     </section>
     <div className="lilac-two-links"><button onClick={() => onNavigate("library")}><Library /> Библиотека промптов</button><button onClick={() => onNavigate("help")}><LifeBuoy /> Как начать</button></div>
   </div>;
@@ -246,7 +244,7 @@ export function LilacHome({ api, data, drafts, onNavigate, onResume, onTask, onF
 
 export function LilacCreate({ onNavigate }: { onNavigate: (tab: AppTab) => void }) {
   const featured = tasks.filter(task => task.tab === "photo" || task.tab === "video");
-  const tools = [...tasks.filter(task => task.tab !== "photo" && task.tab !== "video"), { tab: "motion", title: "Перенести движение", text: "Фото персонажа и видео движения", Icon: Orbit }, { tab: "services", title: "Инструменты", text: "Промпт по фото и видео, Pinterest", Icon: WandSparkles }];
+  const tools = [...tasks.filter(task => task.tab !== "photo" && task.tab !== "video"), { tab: "services", title: "Инструменты", text: "Промпт по фото и видео", Icon: WandSparkles }];
   return <div className="lilac-page creation-menu">
     <header className="creation-menu-header"><h1>Какой результат нужен?</h1><p>Выберите задачу. Идею и материалы добавите в редакторе.</p></header>
     <div className="creation-featured">{featured.map(({ tab, title, text }) => <button type="button" key={tab} className="creation-choice apix-focus-ring" onClick={() => onNavigate(tab)}>

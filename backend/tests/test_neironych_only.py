@@ -59,3 +59,22 @@ def test_retired_kie_worker_cannot_read_env_or_dispatch(monkeypatch,capsys):
     monkeypatch.setattr(kie_worker,'Store',lambda *a,**k:pytest.fail('Retired worker opened DB'))
     kie_worker.main()
     assert 'Neironych-only' in capsys.readouterr().out
+
+def test_text_catalog_real_policy_when_generation_disabled(tmp_path):
+    from test_bot_flow import message,callback,H
+    url='sqlite:///'+str(tmp_path/'catalog-bot.db');store=Store(url);store.initialize_local_schema()
+    Catalog(store).seed()
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,bot_flows_enabled=True)) as c:
+        for event in (message('/models'),callback('apix:menu:catalog'),message('/photo')):
+            assert c.post('/api/max/webhook',headers=H,json=event).json()['queued'] is True
+        from apix_max.db import BotReply
+        with store.transaction() as s:
+            replies=s.scalars(select(BotReply).order_by(BotReply.id)).all()
+            assert len(replies)==3
+            for reply in replies[:2]:
+                content=reply.payload['text']
+                assert 'Фото · 14' in content and 'Видео · 13' in content and '○ Seedream 5.5' in content
+                assert 'KIE' not in content and 'Suno' not in content and 'HappyHorse' not in content
+                assert '✓ Доступно' in content
+            assert 'Фото · 14' in replies[2].payload['text'] and 'Видео · 13' not in replies[2].payload['text']
+            assert s.scalar(select(func.count(GenerationJob.id)))==0

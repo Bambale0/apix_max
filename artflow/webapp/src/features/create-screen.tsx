@@ -21,7 +21,7 @@ export function CreateScreen({ imageModels, videoModels, drafts, language, onNav
   ];
   const tools = [
     { tab: "motion" as const, icon: Orbit, title: en ? "Transfer motion" : "Перенести движение", detail: en ? "Character photo and a motion video" : "Фото персонажа и видео движения", available: motion.length > 0 },
-    { tab: "services" as const, icon: Bot, title: en ? "Tools" : "Инструменты", detail: en ? "Assistant, prompts and music" : "Помощник, промпты и музыка", available: true },
+    { tab: "services" as const, icon: Bot, title: en ? "Tools" : "Инструменты", detail: en ? "Assistant and prompts" : "Помощник и промпты", available: true },
   ];
   const saved = drafts.filter(hasDraftInput);
   return <div className="ux2-page creation-menu">

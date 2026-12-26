@@ -30,7 +30,6 @@ import { GenerationScreen } from "@/features/generation-screen";
 import { ProfileScreen } from "@/features/profile-screen";
 import {NativeReferrals} from "@/features/native-referrals";
 import { ServicesScreen } from "@/features/services-screen";
-import { MusicSunoPanel } from "@/features/services-screen";
 import { LilacHome, LilacCreate, LilacIdeas } from "@/features/lilac/home-screen";
 import { LilacModels } from "@/features/lilac/models-screen";
 import { LilacLibrary, type LibraryPrompt } from "@/features/lilac/library-screen";
@@ -298,9 +297,6 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const [videoPromptResult, setVideoPromptResult] = useState<VideoPromptResult | null>(null);
   const [referenceUploadingKind, setReferenceUploadingKind] = useState<GenerationDraft["kind"] | null>(null);
   const [videoUploadingKind, setVideoUploadingKind] = useState<GenerationDraft["kind"] | null>(null);
-  const [musicModel, setMusicModel] = useState("");
-  const [musicPrompt, setMusicPrompt] = useState("");
-  const consumeMusicPrompt = useCallback(() => setMusicPrompt(""), []);
   const [imageDraft, setImageDraft] = useState<GenerationDraft>(() => emptyDraft("image"));
   const [videoDraft, setVideoDraft] = useState<GenerationDraft>(() => emptyDraft("video"));
   const [motionDraft, setMotionDraft] = useState<GenerationDraft>(() => emptyDraft("motion"));
@@ -1334,10 +1330,10 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       if (activeTab === "create") return <LilacCreate onNavigate={navigateStudio} />;
       if (activeTab === "ideas") return <><LilacIdeas onNavigate={setActiveTab} />{data.user.trend_manager&&<NativeTrendManager api={api} imageModels={data.imageModels} videoModels={data.videoModels} onChanged={()=>void loadTrends()}/>}</>;
       if (activeTab === "assistant") return <div className="lilac-page">{nativeTextPanel("assistant")}</div>;
-      if (activeTab === "music") return <div className="lilac-page"><header className="lilac-title"><p>Музыка и собственные голоса</p><h1>Создать музыку</h1><span>Выберите модель, опишите звучание и проверьте стоимость.</span></header><MusicSunoPanel key={data.user.id} balanceCredits={data.user.credits} audioToolsApi={api} initialModel={musicModel} initialPrompt={musicPrompt} onInitialPromptConsumed={consumeMusicPrompt} onBalanceOpen={() => { if (latestActor.current === data.user.id) setBalanceOpen(true); }} onCreated={task => { if (latestActor.current !== data.user.id) return; setData(current => current ? { ...current, recentTasks: [task, ...current.recentTasks.filter(row => row.id !== task.id)] } : current); openTask(task); void refreshCore(); }} /></div>;
+      if (activeTab === "music") return <div className="lilac-page"><header className="lilac-title"><h1>Модель недоступна</h1><span>Выберите фото или видео в каталоге APIX MAX.</span></header><Button onClick={() => setActiveTab("models")}>Каталог моделей</Button></div>;
       if (activeTab === "models") return <LilacModels api={api} imageModels={data.imageModels} videoModels={data.videoModels} onSelect={(model, kind) => {
         if (photoQueue.hasPending() || referenceUploadingKind || videoUploadingKind || submitting) { toast.info("Дождитесь завершения текущей операции."); return; }
-        if (kind === "music") { setMusicModel(model.key); setActiveTab("music"); return; }
+        if (kind === "music") return;
         const target = kind === "image" ? "image" : model.modes?.includes("motion") ? "motion" : "video";
         const draft = target === "image" ? imageDraft : target === "video" ? videoDraft : motionDraft;
         if (draft.promptId !== null) toast.info("Параметры шаблона закреплены. Сначала сбросьте шаблон в редакторе, чтобы сменить модель.");
@@ -1370,10 +1366,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
           if (alive()) { patchDraft(target, current => ({ ...selectGenerationInputs(switchDraftModel({ ...current, promptId: null }, model)), promptId: prompt.id, prompt: prompt.prompt_text || "Использовать задание из библиотеки", sourceTitle: prompt.title })); setActiveTab(target === "image" ? "photo" : target); }
           return;
         }
-        const music = await api.request<ModelInfo[]>("/models/music", {}, signal);
-        if (!Array.isArray(music) || !music.some(row => row.key === prompt.model)) throw new Error("Модель этого задания сейчас недоступна. Выберите другую идею; черновики сохранены.");
-        if (!prompt.prompt_text?.trim()) throw new Error("Закрытый музыкальный шаблон нельзя перенести в свободный редактор. Выберите задание с открытым текстом.");
-        if (alive()) { setMusicModel(prompt.model!); setMusicPrompt(prompt.prompt_text); setActiveTab("music"); }
+        throw new Error("Модель этого задания сейчас недоступна. Выберите другую идею; черновики сохранены.");
       }} />;
       if (activeTab === "help") return <LilacHelp api={api} onNavigate={setActiveTab} />;
       if (activeTab === "owner" && (data.user.user_admin === true||data.user.operations_admin === true||data.user.manual_credit_admin === true||data.user.finance_admin === true||data.user.catalog_admin === true)) return <NativeAdminHome key={data.user.id} api={api} actor={data.user.id} users={data.user.user_admin===true} operations={data.user.operations_admin===true} manual={data.user.manual_credit_admin===true} finance={data.user.finance_admin===true} catalog={data.user.catalog_admin===true} />;
