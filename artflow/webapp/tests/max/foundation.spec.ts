@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
 
 const signed = "auth_date=" + Math.floor(Date.now()/1000) + "&query_id=max-qa&user=%7B%22id%22%3A123%7D&hash=" + "a".repeat(64);
@@ -247,6 +248,10 @@ test("native trend deep link displays custom ordered slots and submits only afte
 
 test("native HappyWan uploads typed refs and confirms exact measured seconds before admission", async ({page}) => {
   const submitted:any[]=[];const uploads:string[]=[];let quoteCalls=0;
+  const largeVideo=Buffer.alloc(9*1024*1024,23),partSize=2*1024*1024;
+  const sha=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("hex");
+  const partHashes=Array.from({length:Math.ceil(largeVideo.length/partSize)},(_,i)=>sha(largeVideo.subarray(i*partSize,(i+1)*partSize)));
+  const receivedParts:number[]=[];const uploadSession="10000000-0000-4000-8000-000000000022";
   const ids=["00000000-0000-4000-8000-000000000011","00000000-0000-4000-8000-000000000012","00000000-0000-4000-8000-000000000013"];
   const model={key:"happywan",display_name:"HappyWan",credits:10,native_generation:true,native_omni:true,generate_audio_option:true,
     available_in_studio:true,modes:["text","image","video","audio"],aspect_ratios:["9:16"],resolution_options:["720p"],
@@ -264,6 +269,20 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
     if(path==="/api/v1/models/video")return route.fulfill({json:[model]});
     if(path==="/api/v1/catalog")return route.fulfill({json:{cards:{image:[],video:["HappyWan"],music:[]},variants:[],generation_enabled:true}});
     if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/media-uploads/policy")return route.fulfill({json:{max_bytes:20*1024*1024,chunk_bytes:partSize}});
+    if(path==="/api/v1/media-uploads"){
+      const body=route.request().postDataJSON();expect(body.size_bytes).toBe(largeVideo.length);
+      expect(body.manifest_sha256).toBe(sha(partHashes.join("")));
+      return route.fulfill({json:{id:uploadSession,status:"active",chunk_bytes:partSize,size_bytes:largeVideo.length,received:[{index:0,sha256:partHashes[0]}]}});
+    }
+    if(path.startsWith("/api/v1/media-uploads/"+uploadSession+"/chunks/")){
+      const index=Number(path.split("/").pop());expect(route.request().headers()["x-chunk-sha256"]).toBe(partHashes[index]);
+      expect(sha(route.request().postDataBuffer()!)).toBe(partHashes[index]);receivedParts.push(index);
+      return route.fulfill({json:{index,sha256:partHashes[index]}});
+    }
+    if(path==="/api/v1/media-uploads/"+uploadSession+"/finalize"){
+      uploads.push("video");return route.fulfill({json:{id:uploadSession,status:"complete",media:{id:ids[1],kind:"video",purpose:"reference",content_type:"video/mp4",size:largeVideo.length}}});
+    }
     if(path==="/api/v1/media/reference"){
       expect(route.request().method()).toBe("PUT");
       const kind=route.request().headers()["content-type"].split("/")[0];const index=uploads.length;uploads.push(kind);
@@ -289,7 +308,7 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
   await expect(page.getByRole("option",{name:/редактирование видео/})).toHaveAttribute("disabled","");
   await page.getByLabel("Загрузить фото HappyWan").setInputFiles({name:"ref.png",mimeType:"image/png",buffer:Buffer.from("synthetic image")});
   await expect(page.getByText("@Image 1",{exact:true})).toBeVisible();
-  await page.getByLabel("Загрузить видео HappyWan").setInputFiles({name:"ref.mp4",mimeType:"video/mp4",buffer:Buffer.from("synthetic video")});
+  await page.getByLabel("Загрузить видео HappyWan").setInputFiles({name:"ref.mp4",mimeType:"video/mp4",buffer:largeVideo});
   await expect(page.getByText("@Video 1",{exact:true})).toBeVisible();
   await page.getByLabel("Загрузить аудио HappyWan").setInputFiles({name:"ref.wav",mimeType:"audio/wav",buffer:Buffer.from("synthetic audio")});
   await expect(page.getByText("@Audio 1",{exact:true})).toBeVisible();
@@ -302,6 +321,7 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
   await page.getByRole("button",{name:/Запустить за 72.5/}).click();
   await expect.poll(()=>submitted.length).toBe(1);
   expect(uploads).toEqual(["image","video","audio"]);
+  expect(receivedParts).toEqual([1,2,3,4]);
   expect(quoteCalls).toBeGreaterThan(1);
   expect(submitted[0]).toMatchObject({model:"happywan",mode:"video",prompt:"Сцена @Image 1 @Video 1 @Audio 1",reference_ids:ids,generate_audio:false,duration:5,aspect_ratio:"9:16",quoted_minor:7250,quote_revision:4});
 });

@@ -607,6 +607,36 @@ class MediaObject(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
+class MediaUploadGate(Base):
+    __tablename__="max_media_upload_gate"
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+
+
+class MediaUploadSession(Base):
+    __tablename__="max_media_upload_sessions"
+    __table_args__=(UniqueConstraint("user_id","request_key",name="uq_max_upload_request"),
+        CheckConstraint("status IN ('active','complete','expired')",name="ck_max_upload_status"),
+        CheckConstraint("size_bytes > 0",name="ck_max_upload_size"))
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    request_key:Mapped[str]=mapped_column(String(64),nullable=False)
+    filename:Mapped[str]=mapped_column(String(255),nullable=False)
+    content_type:Mapped[str]=mapped_column(String(128),nullable=False)
+    size_bytes:Mapped[int]=mapped_column(Integer,nullable=False)
+    manifest_sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    status:Mapped[str]=mapped_column(String(16),nullable=False,index=True)
+    expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    media_id:Mapped[str|None]=mapped_column(ForeignKey("max_media_objects.id"),nullable=True,unique=True)
+
+
+class MediaUploadChunk(Base):
+    __tablename__="max_media_upload_chunks"
+    session_id:Mapped[str]=mapped_column(ForeignKey("max_media_upload_sessions.id",ondelete="CASCADE"),primary_key=True)
+    index:Mapped[int]=mapped_column(Integer,primary_key=True)
+    sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    data:Mapped[bytes]=mapped_column(LargeBinary,nullable=False)
+
+
 class FeedPublication(Base):
     __tablename__ = "max_feed_publications"
     generation_id: Mapped[int] = mapped_column(ForeignKey("max_generation_jobs.id"),primary_key=True)

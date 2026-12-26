@@ -661,3 +661,24 @@ def test_pg_market_upload_claim_once_before_network(monkeypatch):
         assert s.get(MarketUploadBinding,job).evidence==[]
         s.get(GenerationJob,job).status='unknown'
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_resumable_upload_claim_chunk_and_finalize_once(monkeypatch):
+    from sqlalchemy import select,func
+    from apix_max.db import MediaObject,MediaUploadChunk
+    from apix_max.media_upload import MediaUploads,UploadInit,digest
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'));cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);up=MediaUploads(store)
+    with store.transaction() as s:uid=store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'QA','',None,'ru')).id
+    data=b'\x89PNG\r\n\x1a\nsynthetic';sha=digest(data);body=UploadInit(request_key=digest(uuid.uuid4().bytes),filename='p.png',content_type='image/png',size_bytes=len(data),manifest_sha256=digest(sha.encode()))
+    with ThreadPoolExecutor(max_workers=8) as pool:ids=list(pool.map(lambda _:up.start(uid,body)['id'],range(8)))
+    assert len(set(ids))==1;sid=ids[0]
+    with ThreadPoolExecutor(max_workers=8) as pool:assert len(list(pool.map(lambda _:up.put(uid,sid,0,sha,data),range(8))))==8
+    with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(lambda _:up.finalize(uid,sid)['media']['id'],range(8)))
+    assert len(set(results))==1
+    with store.transaction() as s:
+        assert s.scalar(select(func.count(MediaObject.id)).where(MediaObject.user_id==uid))==1
+        assert s.scalar(select(func.count(MediaUploadChunk.index)).where(MediaUploadChunk.session_id==sid))==0
+    store.engine.dispose()

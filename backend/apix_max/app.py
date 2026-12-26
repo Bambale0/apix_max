@@ -33,6 +33,7 @@ from .trends import TrendService,TrendDraft,TrendChange,TrendRevision,TrendMissi
 from .library import LibraryService,PromptSubmission,Review,LibraryError,LibraryDenied,LibraryMissing,LibraryDisabled,LibraryConflict
 from .media import MediaStore, MediaMissing, MediaError, Output
 from .own_media import OwnMedia
+from .media_upload import MediaUploads,UploadInit,UploadConflict,UploadExpired,UploadQuota,CHUNK_BYTES
 from .db import Store, User, MediaObject, profile
 
 
@@ -97,6 +98,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     generations = GenerationService(store, enabled=generation_enabled)
     bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts)
     media = MediaStore(store)
+    uploads=MediaUploads(store,max_bytes=int(os.environ.get("MAX_MEDIA_RESUMABLE_MAX_BYTES",str(media.max_bytes))))
     own_media=OwnMedia(store)
     feed = FeedService(store,enabled=publication_enabled,repeat_enabled=repeat_enabled and generation_enabled)
     # Real reward admission stays closed until funding and anti-fraud review.
@@ -271,6 +273,41 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             output=Output(bytes(data),unquote(x_file_name),request.headers.get('Content-Type','application/octet-stream').split(';',1)[0])
             return await run_in_threadpool(media.create_reference,user.id,output)
         except MediaError as exc:raise HTTPException(422,str(exc)) from None
+
+    def upload_call(fn,*args):
+        if not generation_enabled:raise HTTPException(503,"Загрузка пока недоступна")
+        try:return fn(*args)
+        except MediaMissing:raise HTTPException(404,"Загрузка не найдена") from None
+        except UploadExpired as exc:raise HTTPException(410,str(exc)) from None
+        except UploadQuota as exc:raise HTTPException(429,str(exc)) from None
+        except UploadConflict as exc:raise HTTPException(409,str(exc)) from None
+        except MediaError as exc:raise HTTPException(422,str(exc)) from None
+
+    @app.get("/api/v1/media-uploads/policy")
+    def resumable_policy(user:User=Depends(current_user)):
+        if not generation_enabled:raise HTTPException(503,"Загрузка пока недоступна")
+        return {"max_bytes":uploads.max_bytes,"raw_max_bytes":media.max_bytes,"chunk_bytes":CHUNK_BYTES}
+
+    @app.post("/api/v1/media-uploads")
+    def start_upload(body:UploadInit,user:User=Depends(current_user)):
+        return upload_call(uploads.start,user.id,body)
+
+    @app.get("/api/v1/media-uploads/{sid}")
+    def upload_status(sid:str,user:User=Depends(current_user)):
+        return upload_call(uploads.status,user.id,sid)
+
+    @app.put("/api/v1/media-uploads/{sid}/chunks/{index}")
+    async def upload_chunk(sid:str,index:int,request:Request,x_chunk_sha256:str=Header(default="",alias="X-Chunk-SHA256"),user:User=Depends(current_user)):
+        if not generation_enabled:raise HTTPException(503,"Загрузка пока недоступна")
+        data=bytearray()
+        async for part in request.stream():
+            if len(data)+len(part)>CHUNK_BYTES:raise HTTPException(413,"Часть слишком большая")
+            data.extend(part)
+        return await run_in_threadpool(upload_call,uploads.put,user.id,sid,index,x_chunk_sha256,bytes(data))
+
+    @app.post("/api/v1/media-uploads/{sid}/finalize")
+    def finalize_upload(sid:str,user:User=Depends(current_user)):
+        return upload_call(uploads.finalize,user.id,sid)
 
     def download_response(row):
         # Never render an untrusted uploaded document inline. Bytes unchanged.
