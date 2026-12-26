@@ -651,7 +651,7 @@ test("native Wan 3 selects documented text controls without legacy quote or mate
   await expect(page.getByLabel("Видео со звуком")).toBeVisible();
   await page.getByLabel("Видео со звуком").uncheck();
   await expect(page.getByText("Дополнительные видеореференсы",{exact:true})).toHaveCount(0);
-  await page.getByRole("complementary").getByRole("button",{name:"Создать видео",exact:true}).click();
+  await page.getByRole("complementary").getByRole("button",{name:"Создать",exact:true}).click();
   await expect(page.getByRole("button",{name:/Запустить за 20/})).toBeVisible();
   expect(submitted).toHaveLength(0);
   await page.getByRole("button",{name:/Запустить за 20/}).click();
