@@ -618,3 +618,46 @@ test("MAX risk case review requires explicit reason and confirmation",async({pag
   await expect(page.getByText("Пользователь #2 · Снята")).toBeVisible();
   expect(updates).toEqual([{expected_version:1,action:"release",reason:"insufficient_evidence"}]);
 });
+
+test("native Wan 3 selects documented text controls without legacy quote or materials",async({page})=>{
+  const submitted:any[]=[],nativeQuotes:any[]=[],legacy:string[]=[];
+  const model={key:"wan/3-0-video",display_name:"Wan 3",credits:4,native_generation:true,generate_audio_option:true,
+    available_in_studio:true,modes:["text"],aspect_ratios:[],resolution_options:["720p"],duration_options:[5],counts:[1],max_refs:0,
+    is_per_second:true,resolution_credits_per_sec:{"720p":4},price_table:{"720p":{"5":20}},max_prompt:4500};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/web/**",route=>{legacy.push(route.request().url());return route.fulfill({status:500});});
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:1000,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/models/video")return route.fulfill({json:[model]});
+    if(path==="/api/v1/catalog")return route.fulfill({json:{cards:{image:[],video:["Wan 3"],music:[]},variants:[],generation_enabled:true}});
+    if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/generate/video/quote"){nativeQuotes.push(route.request().postDataJSON());return route.fulfill({json:{quote_revision:4,cost_minor:2000,cost_credits:20,balance_credits:1000,can_run:true}});}
+    if(path.includes("wan")&&path.includes("quote")){legacy.push(path);return route.fulfill({status:500});}
+    if(path.startsWith("/api/v1/generation-intents/"))return route.fulfill({status:404,json:{error:"not found"}});
+    if(path==="/api/v1/generate/video"&&route.request().method()==="POST"){
+      const body=route.request().postDataJSON();submitted.push(body);return route.fulfill({status:202,json:{id:222,model:model.key,gen_type:"video",status:"pending",native_generation:true,prompt:body.prompt}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:/Оживить фото/}).first().click();
+  await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Тестовая сцена");
+  await expect(page.getByLabel("Видео со звуком")).toBeVisible();
+  await page.getByLabel("Видео со звуком").uncheck();
+  await expect(page.getByText("Дополнительные видеореференсы",{exact:true})).toHaveCount(0);
+  await page.getByRole("complementary").getByRole("button",{name:"Создать",exact:true}).click();
+  await expect(page.getByRole("button",{name:/Запустить за 20/})).toBeVisible();
+  expect(submitted).toHaveLength(0);
+  await page.getByRole("button",{name:/Запустить за 20/}).click();
+  await expect.poll(()=>submitted.length).toBe(1);
+  expect(nativeQuotes.length).toBeGreaterThan(0);
+  expect(legacy).toEqual([]);
+  expect(submitted[0]).toMatchObject({model:model.key,prompt:"Тестовая сцена",mode:"text",duration:5,resolution:"720p",generate_audio:false,quoted_minor:2000,reference_ids:[]});
+  expect(submitted[0]).not.toHaveProperty("aspect_ratio");
+});

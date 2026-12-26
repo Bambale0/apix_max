@@ -91,3 +91,15 @@ test("zero credit intent allowed only for sponsored assistant or analysis",async
  assert.equal(await submitNativeIntent(1,"analysis",input,free,transport,deps),task);
  assert.equal(posts,2);
 });
+
+test("native Wan 3 sends verified audio switch and never silently drops Kling4 materials",async()=>{
+ const {nativeInput}=await import("../../src/lib/max-generation.ts");
+ const draft={model:"wan/3-0-video",prompt:"Synthetic",promptId:null,mode:"text",referenceUrls:[],videoUrl:null,audioIds:[],characterIds:[],
+  seed:null,grokMode:"normal",wanAudio:false,wanNsfwChecker:true,taskCount:1,duration:5,aspectRatio:"16:9",resolution:"720p",quality:"1K",count:1} as import("../../src/lib/types.ts").GenerationDraft;
+ const model={key:draft.model,display_name:"Wan 3",credits:2,native_generation:true,modes:["text"],resolution_options:["480p","720p"],duration_options:[5],max_refs:0,generate_audio_option:true};
+ const input=nativeInput("video",draft,model,"https://app.example");
+ assert.deepEqual(input,{model:draft.model,prompt:"Synthetic",mode:"text",count:1,reference_ids:[],resolution:"720p",duration:5,generate_audio:false});
+ assert.throws(()=>nativeInput("video",draft,{...model,generate_audio_option:false},"https://app.example"),/Расширенные/);
+ const kling={...draft,model:"kling-4.0/reference-to-video",wanAudio:true,kling4:{image_urls:["/api/v1/media/"+key]}};
+ assert.throws(()=>nativeInput("video",kling,{...model,key:kling.model,generate_audio_option:false},"https://app.example"),/Именованные/);
+});

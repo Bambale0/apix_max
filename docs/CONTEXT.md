@@ -79,3 +79,10 @@ Source 60m/25 L1/95% inactive/no net paid threshold, revisioned policy,
 parent-serialized first touch, one durable scoped review hold, role-separated
 review release/keep with audit, no automatic ban or wallet confiscation.
 Disabled defaults and bounded local catch-up worker; no actual activation.
+
+### Expanded model candidates
+19 mode-specific offline candidates / 43 price-tier proofs; Seedream 5 Pro
+text/edit, GPT Image 2 text/edit and GPT2.5 Sunburst exact documented sizes,
+Wan3/Prime, MiniMax H3 and Kling4 text-only conservative routes. Native controls
+reflect confirmed options, no legacy quote for staged routes, Kling usage
+seconds required. Not actual activation or full advanced model parity.
