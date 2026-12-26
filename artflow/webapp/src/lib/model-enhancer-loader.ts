@@ -41,7 +41,7 @@ async function installServicesEnhancer(): Promise<void> {
 function selectedAdvancedModel(): string {
   const selects = document.querySelectorAll<HTMLSelectElement>("select");
   for (const select of selects) {
-    if (select.value === H3_MODEL || select.value === SEEDANCE25_MODEL) return select.value;
+    if (select.selectedOptions[0]?.dataset.nativeGeneration!=="true" && (select.value === H3_MODEL || select.value === SEEDANCE25_MODEL)) return select.value;
   }
   return "";
 }
@@ -69,7 +69,7 @@ function installModelEnhancerLoader(): () => void {
 
   const onChange = (event: Event) => {
     const target = event.target;
-    if (target instanceof HTMLSelectElement && (target.value === H3_MODEL || target.value === SEEDANCE25_MODEL)) {
+    if (target instanceof HTMLSelectElement && target.selectedOptions[0]?.dataset.nativeGeneration!=="true" && (target.value === H3_MODEL || target.value === SEEDANCE25_MODEL)) {
       void installModelEnhancer(target.value);
     }
   };

@@ -718,3 +718,42 @@ test("native typed Wan uploads photo and audio privately, protects ordinals and 
   expect(uploads).toEqual(["image/png","audio/wav","audio/wav"]);expect(legacy).toEqual([]);expect(quotes.length).toBeGreaterThan(0);
   expect(submitted[0]).toMatchObject({model:model.key,mode:"image",reference_ids:[photo,audio],prompt:"Animate @Image 1 to @Audio 1",duration:5,generate_audio:false,quoted_minor:2000});
 });
+
+test("native Seedance 2.5 image-only composer never mounts legacy enhancer or requests unsupported media",async({page})=>{
+  const submitted:any[]=[],legacy:string[]=[],uploads:string[]=[];
+  const photo="00000000-0000-4000-8000-000000000081";
+  const model={key:"bytedance/seedance-2-5",display_name:"Seedance 2.5",credits:7,native_generation:true,native_omni:true,native_typed_references:true,require_billed_duration:true,generate_audio_option:true,
+    available_in_studio:true,modes:["text","image"],aspect_ratios:["16:9"],resolution_options:["720p"],duration_options:[5],counts:[1],max_refs:30,reference_limits:{image:30},is_per_second:true,resolution_credits_per_sec:{"720p":7},price_table:{"720p":{"5":35}},max_prompt:4000};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/web/**",r=>{legacy.push(r.request().url());return r.fulfill({status:500});});
+  await page.route("**/api/v1/**",async r=>{
+    const path=new URL(r.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:1000,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(path==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/models/video")return r.fulfill({json:[model]});
+    if(path==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:["Seedance 2.5"],music:[]},variants:[],generation_enabled:true}});
+    if(path==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/media/reference"){uploads.push(r.request().headers()["content-type"]);return r.fulfill({status:201,json:{id:photo,kind:"image"}});}
+    if(path==="/api/v1/generate/video/quote")return r.fulfill({json:{quote_revision:4,cost_minor:3500,cost_credits:35,balance_credits:1000,can_run:true,billable_duration_us:5000000}});
+    if(path.startsWith("/api/v1/generation-intents/"))return r.fulfill({status:404,json:{error:"not found"}});
+    if(path==="/api/v1/generate/video"&&r.request().method()==="POST"){const body=r.request().postDataJSON();submitted.push(body);return r.fulfill({status:202,json:{id:997,model:model.key,gen_type:"video",status:"pending",native_generation:true,prompt:body.prompt}});}
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:/Оживить фото/}).first().click();await page.getByRole("button",{name:"Фото",exact:true}).click();
+  const panel=page.getByLabel("Референсы MAX",{exact:true}),photoInput=panel.getByLabel("Загрузить фото MAX");
+  await expect(photoInput).toBeEnabled();await expect(panel.getByLabel("Загрузить аудио MAX")).toHaveCount(0);
+  await photoInput.setInputFiles({name:"ref.png",mimeType:"image/png",buffer:Buffer.from("synthetic photo")});
+  await expect(panel.getByText("@Image 1",{exact:true})).toBeVisible();await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Animate @Image 1");
+  await page.getByLabel("Видео со звуком").uncheck();
+  await expect(page.getByRole("group",{name:"Материалы Seedance 2.5"})).toHaveCount(0);
+  await page.getByRole("complementary").getByRole("button",{name:"Создать",exact:true}).click();
+  await expect(page.getByRole("button",{name:/Запустить за 35/})).toBeVisible();expect(submitted).toHaveLength(0);
+  await page.getByRole("button",{name:/Запустить за 35/}).click();await expect.poll(()=>submitted.length).toBe(1);
+  expect(uploads).toEqual(["image/png"]);expect(legacy).toEqual([]);expect(submitted[0]).toMatchObject({model:model.key,mode:"image",duration:5,aspect_ratio:"16:9",reference_ids:[photo],prompt:"Animate @Image 1",generate_audio:false,quoted_minor:3500});
+  expect(submitted[0]).not.toHaveProperty("audio_ids");expect(submitted[0]).not.toHaveProperty("omni_reference_task_type");
+});

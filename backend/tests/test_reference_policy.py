@@ -25,8 +25,8 @@ def test_contract_stage_upgrade_preserves_prices_and_stays_disabled(tmp_path):
     with pytest.raises(CatalogDenied):upgrade_local_references(store,2)
     with store.transaction() as s:rev=s.get(CatalogModel,WAN_KEYS[0]).revision
     catalog.change_price(uid,WAN_KEYS[0],PriceChange(expected_revision=rev,credits_minor=225,resolution_price_minor={'480p':225,'720p':425,'1080p':625}))
-    assert upgrade_local_references(store,1)=={'upgraded':3,'unchanged':0,'enabled':0}
-    assert upgrade_local_references(store,1)=={'upgraded':0,'unchanged':3,'enabled':0}
+    assert upgrade_local_references(store,1)=={'upgraded':5,'unchanged':0,'enabled':0}
+    assert upgrade_local_references(store,1)=={'upgraded':0,'unchanged':5,'enabled':0}
     assert ModelRegistry(store).stage_local(1)['unchanged']==19
     with store.transaction() as s:
         row=s.get(CatalogModel,WAN_KEYS[0]);assert row.revision==rev+2 and row.contract['generation']['resolution_price_minor']['720p']==425
@@ -95,3 +95,41 @@ def test_transport_only_durations_and_dependencies_are_exact():
     check(kling,[ft('video',30_000_000)])
     for refs in ([ft('video',2_999_999)],[ft('video',15_000_000),ft('video',15_000_001)],[ft('video',3_000_000),ft('audio',3_000_000)]):
         with pytest.raises(ValueError):check(kling,refs)
+
+
+def test_seedance_image_only_revisions_exact_default_seconds_and_preflight(tmp_path):
+    from apix_max.omni_candidates import SEEDANCE_KEYS,SEEDANCE_GATEWAY_COMMIT
+    from apix_max.generation_runtime import route_registry
+    store=Store('sqlite:///'+str(tmp_path/'seedance.db'));store.initialize_local_schema();catalog=Catalog(store);catalog.seed()
+    with store.transaction() as s:uid=store.get_or_create(s,Identity(1,'QA','',None,'ru')).id
+    catalog.grant_local_admin(1);ModelRegistry(store).stage_local(1);upgrade_local_references(store,1)
+    with store.transaction() as s:
+        for k in SEEDANCE_KEYS:
+            row=s.get(CatalogModel,k);assert row.contract['candidate_evidence']['gateway_contract_commit']==SEEDANCE_GATEWAY_COMMIT
+            row.enabled=True # synthetic only
+    media=MediaStore(store);svc=GenerationService(store,enabled=True)
+    photo=media.create_reference(uid,Output(PNG,'x.png','image/png'))['id']
+    audio=media.create_reference(uid,Output(audio_bytes(),'voice.wav','audio/wav'))['id'];video=media.create_reference(uid,Output(b'invalid','video.mp4','video/mp4'))['id']
+    for key,cap in zip(SEEDANCE_KEYS,(9,30)):
+        _,spec,route=advanced_candidates()[key];assert route_registry()[key,route.version]==route
+        p=GenerationInput(model=key,mode='image',prompt=f'Animate @Image {cap}',duration=5,aspect_ratio='16:9',resolution='720p',reference_ids=[photo]*cap,
+            generate_audio=False if key==SEEDANCE_KEYS[1] else None)
+        q=svc.quote(uid,'video',p);assert q.cost_minor==spec.resolution_price_minor['720p']*5 and q.billable_duration_us==5_000_000
+        assert svc.quote(uid,'video',p.model_copy(update={'mode':'text','reference_ids':[],'prompt':'Synthetic'})).cost_minor==q.cost_minor
+        for changes in ({'reference_ids':[photo]*(cap+1)},{'reference_ids':[photo,audio]},{'reference_ids':[photo,video]},{'aspect_ratio':'adaptive'},{'duration':3},{'resolution':'4k'}):
+            with pytest.raises(GenerationError):svc.quote(uid,'video',p.model_copy(update=changes))
+        calls=[];uploads=[];posts=[]
+        def upstream(req):
+            calls.append(req.url.path)
+            if req.url.path=='/v1/media/uploads':return httpx.Response(200,json=make_ticket(len(calls)))
+            posts.append(json.loads(req.content));return httpx.Response(202,json={'request_id':str(uuid4())})
+        def storage(req):uploads.append(req.content);return httpx.Response(200)
+        with httpx.Client(transport=httpx.MockTransport(upstream)) as client,httpx.Client(transport=httpx.MockTransport(storage)) as raw:
+            adapter=NeironychAdapter(client,'synthetic',{key:route},media,enabled=True,upload_transport=UploadTicketTransport(raw,{'upload.example.test','media.example.test'}))
+            payload={**p.model_dump(),'provider_route_version':route.version,'billable_duration_us':5_000_000}
+            for bad in ({'reference_ids':[photo]*(cap+1)},{'reference_ids':[photo,audio]},{'aspect_ratio':'adaptive'},{'duration':3},{'resolution':'4k'},{'prompt':f'@Image {cap+1}'}):
+                assert adapter.submit(request_key=str(uuid4()),actor_id=uid,kind='video',payload={**payload,**bad}).state=='rejected'
+            assert not calls and not uploads
+            assert adapter.submit(request_key=str(uuid4()),actor_id=uid,kind='video',payload=payload).state=='accepted'
+            assert len(uploads)==cap and all(x==PNG for x in uploads) and len(posts[0]['reference_images'])==cap
+            assert not {'reference_videos','reference_audios','draft','omni_reference_task_type'}.intersection(posts[0])

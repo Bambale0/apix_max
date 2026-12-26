@@ -129,3 +129,14 @@ test("native typed Wan and Kling keep exact numbered owned references and billed
  const store=fixture().deps.storage;assert.equal(hasDraftInput({...draft,prompt:""}),true);saveUserDrafts(store,7,{video:draft});
  assert.deepEqual(readUserDrafts(store,7).video?.typedVideoRefs,draft.typedVideoRefs);assert.deepEqual(readUserDrafts(store,8),{});
 });
+
+test("Seedance typed editor retains all 30 source photo slots, not legacy inputs",async()=>{
+ const {decodeTypedRefs,typedReferenceIssue}=await import("../../src/lib/typed-video-references.ts");
+ const {nativeInput}=await import("../../src/lib/max-generation.ts");
+ const photo="/api/v1/media/"+key,refs={image:Array(30).fill(photo),audio:[]};
+ assert.deepEqual(decodeTypedRefs(refs),refs);assert.equal(decodeTypedRefs({...refs,image:Array(31).fill(photo)}),null);
+ const draft={kind:"video",model:"bytedance/seedance-2-5",prompt:"Animate @Image 30",promptId:null,mode:"image",referenceUrls:[],videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seed:null,grokMode:"normal",wanAudio:false,wanNsfwChecker:true,taskCount:1,duration:5,aspectRatio:"16:9",resolution:"720p",quality:"basic",count:1,typedVideoRefs:refs} as import("../../src/lib/types.ts").GenerationDraft;
+ const model={key:draft.model,display_name:"Seedance",credits:7,native_generation:true,native_omni:true,native_typed_references:true,require_billed_duration:true,modes:["text","image"],reference_limits:{image:30},resolution_options:["720p"],duration_options:[5],aspect_ratios:["16:9"],max_refs:30,generate_audio_option:true};
+ assert.equal(typedReferenceIssue(draft,model),null);assert.equal(nativeInput("video",draft,model,"https://app.example").reference_ids.length,30);
+ assert.throws(()=>nativeInput("video",{...draft,seedanceControlIds:["__apix_seedance25:duration=-1"]},model,"https://app.example"));
+});

@@ -19,7 +19,7 @@ PNG=b'\x89PNG\r\n\x1a\nsynthetic'
 
 def test_configuration_exact_versions_no_unknown_or_active_override(monkeypatch,capsys):
     from apix_max import generation_worker
-    registry=route_registry();assert len(registry)==30
+    registry=route_registry();assert len(registry)==32
     v=next(v for k,v in registry if k=='muse-image-2');base=f'muse-image-2@{v}'
     assert not GenerationRuntime.from_env({}).live_dispatch
     env={'MAX_GENERATION_NEIRONYCH_ROUTE_ALLOWLIST':base,'MAX_GENERATION_NEIRONYCH_REVIEWED':'1',

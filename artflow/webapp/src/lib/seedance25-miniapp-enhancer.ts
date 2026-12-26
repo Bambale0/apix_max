@@ -91,7 +91,8 @@ function selectedModelSelect(): HTMLSelectElement | null {
 }
 
 function isSeedance25Selected(): boolean {
-  return selectedModelSelect()?.value === MODEL_KEY;
+  const select=selectedModelSelect();
+  return select?.value === MODEL_KEY && select.selectedOptions[0]?.dataset.nativeGeneration!=="true";
 }
 
 function parameterGroup(root: HTMLElement, title: string): HTMLElement | null {
