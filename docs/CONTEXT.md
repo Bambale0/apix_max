@@ -147,3 +147,11 @@ root/remixer/debit cutoff and hash of the wallet prefix. No backfill on
 idempotent replay, no claim from partial/bonus/ambiguous funding. Read-only
 operations rechecks current capture, prefix and refund/dispute evidence;
 returns candidate/review only, never payout authorization or live reward.
+
+### Read-only finance administration
+Separate default-off finance role and native 1/7/30 calendar-day MSK report.
+Exact paid invoice + original wallet credit; confirmed refund deltas by
+receipt date; current unresolved cohort counts separate. Exact integer
+minor-unit strings, captured generation credits are not rubles, supplier
+profit unavailable. No provider requests, user identities, manual/bonus/
+exchange revenue, or financial action. Bounded consistent snapshots.

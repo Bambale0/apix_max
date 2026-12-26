@@ -38,6 +38,7 @@ from .user_admin import UserAdmin,UserAdminDenied,UserAdminMissing,UserAdminConf
 from .operations_admin import OperationsAdmin,OperationsDenied,OperationsConflict
 from .manual_credit import ManualCredit,ManualPreview,ManualConfirm,ManualDenied,ManualConflict,ManualMissing
 from .funding_audit import FundingAudit
+from .finance_admin import FinanceAdmin,FinanceDenied,FinanceConflict
 from .db import Store, User, MediaObject, profile
 
 
@@ -66,7 +67,7 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None) -> FastAPI:
     if manual_credit_test_enabled and (settings is None or store is None):raise ValueError("Manual credit requires explicit synthetic test settings/store")
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
@@ -75,6 +76,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     manual_credit=ManualCredit(store,enabled=manual_credit_test_enabled)
     user_admin=UserAdmin(store,enabled=(os.environ.get("MAX_USER_ADMIN_ENABLED")=="1") if user_admin_enabled is None else user_admin_enabled)
     operations=OperationsAdmin(store,enabled=(os.environ.get("MAX_OPERATIONS_ADMIN_ENABLED")=="1") if operations_admin_enabled is None else operations_admin_enabled)
+    finance=FinanceAdmin(store,enabled=(os.environ.get("MAX_FINANCE_ADMIN_ENABLED")=="1") if finance_admin_enabled is None else finance_admin_enabled)
     wallet = Wallet(store)
     if referrals_enabled is None:referrals_enabled=os.environ.get("MAX_REFERRAL_ATTRIBUTION_ENABLED")=="1"
     if referral_commissions_enabled is None:
@@ -169,7 +171,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/me")
     def me(user: User = Depends(current_user)):
-        return {**profile(user),"user_admin":user_admin.granted(user.id),"operations_admin":operations.granted(user.id),"manual_credit_admin":manual_credit.granted(user.id),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id),"referral_risk_reviewer":risk_service.granted(user.id)}
+        return {**profile(user),"user_admin":user_admin.granted(user.id),"operations_admin":operations.granted(user.id),"finance_admin":finance.granted(user.id),"manual_credit_admin":manual_credit.granted(user.id),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id),"referral_risk_reviewer":risk_service.granted(user.id)}
 
     def user_admin_call(fn,*args):
         try:return fn(*args)
@@ -202,6 +204,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     @app.get("/api/v1/max-admin/manual-credits")
     def manual_history(limit:int=Query(default=50,ge=1,le=100),user:User=Depends(current_user)):
         return manual_call(manual_credit.history,user.id,limit)
+
+    @app.get("/api/v1/max-admin/finance")
+    def admin_finance(days:int=Query(default=1,ge=1,le=30),user:User=Depends(current_user)):
+        try:return finance.report(user.id,days)
+        except FinanceDenied as exc:raise HTTPException(403,str(exc)) from None
+        except FinanceConflict as exc:raise HTTPException(422,str(exc)) from None
 
     @app.get("/api/v1/max-admin/operations/overview")
     def admin_operations_overview(user:User=Depends(current_user)):

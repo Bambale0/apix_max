@@ -30,6 +30,7 @@ export interface UserProfile {
   user_admin?:boolean;
   operations_admin?:boolean;
   manual_credit_admin?:boolean;
+  finance_admin?:boolean;
   credit_debt_minor?: number;
   native_referrals_enabled?:boolean;
   referral_admin?:boolean;
