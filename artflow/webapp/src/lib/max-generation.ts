@@ -46,6 +46,7 @@ export function nativeVideoDisplayQuote(input:NativeInput,quote:NativeQuote,mode
   const us=quote.billable_duration_us;
   if(model.native_omni&&(!Number.isSafeInteger(us)||Number(us)<output*1_000_000))
     throw new Error("Сервер не подтвердил тарифицируемую длительность.");
+  if(model.require_billed_duration&&!model.native_omni&&us!==output*1_000_000)throw new Error("Сервер не подтвердил точную длительность.");
   const billable=us==null?output:us/1_000_000;
   return {...quote,output_seconds:input.duration??null,reference_seconds:us==null?0:(us-output*1_000_000)/1_000_000,billable_seconds:billable};
 }
@@ -57,7 +58,10 @@ export function nativeInput(kind:"image"|"video",draft:GenerationDraft,model:Mod
     if(draft.taskCount>1)throw new Error("Пакетный запуск отдельных задач пока не подключён к MAX.");
     return nativeHappyWanInput(draft.happywan??nativeHappyWanDefaults(model),draft.prompt,model,origin);
   }
-  if(draft.videoUrl||draft.audioIds.length||draft.characterIds.length||draft.seedanceControlIds?.length||draft.seedanceVideoRefs?.length||draft.seed!==null||draft.grokMode!=="normal"||draft.wanFirstFrameUrl||draft.wanLastFrameUrl||draft.wanReferenceAudioUrls?.length||draft.wanReferenceVideoUrls?.length||draft.wanReferenceFileUrls?.length||draft.wanReferenceLinkUrls?.length||draft.wanAudio===false||draft.wanNsfwChecker===false)
+  const audioControl=kind==="video"&&model.generate_audio_option===true;
+  const kling=draft.kling4;
+  if(kling&&(kling.image_urls?.length||kling.video_urls?.length||kling.elements?.length||kling.voices?.length||kling.first_frame_url||kling.last_frame_url||kling.keyframe_urls?.length||kling.keep_original_sound))throw new Error("Именованные материалы пока не подключены к MAX. Материалы сохранены.");
+  if(draft.videoUrl||draft.audioIds.length||draft.characterIds.length||draft.seedanceControlIds?.length||draft.seedanceVideoRefs?.length||draft.seed!==null||draft.grokMode!=="normal"||draft.wanFirstFrameUrl||draft.wanLastFrameUrl||draft.wanReferenceAudioUrls?.length||draft.wanReferenceVideoUrls?.length||draft.wanReferenceFileUrls?.length||draft.wanReferenceLinkUrls?.length||(draft.wanAudio===false&&!audioControl)||draft.wanNsfwChecker===false)
     throw new Error("Расширенные параметры этой модели пока не подключены к MAX. Материалы сохранены.");
   if(draft.taskCount>1)throw new Error("Пакетный запуск отдельных задач пока не подключён к MAX.");
   const refs=draft.referenceUrls.map(url=>{const id=privateMediaId(url,origin);if(!id)throw new Error("Загрузите референс с устройства в MAX.");return id;});
@@ -66,10 +70,12 @@ export function nativeInput(kind:"image"|"video",draft:GenerationDraft,model:Mod
   if(kind==="video"&&draft.mode!==mode)throw new Error("Выбранный режим и референсы не совпадают.");
   const input:NativeInput={model:model.key,prompt:draft.prompt.trim(),mode,count:kind==="image"?draft.count:1,reference_ids:refs};
   if(!input.prompt)throw new Error("Введите промпт.");
+  if(model.max_prompt&&input.prompt.length>model.max_prompt)throw new Error("Промпт слишком длинный.");
   if(model.aspect_ratios?.length)input.aspect_ratio=draft.aspectRatio;
   if(model.quality_options?.length)input.quality=draft.quality;
   if(model.resolution_options?.length)input.resolution=draft.resolution;
   if(kind==="video"&&model.duration_options?.length)input.duration=draft.duration;
+  if(audioControl)input.generate_audio=draft.wanAudio!==false;
   return input;
 }
 

@@ -23,3 +23,38 @@ Pinned SDK `POST /v1/media/uploads` ticket plus original-byte storage PUT with e
 Source APIX commit c310c499d9a5717c71b58d4edd941d07503c667f: assistant and photo → prompt do not debit credits; video → prompt uses the 3-credit catalog entry `llm.video-prompt`. The separate MAX candidate keys preserve these semantics without copying accounts, data or credentials. Sponsored operations require explicit per-account and global daily admission limits (UTC); every admitted attempt, including an unknown result, consumes the quota, without creating zero-amount wallet entries. A separate local catalog admin can stage disabled candidates with `stage-local-text-contracts --max-user-id ... --sponsored-actor-limit ... --sponsored-global-limit ...`. No provider is registered by staging.
 
 Pinned SDK d27b658 lists qwen4-max token rates (108.65 RUB / 1M input, 325.93 RUB / 1M output). The text route uses the chat-completions shape, bounded output and history. Image bytes stay private, provided inline using image_url data URI; video is sampled locally into up to eight 640px timestamped JPEG frames (no audio and no direct video_url contract assumed). This is an analysis derivative; saved original bytes remain unchanged. Current dev store limit is 20 MiB, unlike source video analysis's 100 MiB; production storage/ingress, visual coverage for long clips, provider entitlements, sponsored budget and billing finality need review before enabling. No live paid call was performed. Native client wiring follows separately.
+
+## Expanded offline model registry
+Pinned SDK d27b65889075fec36cf87f657bd9e6fa2710378f data/models.json and
+openapi/neironych-api.json; source c310c499d9a5717c71b58d4edd941d07503c667f
+catalog and source contracts artflow/api/wan30_contract.py,
+artflow/api/kling4_contract.py and artflow/api/minimax_h3_adapter.py.
+Nine additional mode-specific candidates (19 total, 43 exact tier
+evidence records), still disabled:
+- Seedream 5.0 Pro text and edit separately (source basic/high, 2 credits
+  each, 1K/2K SDK, exact 11 ratios, one output, edit up to 8 ordered photos
+  and 48 MiB with multipart schema). No silent text/edit price sharing.
+- GPT Image 2 text and edit separately: conservative 1K 1024x1024 model
+  example, one result and at most one edit reference. GPT Image 2.5
+  Sunburst text exact SDK 3840x2160 high 4K example. Backend sends explicit
+  size matrix, not a guessed resolution/quality string; other sizes/modes
+  stay closed. Source flat 1.5 credits, upstream cost evidence separately.
+- Wan 3/Prime text only, exact resolution tiers and duration intersections
+  (2–30 / 4–30 sec), source 4500 character max. Base Wan supports generated
+  audio control, Prime does not. No unverified aspect ratio for base Wan;
+  Prime 16:9/1:1/9:16. No assumed video-reference or edit billing.
+- MiniMax H3 text 4–15 seconds, source 768P/2K mapped to pinned 768p/2k,
+  example 16:9. Reference/keyframe contracts not staged.
+- Kling 4 reference variant text mode (source permits no material text),
+  3–30 seconds, 720p/1080p exact default rates, source max 8000 and no
+  dangling @materials. Require exact confirmed usage.billed_seconds vs
+  admitted integer microseconds before content download/capture; unknown
+  mismatch holds the job. No claim for advanced voices/elements/keyframes,
+  video-input rate or billing yet.
+Native Mini App uses actual native options and native quote/confirm rather
+than legacy Wan quote or Kling material editor on these text-only contracts;
+preserves/rejects unsupported previous draft materials, and only sends
+declared audio control. Slider retains each allowed duration with sparse
+visible ticks. All candidate routes are offline staged, activation remains
+blocked pending entitlement, paid contract/finality review, source option
+parity and real device verification. No upstream paid requests.

@@ -37,6 +37,10 @@ class Route:
     require_billed_duration:bool=False
     generate_audio_option:bool=False
     vision_mode:Literal['image','video_frames']|None=None
+    allowed_modes:tuple[str,...]=()
+    image_size_matrix:dict[str,dict[str,str]]|None=None
+    image_quality_value:str|None=None
+    reject_reference_markers:bool=False
 
     def __post_init__(self):
         if not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',self.version):raise ValueError('Invalid route version')
@@ -46,6 +50,12 @@ class Route:
         if not set(self.allowed_options)<=legal[self.endpoint]:raise ValueError('Invalid route options')
         if self.endpoint in ('chat','responses') and (type(self.max_output_tokens) is not int or not 1<=self.max_output_tokens<=8192):raise ValueError('Explicit text output limit required')
         if self.image_edits and self.endpoint!='image':raise ValueError('Invalid edit route')
+        legal_modes=('text','image','video','audio') if self.omni_refs else ('image',) if self.vision_mode=='image' else ('video',) if self.vision_mode=='video_frames' else ('text','image') if self.image_edits else ('text',)
+        if self.allowed_modes and (not set(self.allowed_modes)<=set(legal_modes) or len(self.allowed_modes)!=len(set(self.allowed_modes))):raise ValueError('Invalid mode mapping')
+        if self.image_size_matrix is not None:
+            if self.endpoint!='image' or self.quality_as_resolution or not {'quality','aspect_ratio'}<=set(self.allowed_options) or not self.image_size_matrix:raise ValueError('Invalid size route')
+            if any(k not in ('1K','2K','4K') or not ratios or any(not re.fullmatch(r'[1-9][0-9]{0,3}x[1-9][0-9]{0,3}',v) for v in ratios.values()) for k,ratios in self.image_size_matrix.items()):raise ValueError('Invalid size matrix')
+        if self.image_quality_value is not None and (not self.image_size_matrix or self.image_quality_value not in ('high','medium','low')):raise ValueError('Invalid fixed image quality')
         if self.quality_as_resolution and (self.endpoint!='image' or 'quality' not in self.allowed_options or 'resolution' in self.allowed_options):raise ValueError('Invalid resolution mapping')
         if (self.omni_refs or self.require_billed_duration or self.generate_audio_option) and self.endpoint!='video':raise ValueError('Invalid reference route')
         if self.vision_mode is not None and (self.kind!='analysis' or self.endpoint!='chat'):raise ValueError('Invalid vision route')
@@ -104,7 +114,9 @@ class NeironychAdapter:
 
     def _prepare(self,route,kind,payload,actor_id):
         if payload.get('provider_route_version')!=route.version:raise ValueError('Route version not confirmed')
-        if kind!=route.kind or payload.get('mode') not in (('text','image','video','audio') if route.omni_refs else ('image',) if route.vision_mode=='image' else ('video',) if route.vision_mode=='video_frames' else ('text','image')):raise ValueError('Unsupported route')
+        modes=route.allowed_modes or (('text','image','video','audio') if route.omni_refs else ('image',) if route.vision_mode=='image' else ('video',) if route.vision_mode=='video_frames' else ('text','image'))
+        if kind!=route.kind or payload.get('mode') not in modes:raise ValueError('Unsupported route')
+        if route.reject_reference_markers and '@' in payload['prompt']:raise ValueError('Reference marker without supported material')
         refs=payload.get('reference_ids') or []
         if refs and not (route.image_edits or route.omni_refs or route.vision_mode):raise ValueError('Reference route pending')
         if not refs and payload.get('mode')!='text':raise ValueError('Missing reference')
@@ -115,6 +127,11 @@ class NeironychAdapter:
                 if field not in route.allowed_options:raise ValueError('Unverified option')
                 if field=='quality' and route.quality_as_resolution:body['resolution']=value.lower()
                 else:body[field]=value
+        if route.image_size_matrix is not None:
+            size=route.image_size_matrix.get(body.pop('quality',None),{}).get(body.pop('aspect_ratio',None))
+            if not size:raise ValueError('Unverified image size combination')
+            body['size']=size
+            if route.image_quality_value:body['quality']=route.image_quality_value
         if route.fixed_resolution is not None:
             if body.get('resolution',route.fixed_resolution).lower()!=route.fixed_resolution.lower():raise ValueError('Wrong resolution tariff')
             body['resolution']=route.fixed_resolution

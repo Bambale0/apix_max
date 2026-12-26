@@ -211,11 +211,12 @@ function GenerationScreen({
     grokTextModel && grokImageModel &&
     (selectedModel?.key === GROK_TEXT_VIDEO_MODEL || selectedModel?.key === GROK_IMAGE_VIDEO_MODEL),
   );
-  const kling4Selected = isKling4(selectedModel?.key || "");
+  const kling4Selected = !selectedModel?.native_generation && isKling4(selectedModel?.key || "");
   const happyWanSelected = selectedModel?.key === HAPPYWAN;
   const nativeHappyWan = happyWanSelected && selectedModel?.native_generation ? selectedModel : undefined;
   const happyWan = draft.happywan || (nativeHappyWan ? nativeHappyWanDefaults(nativeHappyWan) : defaultHappyWan());
-  const isWan30 = kind === "video" && WAN30_MODELS.has(selectedModel?.key || "");
+  const isWan30 = kind === "video" && !selectedModel?.native_generation && WAN30_MODELS.has(selectedModel?.key || "");
+  const nativeAudioControl = kind === "video" && !happyWanSelected && selectedModel?.native_generation && selectedModel.generate_audio_option;
   const [wanQuote, setWanQuote] = useState<{
     key: string;
     credits?: number;
@@ -285,7 +286,7 @@ function GenerationScreen({
     draft.videoUrl || draft.audioIds.some(item => item.startsWith("__apix_seedance25:video_ref="))
     || (draft.model.startsWith("minimax-h3/") && draft.characterIds.length),
   );
-  const maxRefs = preserveMedia ? mediaInspection.maxReferences ?? 0 : Math.max(1, Number(selectedModel?.max_refs || 1));
+  const maxRefs = selectedModel?.native_generation ? Math.max(0, Number(selectedModel.max_refs ?? 0)) : preserveMedia ? mediaInspection.maxReferences ?? 0 : Math.max(1, Number(selectedModel?.max_refs || 1));
   const maxAudioIds = Math.max(0, Number(selectedModel?.max_audio_ids || 0));
   const maxCharacterIds = Math.max(0, Number(selectedModel?.max_character_ids || 0));
   const refsRequired = kind === "motion" || Boolean(selectedModel?.requires_reference_images) || Boolean(selectedModel && !modelSupports(selectedModel, "text") && modelSupports(selectedModel, "image"));
@@ -293,7 +294,7 @@ function GenerationScreen({
   const tooManyRefs = draft.referenceUrls.length > maxRefs;
   const missingVideo = !kling4Selected && ((Boolean(selectedModel?.requires_video_input) || draft.mode === "video" || kind === "motion") && !draft.videoUrl);
   const missingPrompt = !draft.prompt.trim() && !draft.promptId && !selectedModel?.key.startsWith("higgsfield/genjutsu/");
-  const promptLimit = promptMaxLength(kind, selectedModel?.key);
+  const promptLimit = selectedModel?.native_generation&&selectedModel.max_prompt?selectedModel.max_prompt:promptMaxLength(kind, selectedModel?.key);
   const maxPromptLength = happyWanSelected ? undefined : promptLimit;
   const happyPromptTooLong = happyWanSelected && !draft.promptId && happyWanPromptTooLong(draft.prompt);
   const insufficientCredits = !referenceVideoPricePending && estimate > Number(user.credits || 0);
@@ -364,7 +365,7 @@ function GenerationScreen({
   const disabled = submitting || mediaUploading || !selectedModel || missingPrompt || (happyWanSelected
     ? happyPromptTooLong || missingHappyWanAssets || !happyQuote?.quote || happyQuote.quote.can_run === false
     : missingReference || missingVideo || tooManyRefs || advancedInvalid || unsupportedSettings || !quoteReady || (preserveMedia && mediaInspection.issues.length > 0));
-  const showReferenceUploader = !happyWanSelected && !kling4Selected && (kind === "image" || draft.mode === "image" || kind === "motion" || (isWan30 && draft.mode === "video") || selectedModel?.key === SEEDANCE_25_MODEL || (preserveMedia && (allReferences.length > 0 || (mediaInspection.referenceInputsSupported && (selectedModel?.auto_route_by_inputs === true || modes.includes("multimodal"))))));
+  const showReferenceUploader = !happyWanSelected && !kling4Selected && (!selectedModel?.native_generation || maxRefs>0 || allReferences.length>0 || draft.referenceUrls.length>0) && (kind === "image" || draft.mode === "image" || kind === "motion" || (isWan30 && draft.mode === "video") || selectedModel?.key === SEEDANCE_25_MODEL || (preserveMedia && (allReferences.length > 0 || (mediaInspection.referenceInputsSupported && (selectedModel?.auto_route_by_inputs === true || modes.includes("multimodal"))))));
   const showVideoUploader = !happyWanSelected && !kling4Selected && (draft.mode === "video" || kind === "motion" || Boolean(selectedModel?.supports_video_input && !isWan30) || (preserveMedia && Boolean(draft.videoUrl)));
   const remainingRefs = Math.max(0, maxRefs - draft.referenceUrls.length);
 
@@ -685,6 +686,7 @@ function GenerationScreen({
                 {!selectedModel?.duration_from_source && durations.length ? (() => {
                   const durationIndex = Math.max(0, durations.indexOf(draft.duration));
                   const selectedDuration = isWan30 && !durations.includes(draft.duration) ? draft.duration : durations[durationIndex] ?? draft.duration;
+                  const visibleDurations=durations.length>10?durations.filter(n=>n===durations[0]||n===durations[durations.length-1]||n%5===0||n===selectedDuration):durations;
                   return (
                     <div className="apix-parameter-group grid min-w-0 gap-1.5">
                       <div className="flex items-center justify-between gap-2">
@@ -707,7 +709,7 @@ function GenerationScreen({
                         }}
                       />
                       <div className="creation-duration-options flex items-center justify-between gap-1 text-[10px] text-muted-foreground">
-                        {durations.map((duration) => (
+                        {visibleDurations.map((duration) => (
                           <button
                             key={duration}
                             type="button"
@@ -755,6 +757,9 @@ function GenerationScreen({
                   </label>
                 ) : null}
 
+                {nativeAudioControl?<label className="flex items-center gap-2 text-xs">
+                  <input type="checkbox" checked={draft.wanAudio!==false} onChange={event=>onChange({wanAudio:event.target.checked})}/> Видео со звуком
+                </label>:null}
                 {isWan30 ? (
                   <details className="apix-help rounded-xl border border-border/70 bg-muted/20 px-3 py-2">
                     <summary className="cursor-pointer text-xs font-semibold">Ещё настройки (необязательно)</summary>

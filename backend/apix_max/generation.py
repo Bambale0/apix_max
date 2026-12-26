@@ -37,6 +37,8 @@ class VerifiedModel(BaseModel):
     max_refs: int = Field(ge=0,le=50,strict=True)
     reference_kinds: list[Literal['image','video','audio','file']]
     generate_audio_option: bool = False
+    require_billed_duration: bool = False
+    reject_reference_markers: bool = False
     sponsored_actor_limit: int = Field(default=0,ge=0,le=100,strict=True)
     sponsored_global_limit: int = Field(default=0,ge=0,le=10000,strict=True)
     reference_limits: dict[str,StrictInt] = Field(default_factory=dict)
@@ -55,6 +57,7 @@ class VerifiedModel(BaseModel):
         if bool(self.sponsored_actor_limit)!=bool(self.sponsored_global_limit) or self.sponsored_actor_limit>self.sponsored_global_limit:raise ValueError('Invalid sponsored quota')
         if any(k not in self.reference_kinds or not 1<=v<=self.max_refs for k,v in self.reference_limits.items()):raise ValueError('Invalid reference limits')
         if self.pricing=='per_second_with_video_refs' and ('video' not in self.reference_kinds or not self.duration):raise ValueError('Video duration contract required')
+        if self.require_billed_duration and (self.pricing not in ('per_second','per_second_with_video_refs') or not self.duration):raise ValueError('Explicit duration proof requires a timed price')
         if self.quality_price_minor and self.resolution_price_minor:
             raise ValueError('Ambiguous price dimensions')
         for prices,options in ((self.quality_price_minor,self.quality),(self.resolution_price_minor,self.resolution)):
@@ -125,6 +128,7 @@ class GenerationService:
         if not params.prompt.strip(): raise GenerationError('Введите промпт')
         if params.conversation is not None and (kind!='assistant' or len(params.prompt)+sum(len(t.content) for t in params.conversation)>20000):raise GenerationError('Недопустимый контекст диалога')
         if len(params.prompt)>config.get('max_prompt',0): raise GenerationError('Промпт слишком длинный')
+        if config['reject_reference_markers'] and '@' in params.prompt:raise GenerationError('Промпт содержит ссылку на недоступный материал')
         if params.generate_audio is not None and not config['generate_audio_option']:raise GenerationError('Управление звуком не поддерживается')
         for name,value in [('aspect_ratio',params.aspect_ratio),('quality',params.quality),('resolution',params.resolution),('duration',params.duration)]:
             choices=config.get(name,[])
@@ -168,7 +172,9 @@ class GenerationService:
             except ValueError as exc: raise GenerationDisabled('Стоимость неизвестна') from exc
         billable_us=None
         if config.get('pricing')=='fixed': cost=unit*params.count
-        elif config.get('pricing')=='per_second' and params.duration: cost=unit*params.duration*params.count
+        elif config.get('pricing')=='per_second' and params.duration:
+            cost=unit*params.duration*params.count
+            if config['require_billed_duration']:billable_us=params.duration*1_000_000*params.count
         elif config.get('pricing')=='per_second_with_video_refs' and params.duration:
             billable_us=params.duration*1_000_000+extra_us
             cost=(unit*billable_us*params.count+999999)//1000000

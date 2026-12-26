@@ -28,6 +28,10 @@ def load_candidates():
         if row['status']!='offline_candidate':raise ValueError('Candidate activation is prohibited')
         spec=VerifiedModel.model_validate({**row['generation'],'provider_route_version':row['version']})
         route=Route(row['upstream_model'],row['kind'],row['endpoint'],version=row['version'],**row['route'])
+        if route.allowed_modes and set(route.allowed_modes)!=set(spec.modes):raise ValueError('Model/route modes differ')
+        if route.image_size_matrix is not None and (set(route.image_size_matrix)!=set(spec.quality) or any(set(ratios)!=set(spec.aspect_ratio) for ratios in route.image_size_matrix.values())):raise ValueError('Incomplete documented size matrix')
+        if spec.reject_reference_markers!=route.reject_reference_markers:raise ValueError('Reference marker policy mismatch')
+        if spec.require_billed_duration and not route.require_billed_duration:raise ValueError('Missing billed-duration transport proof')
         prices=spec.quality_price_minor or spec.resolution_price_minor
         if set(prices)!=set(row['evidence']):raise ValueError('Missing source tier evidence')
         for tier,evidence in row['evidence'].items():
