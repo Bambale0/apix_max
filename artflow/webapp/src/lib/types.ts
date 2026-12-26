@@ -27,6 +27,7 @@ export type GenerationStatus = "pending" | "processing" | "done" | "failed" | st
 export type AppLanguage = "ru" | "en";
 
 export interface UserProfile {
+  user_admin?:boolean;
   credit_debt_minor?: number;
   native_referrals_enabled?:boolean;
   referral_admin?:boolean;
