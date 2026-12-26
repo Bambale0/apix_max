@@ -403,3 +403,59 @@ def test_wan27_text_integer_duration_ratio_and_exact_receipt(setup,tmp_path):
     assert MediaStore(store).get(uid,media_id,'result').data==mp4 and Wallet(store).balance(uid)==9000
     rt=KieRuntime.from_env({'MAX_GENERATION_KIE_ROUTE_ALLOWLIST':key+'@'+version,'MAX_GENERATION_KIE_RESULT_HOSTS':HOST,'MAX_GENERATION_KIE_REVIEWED':'1','MAX_GENERATION_KIE_DISPATCH_ENABLED':'1'})
     assert rt.scope==frozenset(scope) and not rt.live_dispatch
+
+
+@pytest.mark.parametrize('model_key,version,qualities,quality,retail,vendor',[
+    ('wan/2-7-image','kie-market-wan27-photo-text-v1',{'1K':150,'2K':200},'1K',150,19.2),
+    ('wan/2-7-image-pro','kie-market-wan27-photo-pro-text-v1',{'1K':150,'2K':200,'4K':250},'4K',250,48),
+])
+def test_wan27_variable_output_flat_source_task_and_exact_supplier_count(setup,model_key,version,qualities,quality,retail,vendor):
+    from apix_max.generation import GenerationError
+    store,uid,catalog=setup;scope={(model_key,'image',version)}
+    assert stage_local(store,1,key=model_key)=={'staged':1,'unchanged':0,'enabled':0}
+    assert stage_local(store,1,key=model_key)=={'staged':0,'unchanged':1,'enabled':0}
+    with store.transaction() as s:
+        row=s.get(CatalogModel,model_key);spec=row.contract['generation']
+        assert not row.enabled and spec['quality_price_minor']==qualities and spec['counts']==[1,2,4] and spec['task_price_for_counts']
+        row.enabled=True # synthetic only
+    public=next(m for m in store.catalog('image') if m['key']==model_key)
+    assert public['task_price_for_counts'] and public['price_per_output'] is False
+    service=GenerationService(store,enabled=True)
+    p=GenerationInput(model=model_key,prompt='Synthetic scene',count=4,aspect_ratio='8:1',quality=quality)
+    for count in (1,2,4):assert service.quote(uid,'image',p.model_copy(update={'count':count})).cost_minor==retail
+    for changes in ({'count':3},{'quality':'basic'},{'aspect_ratio':'auto'},{'mode':'image','reference_ids':['x']},{'prompt':'@Image 1'},{'prompt':'x'*5001}):
+        with pytest.raises(GenerationError):service.quote(uid,'image',p.model_copy(update=changes))
+    q=service.quote(uid,'image',p);request=SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor)
+    jid=service.submit(uid,'image',request)['id'];assert Wallet(store).balance(uid)==10000-retail
+    expected={'model':model_key,'input':{'prompt':p.prompt,'aspect_ratio':'8:1','resolution':quality,'n':4,'enable_sequential':False,'thinking_mode':False,'watermark':False,'seed':0}}
+    urls=['https://'+HOST+f'/result{i}.png' for i in range(4)]
+    calls=[];raw=[]
+    def data(**changes):return {'code':200,'data':{'taskId':TASK,'model':model_key,'state':'success','creditsConsumed':vendor,'param':json.dumps(expected),'resultJson':json.dumps({'resultUrls':urls}),**changes}}
+    result=[data()]
+    def api(req):
+        calls.append(req)
+        if req.method=='POST':assert json.loads(req.content)==expected;return httpx.Response(200,json={'code':200,'data':{'taskId':TASK}})
+        return httpx.Response(200,json=result[0])
+    def storage(req):assert 'authorization' not in req.headers;raw.append(str(req.url));return httpx.Response(200,content=PNG+str(len(raw)).encode())
+    with httpx.Client(transport=httpx.MockTransport(api)) as a,httpx.Client(transport=httpx.MockTransport(storage)) as b:
+        adapter=MarketAdapter(a,b,'synthetic',market_routes(),MediaStore(store),result_hosts={HOST},enabled=True)
+        payload={**p.model_dump(),'provider_route_version':version};op=str(uuid4())
+        for change in ({'count':3},{'quality':'basic'},{'aspect_ratio':'auto'},{'reference_ids':['x']},{'prompt':'@Image 1'},{'enable_sequential':True}):
+            assert adapter.submit(request_key=op,actor_id=uid,kind='image',payload={**payload,**change}).state=='rejected'
+        assert not calls
+        poll={'task_id':TASK,'request_key':op,'actor_id':uid,'payload':payload}
+        for change in ({'n':1},{'n':4.0},{'enable_sequential':True},{'thinking_mode':True},{'seed':42},{'watermark':0},{'nsfw_checker':False},{'input_urls':['https://external.test/ref.png']}):
+            result[0]=data(param=json.dumps({'model':model_key,'input':{**expected['input'],**change}}));assert adapter.poll(**poll).state=='unknown'
+        for bad in (data(creditsConsumed=vendor/4),data(resultJson=json.dumps({'resultUrls':urls[:3]})),data(resultJson=json.dumps({'resultUrls':[urls[0]]*4}))):
+            result[0]=bad;assert adapter.poll(**poll).state=='unknown'
+        assert not raw
+        result[0]=data()
+        assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        assert cycle_once(store,adapter,scope,recovery=True,now=datetime.now(timezone.utc)+timedelta(seconds=5))['polled_terminal']
+    assert raw==urls and sum(x.method=='POST' for x in calls)==1
+    with store.transaction() as s:
+        j=s.get(GenerationJob,jid);assert j.status=='done' and j.cost_minor==retail
+        mids=j.result['media_ids'];assert len(mids)==4 and len(set(mids))==4
+        reserve=s.scalar(select(WalletReservation).where(WalletReservation.operation_key==f'generation:{jid}'));assert reserve.status=='captured' and reserve.amount_minor==retail
+    assert [MediaStore(store).get(uid,mid,'result').data for mid in mids]==[PNG+str(i).encode() for i in range(1,5)]
+    assert Wallet(store).balance(uid)==10000-retail

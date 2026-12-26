@@ -94,6 +94,7 @@ export interface ModelInfo {
   counts?: number[];
   price_per_output?: boolean;
   fixed_bundle_outputs?: number|null;
+  task_price_for_counts?: boolean;
   repeat_max_refs?: number | null;
   submission_timeout_ms?: number | null;
   max_refs?: number;

@@ -691,6 +691,7 @@ function GenerationScreen({
                 ) : null}
 
                 {selectedModel?.fixed_bundle_outputs ? <p className="text-sm">{selectedModel.fixed_bundle_outputs} изображения за одну задачу</p> : null}
+                {selectedModel?.task_price_for_counts ? <p className="text-sm">Одна цена за задачу, независимо от количества изображений</p> : null}
                 {outputCounts.length > 1 ? (
                   <LabeledChips label="Результатов в задаче">
                     {outputCounts.map((count) => (

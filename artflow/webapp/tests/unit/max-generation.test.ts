@@ -193,3 +193,13 @@ test("Kling Turbo native single-photo recipe uses original framing and no audio 
  assert.throws(()=>nativeInput("video",{...draft,referenceUrls:[photo,photo]},model,"https://app.example"));
  assert.throws(()=>nativeInput("video",{...draft,wanAudio:false},model,"https://app.example"));
 });
+
+test("WAN variable output task uses source flat charge and rejects unsupported counts",async()=>{
+ const {nativeImageEstimateMinor}=await import("../../src/lib/max-generation.ts");
+ const m={key:"wan/2-7-image",display_name:"WAN",credits:1.5,modes:["text"],counts:[1,2,4],quality_prices:{"1K":1.5,"2K":2},task_price_for_counts:true,price_per_output:false};
+ assert.equal(nativeImageEstimateMinor(m,"1K",1),150);
+ assert.equal(nativeImageEstimateMinor(m,"1K",4),150);
+ assert.equal(nativeImageEstimateMinor(m,"2K",2),200);
+ assert.equal(nativeImageEstimateMinor(m,"1K",3),null);
+ assert.equal(nativeImageEstimateMinor({...m,price_per_output:true},"1K",4),null);
+});

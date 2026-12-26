@@ -4,7 +4,7 @@ from sqlalchemy import select
 from .catalog import CatalogDenied,CatalogConflict
 from .db import CatalogAdmin,CatalogModel,CatalogChange,User
 from .generation import VerifiedModel
-from .kie_market import market_routes,SEEDREAM_KEY,EDIT_KEY,GROK_TEXT_KEY,GROK_VIDEO_KEY,GROK_ANIMATE_KEY,KLING_TURBO_TEXT_KEY,KLING_TURBO_IMAGE_KEY,WAN27_TEXT_KEY,WAN27_IMAGE_KEY,MarketVideoRoute
+from .kie_market import market_routes,SEEDREAM_KEY,EDIT_KEY,GROK_TEXT_KEY,GROK_VIDEO_KEY,GROK_ANIMATE_KEY,KLING_TURBO_TEXT_KEY,KLING_TURBO_IMAGE_KEY,WAN27_TEXT_KEY,WAN27_IMAGE_KEY,WAN27_PHOTO_KEY,WAN27_PHOTO_PRO_KEY,MarketVideoRoute
 from .kie_upload import TOTAL_LIMIT
 from .model_registry import SOURCE_COMMIT
 from .wallet import validate_amount
@@ -17,7 +17,9 @@ def stage_local(store,max_user_id,*,key=SEEDREAM_KEY):
     if store.engine.dialect.name!='sqlite':raise CatalogDenied('Registry staging is local-only')
     route=market_routes()[key]
     if isinstance(route,MarketVideoRoute):return stage_video_local(store,max_user_id,key=key)
-    tiers={tier:key+suffix for tier,suffix in (('2K','__quality=basic'),('4K','__quality=high'))} if route.quality_map else {}
+    variable=bool(route.variable_counts)
+    counts=list(route.variable_counts or (route.output_count,))
+    tiers={tier:key+'__quality='+tier for tier,_ in route.quality_map} if variable else {tier:key+suffix for tier,suffix in (('2K','__quality=basic'),('4K','__quality=high'))} if route.quality_map else {}
     bundle=route.output_count if route.output_count>1 else None
     modes=['image'] if route.references else ['text']
     with store.transaction() as s:
@@ -29,7 +31,7 @@ def stage_local(store,max_user_id,*,key=SEEDREAM_KEY):
         mapping={'provider':'kie-market','upstream_model':route.upstream_model,'endpoint':'image','version':route.version}
         if old.get('provider')==mapping and old.get('candidate_evidence',{}).get('route_version')==route.version:
             current=VerifiedModel.model_validate(old['generation'])
-            if current.provider_route_version!=route.version or current.modes!=modes or current.counts!=[route.output_count] or current.fixed_bundle_outputs!=bundle or current.aspect_ratio!=list(route.ratios) or current.quality!=list(tiers) or current.max_refs!=route.references:raise CatalogConflict('Existing KIE contract needs review')
+            if current.provider_route_version!=route.version or current.modes!=modes or current.counts!=counts or current.fixed_bundle_outputs!=bundle or current.task_price_for_counts!=variable or current.aspect_ratio!=list(route.ratios) or current.quality!=list(tiers) or current.max_refs!=route.references:raise CatalogConflict('Existing KIE contract needs review')
             return {'staged':0,'unchanged':1,'enabled':0}
         if old.get('generation') or old.get('provider'):raise CatalogConflict('Existing contract needs separate review')
         prices={}
@@ -37,14 +39,14 @@ def stage_local(store,max_user_id,*,key=SEEDREAM_KEY):
             variant=s.get(CatalogModel,tier_key)
             if variant is None or variant.enabled or variant.kind!='image':raise CatalogConflict('Source tier missing or active')
             value=variant.contract.get('credits_minor');validate_amount(value);prices[tier]=value
-        spec=VerifiedModel(verified=True,modes=modes,counts=[route.output_count],fixed_bundle_outputs=bundle,max_prompt=route.max_prompt,max_refs=route.references,
+        spec=VerifiedModel(verified=True,modes=modes,counts=counts,fixed_bundle_outputs=bundle,task_price_for_counts=variable,reject_reference_markers=variable,max_prompt=route.max_prompt,max_refs=route.references,
             reference_kinds=['image'] if route.references else [],max_reference_bytes=TOTAL_LIMIT if route.references else None,pricing='fixed',provider_route_version=route.version,aspect_ratio=list(route.ratios),
             quality=list(tiers),quality_price_minor=prices)
         before=deepcopy(old);baseline=min(prices.values()) if prices else old.get('credits_minor');validate_amount(baseline)
         after={**before,'credits_minor':baseline,'credits':baseline/100,'generation':spec.model_dump(),
             'provider':mapping,'available_in_studio':False,
             'candidate_evidence':{'route_version':route.version,'status':'offline_candidate','source_catalog_commit':SOURCE_COMMIT,
-                'source_tiers':dict(tiers),**({'source_bundle_key':key,'upstream_public_kie_credits_per_task':str(route.public_credits),'upstream_public_usd_per_task':'0.02','outputs_per_task':route.output_count} if bundle else {'upstream_public_kie_credits_per_image':str(route.public_credits),'upstream_public_usd_per_image':'0.0325'}),'notes':'Exact documented output bundle; actual account price/finality and CDN allowlist unverified.' if bundle else 'Documented single-image route; actual account price/finality and CDN allowlist unverified.'}}
+                'source_tiers':dict(tiers),**({'source_bundle_key':key,'upstream_public_kie_credits_per_task':str(route.public_credits),'upstream_public_usd_per_task':'0.02','outputs_per_task':route.output_count} if bundle else {'upstream_public_kie_credits_per_image':str(route.public_credits),'upstream_public_usd_per_image':('0.024' if key==WAN27_PHOTO_KEY else '0.06' if key==WAN27_PHOTO_PRO_KEY else '0.0325')}),'notes':'Source flat task price for 1/2/4 outputs; supplier bills per output; actual margin, account price and finality unverified.' if variable else 'Exact documented output bundle; actual account price/finality and CDN allowlist unverified.' if bundle else 'Documented single-image route; actual account price/finality and CDN allowlist unverified.'}}
         row.contract=after;row.revision+=1
         s.add(CatalogChange(model_key=row.key,admin_user_id=actor.id,revision=row.revision,before=before,after=after))
         return {'staged':1,'unchanged':0,'enabled':0}
