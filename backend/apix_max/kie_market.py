@@ -45,6 +45,11 @@ WAN27_IMAGE_KEY='wan/2-7-image-to-video'
 WAN27_IMAGE_VERSION='kie-market-wan27-image-v1'
 WAN27_DURATIONS=(2,3,5,8,10,12,15)
 WAN27_RATIOS=('16:9','9:16','1:1','4:3','3:4')
+HAPPYHORSE_TEXT_KEY='happyhorse/text-to-video'
+HAPPYHORSE_IMAGE_KEY='happyhorse/image-to-video'
+HAPPYHORSE_TEXT_VERSION='kie-market-happyhorse-text-v1'
+HAPPYHORSE_IMAGE_VERSION='kie-market-happyhorse-image-v1'
+HAPPYHORSE_DURATIONS=(3,5,8,10,12,15)
 WAN27_PHOTO_KEY='wan/2-7-image'
 WAN27_PHOTO_PRO_KEY='wan/2-7-image-pro'
 WAN27_PHOTO_VERSION='kie-market-wan27-photo-v2'
@@ -71,6 +76,7 @@ class MarketImageRoute:
     reference_max_bytes:int|None=None
     reference_mimes:tuple[str,...]=()
     reference_min_dimension:int|None=None
+    reference_max_aspect_milli:int|None=None
 
 
 @dataclass(frozen=True)
@@ -89,6 +95,8 @@ class MarketVideoRoute:
     fixed_mode:str|None='normal'
     reference_max_bytes:int|None=None
     reference_mimes:tuple[str,...]=()
+    reference_min_dimension:int|None=None
+    reference_max_aspect_milli:int|None=None
 
 
 def market_routes():
@@ -103,6 +111,8 @@ def market_routes():
         KLING_TURBO_TEXT_KEY:MarketVideoRoute(KLING_TURBO_TEXT_KEY,KLING_TURBO_TEXT_VERSION,KLING_TURBO_RATIOS,KLING_TURBO_DURATIONS,(('720p',Decimal('20.2')),('1080p',Decimal('25.2'))),2500,fixed_mode=None),
         KLING_TURBO_IMAGE_KEY:MarketVideoRoute(KLING_TURBO_IMAGE_KEY,KLING_TURBO_IMAGE_VERSION,(),KLING_TURBO_DURATIONS,(('720p',Decimal('20.2')),('1080p',Decimal('25.2'))),2500,references=1,fixed_mode=None,reference_max_bytes=10*1024*1024,reference_mimes=('image/jpeg','image/png')),
         WAN27_TEXT_KEY:MarketVideoRoute(WAN27_TEXT_KEY,WAN27_TEXT_VERSION,WAN27_RATIOS,WAN27_DURATIONS,(('720p',Decimal('16')),('1080p',Decimal('24'))),5000,fixed_mode=None),
+        HAPPYHORSE_TEXT_KEY:MarketVideoRoute(HAPPYHORSE_TEXT_KEY,HAPPYHORSE_TEXT_VERSION,WAN27_RATIOS,HAPPYHORSE_DURATIONS,(('720p',Decimal('28')),('1080p',Decimal('48'))),5000,fixed_mode=None),
+        HAPPYHORSE_IMAGE_KEY:MarketVideoRoute(HAPPYHORSE_IMAGE_KEY,HAPPYHORSE_IMAGE_VERSION,(),HAPPYHORSE_DURATIONS,(('720p',Decimal('28')),('1080p',Decimal('48'))),5000,references=1,fixed_mode=None,reference_max_bytes=10*1024*1024,reference_mimes=('image/jpeg','image/png','image/webp'),reference_min_dimension=300,reference_max_aspect_milli=2500),
         WAN27_IMAGE_KEY:MarketVideoRoute(WAN27_IMAGE_KEY,WAN27_IMAGE_VERSION,(),WAN27_DURATIONS,(('720p',Decimal('16')),('1080p',Decimal('24'))),5000,references=1,fixed_mode=None,reference_max_bytes=20*1024*1024,reference_mimes=('image/jpeg','image/png','image/webp'))}
 
 
@@ -172,6 +182,10 @@ class MarketAdapter:
                 route.reference_policy.check(mode=payload['mode'],prompt=prompt,duration=seconds,refs=[('image',1,None) for _ in refs])
                 prompt=route.reference_policy.provider_prompt(prompt)
             elif '@' in prompt:raise ValueError('Unverified Market video reference')
+            if route.upstream_model in (HAPPYHORSE_TEXT_KEY,HAPPYHORSE_IMAGE_KEY):
+                body={'prompt':prompt,'duration':seconds,'resolution':payload['resolution'],'seed':0}
+                if ratio is not None:body['aspect_ratio']=ratio
+                return {'model':route.upstream_model,'input':body}
             if route.upstream_model in (WAN27_TEXT_KEY,WAN27_IMAGE_KEY):
                 body={'prompt':prompt,'duration':seconds,'resolution':payload['resolution'],'prompt_extend':False,'watermark':False}
                 if ratio is not None:body['ratio']=ratio
@@ -209,8 +223,8 @@ class MarketAdapter:
             try:
                 urls=self.upload.prepare(actor_id,request_key,payload,kind=route.kind,policy=route.reference_policy if isinstance(route,MarketVideoRoute) else None,
                     max_bytes=route.reference_max_bytes if isinstance(route,MarketVideoRoute) else None,
-                    allowed_mimes=route.reference_mimes, max_file_bytes=route.reference_max_bytes if isinstance(route,MarketImageRoute) else None,
-                    min_dimension=route.reference_min_dimension if isinstance(route,MarketImageRoute) else None)
+                    allowed_mimes=route.reference_mimes, max_file_bytes=route.reference_max_bytes if route.reference_min_dimension else None,
+                    min_dimension=route.reference_min_dimension,max_aspect_milli=route.reference_max_aspect_milli)
                 if route.upstream_model==WAN27_IMAGE_KEY:
                     if len(urls)!=1:raise ValueError('One first frame required')
                     body['input']['first_frame_url']=urls[0]
@@ -272,6 +286,7 @@ class MarketAdapter:
                     allowed.add('nsfw_checker')
                     if (type(original_input.get('duration')) is not int or original_input.get('prompt_extend') is not False or original_input.get('watermark') is not False
                         or original_input.get('nsfw_checker',True) is not True):return ProviderOutcome('unknown')
+                if route.upstream_model in (HAPPYHORSE_TEXT_KEY,HAPPYHORSE_IMAGE_KEY) and (type(original_input.get('duration')) is not int or type(original_input.get('seed')) is not int):return ProviderOutcome('unknown')
                 if set(original_input)-allowed:return ProviderOutcome('unknown')
             if isinstance(route,MarketImageRoute) and route.variable_counts:
                 if (set(original_input)-(set(expected['input'])|{'nsfw_checker'}|({'input_urls'} if payload['reference_ids'] else set())) or original_input.get('nsfw_checker',True) is not True

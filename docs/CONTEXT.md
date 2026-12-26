@@ -205,3 +205,5 @@ local disabled route; native/bot/own recipe/trend conditional ratio support.
 - Wan 2.7 Image Base and Pro T2I offline: standard n=1/2/4 with flat original APIX price per task (verified source bot + Mini App), upstream 4.8/12 KIE credits per returned image. Exact tier options, no hidden sequential/thinking or references, exact usage and all output originals atomically. No enabling until actual cost/margin/account review; no live generation.
 
 - Wan 2.7 Image / Pro unified photo editing (v2 offline): 1–9 ordered own photos, source text-only ratio and 4K restrictions, original-byte bound dimensions and size at quote and transport, exact input_urls proof and flat task pricing. Old disabled v1 can upgrade with no jobs and preserve edited prices. No activation or deployment.
+
+- HappyHorse 1.0 source text/photo routes (offline): exact 4/8 and 5/10 APIX credits/sec, separate upstream 28/48 KIE credits/sec, source duration choices 3/5/8/10/12/15, fixed original seed zero, text ratios only, one private source photo with original byte/dimension/aspect constraints. Exact receipt and bounded original MP4; no live deployment or generation.

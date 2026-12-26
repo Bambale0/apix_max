@@ -37,6 +37,6 @@ def dimensions(data:bytes,mime:str)->tuple[int,int]|None:
             return le(data[26:28])&0x3fff,le(data[28:30])&0x3fff
     return None
 
-def minimum_dimensions(data,mime,minimum):
+def minimum_dimensions(data,mime,minimum,max_aspect_milli=None):
     size=dimensions(data,mime)
-    return bool(size and all(minimum<=n<=65535 for n in size))
+    return bool(size and all(minimum<=n<=65535 for n in size) and (max_aspect_milli is None or max(size)*1000<=min(size)*max_aspect_milli))

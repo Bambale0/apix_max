@@ -56,6 +56,7 @@ class VerifiedModel(BaseModel):
     quality_by_mode: dict[str,list[str]] = Field(default_factory=dict)
     reference_max_file_bytes: int|None=Field(default=None,ge=1,le=20*1024*1024,strict=True)
     reference_min_dimension: int|None=Field(default=None,ge=1,le=4096,strict=True)
+    reference_max_aspect_milli: int|None=Field(default=None,ge=1000,le=10000,strict=True)
     aspect_ratio_min_refs: int=Field(default=0,ge=0,le=50,strict=True)
     quality: list[str] = Field(default_factory=list)
     resolution: list[str] = Field(default_factory=list)
@@ -73,6 +74,7 @@ class VerifiedModel(BaseModel):
     def tier_contract(self):
         if self.aspect_ratio_modes and (not self.aspect_ratio or not set(self.aspect_ratio_modes)<=set(self.modes)):raise ValueError('Invalid ratio modes')
         if self.quality_by_mode and (set(self.quality_by_mode)!=set(self.modes) or any(not opts or not set(opts)<=set(self.quality) for opts in self.quality_by_mode.values())):raise ValueError('Invalid mode quality')
+        if self.reference_max_aspect_milli and not self.reference_min_dimension:raise ValueError('Aspect limit requires photo dimensions')
         if self.reference_min_dimension and (self.reference_kinds!=['image'] or not self.reference_content_types or not self.reference_max_file_bytes):raise ValueError('Invalid image dimensions contract')
         if self.aspect_ratio_min_refs and (self.aspect_ratio_min_refs<2 or self.aspect_ratio_min_refs>self.max_refs or not self.aspect_ratio or self.modes!=['image']):raise ValueError('Invalid conditional aspect ratio')
         if self.fixed_bundle_outputs is not None and (self.pricing!='fixed' or self.counts!=[self.fixed_bundle_outputs] or self.duration or self.sponsored_actor_limit or self.sponsored_global_limit):raise ValueError('Invalid fixed output bundle')
@@ -206,7 +208,7 @@ class GenerationService:
             if config['reference_min_dimension']:
                 for mid in set(ids):
                     data=s.scalar(select(MediaObject.data).where(MediaObject.id==mid,MediaObject.user_id==user_id,MediaObject.purpose=='reference'))
-                    if data is None or len(data)!=rows[mid][1] or not minimum_dimensions(data,rows[mid][3],config['reference_min_dimension']):raise GenerationError('Размеры фото не соответствуют требованиям модели')
+                    if data is None or len(data)!=rows[mid][1] or not minimum_dimensions(data,rows[mid][3],config['reference_min_dimension'],config['reference_max_aspect_milli']):raise GenerationError('Размеры фото не соответствуют требованиям модели')
         if config['reference_policy'] is not None:
             try:ReferencePolicy.model_validate(config['reference_policy']).check(mode=params.mode,prompt=params.prompt,duration=params.duration,refs=measured_refs)
             except ValueError as exc:raise GenerationError(str(exc)) from exc
