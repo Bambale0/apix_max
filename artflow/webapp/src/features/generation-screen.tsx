@@ -1,3 +1,5 @@
+import {NativeVideoReferences} from "@/components/native-video-references";
+import {emptyTypedRefs,typedCount,legacyVideoMaterials} from "@/lib/typed-video-references";
 import { nativeHappyWanDefaults } from "@/lib/max-generation";
 import { HappyWanTopup } from "@/features/happywan-topup";
 import { HappyWanMaterials } from "@/components/happywan-materials";
@@ -42,6 +44,7 @@ interface GenerationScreenProps {
   onSubmitHappyWan?: (shownPrice: number | undefined) => void;
   onQuoteHappyWan?: (body: Record<string, unknown>, signal: AbortSignal) => Promise<HappyWanPrice>;
   onResetPreset: () => void;
+  onUploadNativeReference?: (file:File,signal:AbortSignal)=>Promise<{url:string;kind:string}>;
   onUploadHappyWan?: (file: File, signal: AbortSignal) => Promise<{ url: string; kind: string }>;
   onUploadKling4?: (file: File) => Promise<{ url: string; kind?: string }>;
   onUploadSeedanceAudio?: (file: File) => Promise<string>;
@@ -188,8 +191,9 @@ function GenerationScreen({
   onUploadKling4,
   onUploadHappyWan,
   onUploadSeedanceAudio,
+  onUploadNativeReference,
 }: GenerationScreenProps) {
-  const draft = selectGenerationInputs(storedDraft);
+  const draft = selectGenerationInputs(storedDraft,Boolean(models.find(m=>m.key===storedDraft.model)?.native_generation));
   const preserveMedia = ux2 && draft.promptId === null;
   const selectionExists = storedDraft.promptId === null && storedDraft.referenceMaterials !== undefined;
   const allReferences = referenceMaterials(storedDraft);
@@ -197,6 +201,8 @@ function GenerationScreen({
   const [kling4Uploading, setKling4Uploading] = useState(false);
   const [happyWanUploading, setHappyWanUploading] = useState(false);
   const [seedanceAudioUploading, setSeedanceAudioUploading] = useState(false);
+  const [typedUploading,setTypedUploading]=useState(false);
+  const [clearLegacy,setClearLegacy]=useState(false);
   const copy = titles[kind];
   const Icon = copy.icon;
   const availableModels =
@@ -213,6 +219,9 @@ function GenerationScreen({
   );
   const kling4Selected = !selectedModel?.native_generation && isKling4(selectedModel?.key || "");
   const happyWanSelected = selectedModel?.key === HAPPYWAN;
+  const nativeTyped=kind==="video"&&Boolean(selectedModel?.native_typed_references);
+  const typedPresent=kind==="video"&&typedCount(draft.typedVideoRefs)>0;
+  const typedLegacy=nativeTyped&&legacyVideoMaterials(draft);
   const nativeHappyWan = happyWanSelected && selectedModel?.native_generation ? selectedModel : undefined;
   const happyWan = draft.happywan || (nativeHappyWan ? nativeHappyWanDefaults(nativeHappyWan) : defaultHappyWan());
   const isWan30 = kind === "video" && !selectedModel?.native_generation && WAN30_MODELS.has(selectedModel?.key || "");
@@ -290,7 +299,7 @@ function GenerationScreen({
   const maxAudioIds = Math.max(0, Number(selectedModel?.max_audio_ids || 0));
   const maxCharacterIds = Math.max(0, Number(selectedModel?.max_character_ids || 0));
   const refsRequired = kind === "motion" || Boolean(selectedModel?.requires_reference_images) || Boolean(selectedModel && !modelSupports(selectedModel, "text") && modelSupports(selectedModel, "image"));
-  const missingReference = !kling4Selected && (refsRequired && draft.referenceUrls.length === 0);
+  const missingReference = nativeTyped ? draft.mode==="image"&&!draft.typedVideoRefs?.image.length : !kling4Selected && (refsRequired && draft.referenceUrls.length === 0);
   const tooManyRefs = draft.referenceUrls.length > maxRefs;
   const missingVideo = !kling4Selected && ((Boolean(selectedModel?.requires_video_input) || draft.mode === "video" || kind === "motion") && !draft.videoUrl);
   const missingPrompt = !draft.prompt.trim() && !draft.promptId && !selectedModel?.key.startsWith("higgsfield/genjutsu/");
@@ -298,7 +307,7 @@ function GenerationScreen({
   const maxPromptLength = happyWanSelected ? undefined : promptLimit;
   const happyPromptTooLong = happyWanSelected && !draft.promptId && happyWanPromptTooLong(draft.prompt);
   const insufficientCredits = !referenceVideoPricePending && estimate > Number(user.credits || 0);
-  const mediaUploading = (!happyWanSelected && !kling4Selected && (referenceUploading || videoUploading)) || kling4Uploading || happyWanUploading || seedanceAudioUploading;
+  const mediaUploading = (!happyWanSelected && !kling4Selected && (referenceUploading || videoUploading)) || kling4Uploading || happyWanUploading || seedanceAudioUploading || typedUploading;
   const invalidSeed = Boolean(
     selectedModel?.has_seed &&
     draft.seed != null &&
@@ -319,6 +328,8 @@ function GenerationScreen({
   const advancedInvalid = invalidSeed || invalidTrim || tooManyAudioIds || tooManyCharacterIds || mediaQuotaExceeded || invalidWanDuration;
   const unsupportedSettings = ux2 && !draft.promptId && Boolean(selectedModel && (
     !modes.includes(draft.mode) ||
+    (kind==="video"&&selectedModel.native_generation&&!selectedModel.generate_audio_option&&draft.wanAudio===false) ||
+    (nativeTyped&&(draft.seed!==null||draft.grokMode!=="normal"||draft.wanNsfwChecker===false||draft.taskCount!==1)) ||
     (ratios.length > 0 && !ratios.includes(draft.aspectRatio)) ||
     (kind === "image" && ((qualities.length > 0 && !qualities.some(option => option.value === draft.quality)) || !outputCounts.includes(draft.count))) ||
     (kind !== "image" && (
@@ -334,10 +345,12 @@ function GenerationScreen({
       aspectRatio: selectedModel?.aspect_ratios?.includes(draft.aspectRatio) ? draft.aspectRatio : selectedModel?.aspect_ratios?.[0] || draft.aspectRatio,
       quality: qualities.some(option => option.value === draft.quality) ? draft.quality : qualities[0]?.value || draft.quality,
       count: outputCounts.includes(draft.count) ? draft.count : outputCounts[0],
-      taskCount: clampTaskCount(draft.taskCount),
+      taskCount: nativeTyped?1:clampTaskCount(draft.taskCount),
+      ...(nativeTyped?{seed:null,wanNsfwChecker:true}:{}),
       duration: isWan30 ? draft.duration : durations.includes(draft.duration) ? draft.duration : durations[0] || draft.duration,
       resolution: resolutions.includes(draft.resolution) ? draft.resolution : resolutions[0],
-      grokMode: modeOptions.includes(draft.grokMode) ? draft.grokMode : modeOptions[0] || draft.grokMode,
+      grokMode: nativeTyped?"normal":modeOptions.includes(draft.grokMode) ? draft.grokMode : modeOptions[0] || draft.grokMode,
+      wanAudio:selectedModel?.native_generation&&!selectedModel.generate_audio_option?true:draft.wanAudio,
     });
   };
 
@@ -362,19 +375,19 @@ function GenerationScreen({
     }, 280);
     return () => { controller.abort(); window.clearTimeout(timer); };
   }, [happyWanSelected, onQuoteHappyWan, missingHappyWanAssets, happyWanUploading, happyQuoteKey, user.id, user.credits, happyQuoteRefresh, nativeHappyWan, draft.prompt, happyPromptTooLong]);
-  const disabled = submitting || mediaUploading || !selectedModel || missingPrompt || (happyWanSelected
+  const disabled = submitting || mediaUploading || !selectedModel || missingPrompt || ((nativeTyped||typedPresent)&&mediaInspection.issues.length>0) || (happyWanSelected
     ? happyPromptTooLong || missingHappyWanAssets || !happyQuote?.quote || happyQuote.quote.can_run === false
     : missingReference || missingVideo || tooManyRefs || advancedInvalid || unsupportedSettings || !quoteReady || (preserveMedia && mediaInspection.issues.length > 0));
-  const showReferenceUploader = !happyWanSelected && !kling4Selected && (!selectedModel?.native_generation || maxRefs>0 || allReferences.length>0 || draft.referenceUrls.length>0) && (kind === "image" || draft.mode === "image" || kind === "motion" || (isWan30 && draft.mode === "video") || selectedModel?.key === SEEDANCE_25_MODEL || (preserveMedia && (allReferences.length > 0 || (mediaInspection.referenceInputsSupported && (selectedModel?.auto_route_by_inputs === true || modes.includes("multimodal"))))));
-  const showVideoUploader = !happyWanSelected && !kling4Selected && (draft.mode === "video" || kind === "motion" || Boolean(selectedModel?.supports_video_input && !isWan30) || (preserveMedia && Boolean(draft.videoUrl)));
+  const showReferenceUploader = !nativeTyped && !happyWanSelected && !kling4Selected && (!selectedModel?.native_generation || maxRefs>0 || allReferences.length>0 || draft.referenceUrls.length>0) && (kind === "image" || draft.mode === "image" || kind === "motion" || (isWan30 && draft.mode === "video") || selectedModel?.key === SEEDANCE_25_MODEL || (preserveMedia && (allReferences.length > 0 || (mediaInspection.referenceInputsSupported && (selectedModel?.auto_route_by_inputs === true || modes.includes("multimodal"))))));
+  const showVideoUploader = !nativeTyped && !happyWanSelected && !kling4Selected && (draft.mode === "video" || kind === "motion" || Boolean(selectedModel?.supports_video_input && !isWan30) || (preserveMedia && Boolean(draft.videoUrl)));
   const remainingRefs = Math.max(0, maxRefs - draft.referenceUrls.length);
 
   const syncSelectedModel = (modelKey: string) => {
     const model = availableModels.find((item) => item.key === modelKey);
-    if (preserveMedia) {
+    if (preserveMedia || nativeTyped || typedPresent || model?.native_typed_references) {
       if (!model || mediaUploading || submitting) return;
       const next = switchDraftModel(storedDraft, model);
-      const labels = { mode: "режим", aspectRatio: "формат", quality: "качество", count: "число результатов", duration: "длительность", resolution: "разрешение", grokMode: "вариант модели", seed: "seed" } as const;
+      const labels = { wanAudio:"звук", mode: "режим", aspectRatio: "формат", quality: "качество", count: "число результатов", duration: "длительность", resolution: "разрешение", grokMode: "вариант модели", seed: "seed" } as const;
       const changed = (Object.keys(labels) as Array<keyof typeof labels>).filter(key => next[key] !== draft[key]).map(key => labels[key]);
       setSwitchNotice(`Модель изменена. Материалы сохранены. Проверьте стоимость.${changed.length ? ` Обновлены несовместимые параметры: ${changed.join(", ")}.` : ""}`);
       onChange(next);
@@ -429,7 +442,7 @@ function GenerationScreen({
       syncSelectedModel(pairedModel.key);
       return;
     }
-    if (preserveMedia) {
+    if (preserveMedia || nativeTyped || typedPresent) {
       if (mediaUploading || submitting || !modes.includes(mode)) return;
       onChange({ mode });
       setSwitchNotice("Режим изменён. Материалы сохранены; проверьте настройки перед запуском.");
@@ -490,7 +503,7 @@ function GenerationScreen({
             </label>
 
             {preserveMedia && switchNotice && <p role="status" className="text-sm text-muted-foreground">{switchNotice}</p>}
-            {preserveMedia && mediaInspection.issues.length > 0 && <div className="ux2-inline-notice" data-testid="draft-media-conflicts" role="alert">
+            {(preserveMedia||nativeTyped||typedPresent) && mediaInspection.issues.length > 0 && <div className="ux2-inline-notice" data-testid="draft-media-conflicts" role="alert">
               <div className="grid gap-2"><strong>Материалы сохранены</strong>
                 {mediaInspection.issues.map(issue => <p key={issue.code}>{issue.message}</p>)}
               </div>
@@ -525,6 +538,8 @@ function GenerationScreen({
 
             </fieldset>
 
+            {(nativeTyped||typedPresent)&&onUploadNativeReference&&<NativeVideoReferences key={`${user.id}:${draft.model}`} value={draft.typedVideoRefs??emptyTypedRefs()} model={selectedModel} mode={draft.mode} prompt={draft.prompt} busy={typedUploading||submitting||typedLegacy} onBusy={setTypedUploading} onChange={typedVideoRefs=>onChange({typedVideoRefs})} onUpload={onUploadNativeReference}/>}
+            {typedLegacy&&<div className="grid gap-1 text-xs"><p>Прежние материалы не используются в этом редакторе.</p><Button type="button" variant="outline" disabled={mediaUploading||submitting} onClick={()=>{if(!clearLegacy){setClearLegacy(true);return;}onChange({referenceUrls:[],referenceMaterials:allReferences.filter(item=>!item.upload).map(item=>({...item,included:false})),videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seedanceControlIds:[],seedanceVideoRefs:[],wanReferenceAudioUrls:[],wanReferenceVideoUrls:[],wanReferenceFileUrls:[],wanReferenceLinkUrls:[],wanFirstFrameUrl:"",wanLastFrameUrl:"",kling4:{},happywan:undefined});setClearLegacy(false);}}>{clearLegacy?"Подтвердить очистку прежних материалов":"Очистить прежние материалы"}</Button>{clearLegacy&&<Button type="button" variant="ghost" onClick={()=>setClearLegacy(false)}>Отмена</Button>}</div>}
             {happyWanSelected && onUploadHappyWan ? <HappyWanMaterials key={user.id}
               onBusyChange={setHappyWanUploading} busy={happyWanUploading || submitting}
               value={happyWan} nativeModel={nativeHappyWan} prompt={draft.prompt} onChange={(options, prompt) =>
@@ -826,7 +841,7 @@ function GenerationScreen({
             )}
 
             <LabeledChips label="Количество задач" className="creation-task-count">
-              {TASK_COUNT_OPTIONS.map((count) => (
+              {(nativeTyped?[1]:TASK_COUNT_OPTIONS).map((count) => (
                 <button key={count} type="button" aria-pressed={taskCount === count} className={cn(chipClass(taskCount === count), "min-w-8 shrink-0 px-2")} onClick={() => onChange({ taskCount: count })}>{count}</button>
               ))}
             </LabeledChips>
@@ -868,7 +883,7 @@ function GenerationScreen({
             </div>
 
             <div className="flex flex-wrap gap-x-2 gap-y-0.5" aria-live="polite">
-              {preserveMedia && mediaInspection.issues.length > 0 ? <ValidationError>Проверьте сохранённые материалы</ValidationError> : null}
+              {(preserveMedia||nativeTyped||typedPresent) && mediaInspection.issues.length > 0 ? <ValidationError>Проверьте сохранённые материалы</ValidationError> : null}
               {happyWanSelected && happyQuote?.error ? <ValidationError>{happyQuote.error}</ValidationError> : null}
               {happyWanSelected && happyQuote?.quote && !happyQuote.quote.can_run ? <><ValidationError>Недостаточно кредитов</ValidationError>
                 <HappyWanTopup viewerId={user.id} miniApp disabled={submitting || happyWanUploading} />

@@ -1,5 +1,6 @@
 import { isKling4 } from "./kling4.ts";
 import { referenceMaterials, selectGenerationInputs } from "./reference-selection.ts";
+import {typedCount,typedReferenceIssue} from "./typed-video-references.ts";
 import type { GenerationDraft, ModelInfo } from "./types";
 
 export interface MediaConflict { code: string; message: string }
@@ -39,6 +40,7 @@ export function switchDraftModel(draft: GenerationDraft, model: ModelInfo): Gene
     duration: model.duration_from_source ? draft.duration : keepOrFirst(draft.duration, model.duration_options?.length ? model.duration_options : model.durations),
     resolution: keepOrFirst(draft.resolution, model.resolution_options?.length ? model.resolution_options : model.resolutions),
     grokMode: keepOrFirst(draft.grokMode, model.mode_options),
+    wanAudio:model.native_generation&&!model.generate_audio_option?true:draft.wanAudio,
     seed: model.has_seed ? draft.seed : null,
     referenceUrls: [...draft.referenceUrls],
     audioIds: [...draft.audioIds],
@@ -48,10 +50,18 @@ export function switchDraftModel(draft: GenerationDraft, model: ModelInfo): Gene
 
 /** Shared by the form and command boundary. Does not change the draft or payload. */
 export function inspectDraftMedia(original: GenerationDraft, model: ModelInfo | undefined): DraftMediaInspection {
-  const source = isKling4(original.model) ? selectGenerationInputs(original) : original;
-  const draft = selectGenerationInputs(source);
+  const source = isKling4(original.model) && !model?.native_generation ? selectGenerationInputs(original) : original;
+  const draft = selectGenerationInputs(source,Boolean(model?.native_generation));
   const issues: MediaConflict[] = [];
   const inputs = referenceMaterials(source);
+  if(model?.native_typed_references||typedCount(draft.typedVideoRefs)){
+    const issue=typedReferenceIssue(draft,model);
+    if(issue)issues.push({code:"typed_reference_conflict",message:issue});
+    if(model?.native_typed_references){
+      if(inputs.some(item=>item.upload))issues.push({code:"typed_reference_upload",message:"Прежняя загрузка ещё не завершена."});
+      return {maxReferences:model.reference_limits?.image??0,referenceInputsSupported:false,videoInputSupported:false,issues};
+    }
+  }
   if (inputs.some(item => item.upload && item.upload.status !== "error")) issues.push({ code: "reference_upload_pending", message: "Дождитесь загрузки фото или отмените её." });
   else if (inputs.some(item => item.included && item.upload)) issues.push({ code: "reference_upload_failed", message: "Не все выбранные фото загружены. Повторите загрузку, выберите файл снова или исключите его из запуска." });
 

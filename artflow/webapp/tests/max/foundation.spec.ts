@@ -662,3 +662,59 @@ test("native Wan 3 selects documented text controls without legacy quote or mate
   expect(submitted[0]).toMatchObject({model:model.key,prompt:"Тестовая сцена",mode:"text",duration:5,resolution:"720p",generate_audio:false,quoted_minor:2000,reference_ids:[]});
   expect(submitted[0]).not.toHaveProperty("aspect_ratio");
 });
+
+test("native typed Wan uploads photo and audio privately, protects ordinals and confirms exact quote",async({page})=>{
+  const submitted:any[]=[],quotes:any[]=[],legacy:string[]=[],uploads:string[]=[];
+  const photo="00000000-0000-4000-8000-000000000071",audio="00000000-0000-4000-8000-000000000072";
+  const model={key:"wan/3-0-video",display_name:"Wan 3",credits:4,native_generation:true,native_omni:true,native_typed_references:true,require_billed_duration:true,generate_audio_option:true,
+    available_in_studio:true,modes:["text","image"],aspect_ratios:[],resolution_options:["720p"],duration_options:[5],counts:[1],max_refs:15,reference_limits:{image:10,audio:5},is_per_second:true,resolution_credits_per_sec:{"720p":4},price_table:{"720p":{"5":20}},max_prompt:4500};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/web/**",r=>{legacy.push(r.request().url());return r.fulfill({status:500});});
+  await page.route("**/api/v1/**",async r=>{
+    const path=new URL(r.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:1000,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(path==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/models/video")return r.fulfill({json:[model]});
+    if(path==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:["Wan 3"],music:[]},variants:[],generation_enabled:true}});
+    if(path==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/media/reference"){
+      expect(r.request().method()).toBe("PUT");const mime=r.request().headers()["content-type"];uploads.push(mime);
+      return r.fulfill({status:201,json:{id:mime.startsWith("image/")?photo:audio,kind:mime.startsWith("image/")?"image":"audio"}});
+    }
+    if(path==="/api/v1/generate/video/quote"){quotes.push(r.request().postDataJSON());return r.fulfill({json:{quote_revision:4,cost_minor:2000,cost_credits:20,balance_credits:1000,can_run:true,billable_duration_us:5000000}});}
+    if(path.startsWith("/api/v1/generation-intents/"))return r.fulfill({status:404,json:{error:"not found"}});
+    if(path==="/api/v1/generate/video"&&r.request().method()==="POST"){const body=r.request().postDataJSON();submitted.push(body);return r.fulfill({status:202,json:{id:999,model:model.key,gen_type:"video",status:"pending",native_generation:true,prompt:body.prompt}});}
+    if(path.includes("wan")&&path.includes("quote")){legacy.push(path);return r.fulfill({status:500});}
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:/Оживить фото/}).first().click();
+  await page.getByRole("button",{name:"Фото",exact:true}).click();
+  const panel=page.getByLabel("Референсы MAX",{exact:true}),photoInput=panel.getByLabel("Загрузить фото MAX"),audioInput=panel.getByLabel("Загрузить аудио MAX");
+  await expect(photoInput).toBeEnabled();await expect(audioInput).toBeDisabled();
+  await photoInput.setInputFiles({name:"ref.png",mimeType:"image/png",buffer:Buffer.from("synthetic photo")});
+  await expect(panel.getByText("@Image 1",{exact:true})).toBeVisible();await expect(audioInput).toBeEnabled();
+  await audioInput.setInputFiles({name:"voice.wav",mimeType:"audio/wav",buffer:Buffer.from("synthetic audio")});
+  await expect(panel.getByText("@Audio 1",{exact:true})).toBeVisible();
+  await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Animate @Image 1 to @Audio 1");
+  await panel.getByRole("button",{name:"Обнулить аудиореференсы"}).click();
+  await expect(panel.getByText("Сначала удалите ярлыки @Audio из промпта.")).toBeVisible();
+  await panel.getByRole("button",{name:"Убрать @Image 1"}).click();
+  await expect(panel.getByText("@Image 1",{exact:true})).toBeVisible();
+  await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Animate @Image 1");
+  await panel.getByRole("button",{name:"Обнулить аудиореференсы"}).click();
+  await expect(panel.getByText("@Audio 1",{exact:true})).toHaveCount(0);
+  await expect(audioInput).toBeEnabled();await audioInput.setInputFiles({name:"voice.wav",mimeType:"audio/wav",buffer:Buffer.from("synthetic audio")});
+  await expect(panel.getByText("@Audio 1",{exact:true})).toBeVisible();
+  await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Animate @Image 1 to @Audio 1");
+  await page.getByLabel("Видео со звуком").uncheck();
+  await page.getByRole("complementary").getByRole("button",{name:"Создать",exact:true}).click();
+  await expect(page.getByRole("button",{name:/Запустить за 20/})).toBeVisible();expect(submitted).toHaveLength(0);
+  await page.getByRole("button",{name:/Запустить за 20/}).click();await expect.poll(()=>submitted.length).toBe(1);
+  expect(uploads).toEqual(["image/png","audio/wav","audio/wav"]);expect(legacy).toEqual([]);expect(quotes.length).toBeGreaterThan(0);
+  expect(submitted[0]).toMatchObject({model:model.key,mode:"image",reference_ids:[photo,audio],prompt:"Animate @Image 1 to @Audio 1",duration:5,generate_audio:false,quoted_minor:2000});
+});

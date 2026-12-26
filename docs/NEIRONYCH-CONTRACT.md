@@ -101,3 +101,17 @@ billing or provider receipts. Live agent documentation URLs were not
 accessible during this pass; all evidence is from the exact published SDK
 snapshot and exact original APIX source revision. No live upstream request,
 provider activation, webhook or server deployment.
+
+### Native MAX typed video editor
+The revised registry exposes a capability flag and per-kind slot counts,
+not private routing or provider data. The native video editor uses its own
+photo/audio slots with explicit ordinal labels and authenticated original
+byte upload, owner-scoped draft storage, previews, cancellation and clear
+audio action. It blocks ordinal-shifting removals until the affected
+prompt labels are edited. Changing model does not erase the MAX slots;
+unsupported saved groups must be explicitly removed or a compatible model
+selected. Earlier generic/legacy material is not silently projected into
+a native Kling request. The server validates media durations and exact
+quote; client also requires exact output billed seconds for these revisions
+(no input video). HappyWan retains its separate source-video pricing and
+editor. Video input and all real generation admission remain disabled.

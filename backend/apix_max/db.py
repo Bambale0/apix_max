@@ -714,7 +714,7 @@ class Store:
                 # Never expose private provider mapping details to the client.
                 value={k:v for k,v in row.contract.items() if k not in ('generation','provider','routes','candidate_evidence')}
                 value.update(key=row.key,native_generation=True,available_in_studio=True,
-                    native_omni=bool(spec.get('reference_limits')),reference_limits=spec.get('reference_limits',{}),generate_audio_option=spec.get('generate_audio_option',False),
+                    native_omni=bool(spec.get('reference_limits')),native_typed_references=spec.get('reference_policy') is not None,reference_limits=spec.get('reference_limits',{}),generate_audio_option=spec.get('generate_audio_option',False),
                     max_prompt=spec.get('max_prompt'),require_billed_duration=spec.get('require_billed_duration',False),
                     modes=spec.get('modes',[]),counts=spec.get('counts',[]),max_refs=spec.get('max_refs',0),
                     aspect_ratios=spec.get('aspect_ratio',[]),duration_options=spec.get('duration',[]),
