@@ -45,6 +45,12 @@ WAN27_IMAGE_KEY='wan/2-7-image-to-video'
 WAN27_IMAGE_VERSION='kie-market-wan27-image-v1'
 WAN27_DURATIONS=(2,3,5,8,10,12,15)
 WAN27_RATIOS=('16:9','9:16','1:1','4:3','3:4')
+WAN27_PHOTO_KEY='wan/2-7-image'
+WAN27_PHOTO_PRO_KEY='wan/2-7-image-pro'
+WAN27_PHOTO_VERSION='kie-market-wan27-photo-text-v1'
+WAN27_PHOTO_PRO_VERSION='kie-market-wan27-photo-pro-text-v1'
+WAN27_PHOTO_RATIOS=('1:1','16:9','4:3','21:9','3:4','9:16','8:1','1:8')
+WAN27_PHOTO_COUNTS=(1,2,4)
 SEEDREAM_RATIOS=('1:1','4:3','3:4','16:9','9:16','2:3','3:2','21:9')
 
 
@@ -59,6 +65,7 @@ class MarketImageRoute:
     kind:str='image'
     references:int=0
     output_count:int=1
+    variable_counts:tuple[int,...]=()
 
 
 @dataclass(frozen=True)
@@ -84,6 +91,8 @@ def market_routes():
         (('2K','basic'),('4K','high')),3000,Decimal('6.5')),
         EDIT_KEY:MarketImageRoute(EDIT_KEY,EDIT_VERSION,SEEDREAM_RATIOS,(('2K','basic'),('4K','high')),3000,Decimal('6.5'),references=3),
         GROK_TEXT_KEY:MarketImageRoute(GROK_TEXT_KEY,GROK_TEXT_VERSION,GROK_TEXT_RATIOS,(),2000,Decimal('4'),output_count=2),
+        WAN27_PHOTO_KEY:MarketImageRoute(WAN27_PHOTO_KEY,WAN27_PHOTO_VERSION,WAN27_PHOTO_RATIOS,(('1K','1K'),('2K','2K')),5000,Decimal('4.8'),variable_counts=WAN27_PHOTO_COUNTS),
+        WAN27_PHOTO_PRO_KEY:MarketImageRoute(WAN27_PHOTO_PRO_KEY,WAN27_PHOTO_PRO_VERSION,WAN27_PHOTO_RATIOS,(('1K','1K'),('2K','2K'),('4K','4K')),5000,Decimal('12'),variable_counts=WAN27_PHOTO_COUNTS),
         GROK_VIDEO_KEY:MarketVideoRoute(GROK_VIDEO_KEY,GROK_VIDEO_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000),
         GROK_ANIMATE_KEY:MarketVideoRoute(GROK_ANIMATE_KEY,GROK_ANIMATE_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000,references=7,reference_policy=ReferencePolicy(limits={'image':7},total=7,max_bytes=48*1024*1024,max_file_bytes=10*1024*1024,marker_style='grok_one_based'),aspect_ratio_min_refs=2),
         KLING_TURBO_TEXT_KEY:MarketVideoRoute(KLING_TURBO_TEXT_KEY,KLING_TURBO_TEXT_VERSION,KLING_TURBO_RATIOS,KLING_TURBO_DURATIONS,(('720p',Decimal('20.2')),('1080p',Decimal('25.2'))),2500,fixed_mode=None),
@@ -169,10 +178,13 @@ class MarketAdapter:
         prompt=payload.get('prompt');quality=dict(route.quality_map).get(payload.get('quality'))
         allowed={'model','provider_route_version','prompt','mode','count','aspect_ratio','quality','reference_ids','duration','resolution','generate_audio','conversation'}
         refs=payload.get('reference_ids')
-        if set(payload)-allowed or payload.get('mode')!=('image' if route.references else 'text') or type(payload.get('count')) is not int or payload['count']!=route.output_count or not isinstance(refs,list) or (not 1<=len(refs)<=route.references if route.references else refs!=[]) or any(payload.get(k) is not None for k in ('duration','resolution','generate_audio','conversation')):
+        if set(payload)-allowed or payload.get('mode')!=('image' if route.references else 'text') or type(payload.get('count')) is not int or payload['count'] not in (route.variable_counts or (route.output_count,)) or not isinstance(refs,list) or (not 1<=len(refs)<=route.references if route.references else refs!=[]) or any(payload.get(k) is not None for k in ('duration','resolution','generate_audio','conversation')):
             raise ValueError('Unverified Market options')
         if not isinstance(prompt,str) or not prompt.strip() or len(prompt)>route.max_prompt or (quality is None if route.quality_map else payload.get('quality') is not None) or payload.get('aspect_ratio') not in route.ratios:
             raise ValueError('Unverified Market image parameters')
+        if route.variable_counts:
+            if '@' in prompt:raise ValueError('Unverified Market image reference')
+            return {'model':route.upstream_model,'input':{'prompt':prompt,'aspect_ratio':payload['aspect_ratio'],'resolution':quality,'n':payload['count'],'enable_sequential':False,'thinking_mode':False,'watermark':False,'seed':0}}
         body={'prompt':prompt,'aspect_ratio':payload['aspect_ratio']}
         if route.quality_map:body['quality']=quality
         return {'model':route.upstream_model,'input':body}
@@ -251,6 +263,9 @@ class MarketAdapter:
                     if (type(original_input.get('duration')) is not int or original_input.get('prompt_extend') is not False or original_input.get('watermark') is not False
                         or original_input.get('nsfw_checker',True) is not True):return ProviderOutcome('unknown')
                 if set(original_input)-allowed:return ProviderOutcome('unknown')
+            if isinstance(route,MarketImageRoute) and route.variable_counts:
+                if (set(original_input)-(set(expected['input'])|{'nsfw_checker'}) or original_input.get('nsfw_checker',True) is not True
+                    or type(original_input.get('n')) is not int or type(original_input.get('seed')) is not int or any(original_input.get(k) is not False for k in ('enable_sequential','thinking_mode','watermark'))):return ProviderOutcome('unknown')
             if route.upstream_model==GROK_TEXT_KEY and (original_input.get('enable_pro',False) is not False or set(original_input)-{'prompt','aspect_ratio','enable_pro','nsfw_checker'}):return ProviderOutcome('unknown')
             if isinstance(route,MarketVideoRoute) and 'aspect_ratio' not in expected['input'] and original_input.get('aspect_ratio') is not None:return ProviderOutcome('unknown')
             if route.references:
@@ -264,13 +279,13 @@ class MarketAdapter:
             # Public per-output price is not proof of actual usage. Require
             # explicit matching usage; absence or mismatch goes to review.
             consumed=data.get('creditsConsumed')
-            required= Decimal(payload['duration'])*dict(route.credits_per_second)[payload['resolution']] if isinstance(route,MarketVideoRoute) else route.public_credits
+            required= Decimal(payload['duration'])*dict(route.credits_per_second)[payload['resolution']] if isinstance(route,MarketVideoRoute) else route.public_credits*(payload['count'] if route.variable_counts else 1)
             if type(consumed) not in (int,Decimal) or consumed!=required:
                 return ProviderOutcome('unknown',result={'reason':'billing_mismatch'})
             result=data.get('resultJson')
             if not isinstance(result,str) or len(result)>MAX_JSON:return ProviderOutcome('unknown')
             urls=strict_json(result).get('resultUrls')
-            if not isinstance(urls,list) or len(urls)!=route.output_count or any(not isinstance(u,str) or not checkout_url(u,self.hosts) for u in urls) or len(set(urls))!=len(urls):return ProviderOutcome('unknown')
+            if not isinstance(urls,list) or len(urls)!=(payload['count'] if isinstance(route,MarketImageRoute) and route.variable_counts else route.output_count) or any(not isinstance(u,str) or not checkout_url(u,self.hosts) for u in urls) or len(set(urls))!=len(urls):return ProviderOutcome('unknown')
             return ProviderOutcome('done',media=tuple(self._download(u,video_seconds=payload['duration'] if isinstance(route,MarketVideoRoute) else None) for u in urls))
         except (httpx.HTTPError,ValueError,TypeError,AttributeError,RecursionError):return ProviderOutcome('unknown')
 

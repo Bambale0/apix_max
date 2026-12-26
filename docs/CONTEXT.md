@@ -201,3 +201,5 @@ local disabled route; native/bot/own recipe/trend conditional ratio support.
 - Wan 2.7 T2V offline: 3/5 APIX credits/sec, 16/24 KIE credits/sec, 2/3/5/8/10/12/15 seconds, five ratios, integer provider duration and ratio field, exact source defaults. No audio URL, seed, unsupported marker or live provider action.
 
 - Wan 2.7 I2V offline: source bot/miniapp cap explicitly defaults to one initial photo; KIE separately supports additional final-frame/continuation modes, not exposed by this source route. Owner-scoped JPEG/PNG/WebP ≤20 MiB local, exact scalar first_frame_url and receipt binding, fixed source defaults, 3/5 source credits/sec vs 16/24 KIE, disabled staging and no live generation.
+
+- Wan 2.7 Image Base and Pro T2I offline: standard n=1/2/4 with flat original APIX price per task (verified source bot + Mini App), upstream 4.8/12 KIE credits per returned image. Exact tier options, no hidden sequential/thinking or references, exact usage and all output originals atomically. No enabling until actual cost/margin/account review; no live generation.

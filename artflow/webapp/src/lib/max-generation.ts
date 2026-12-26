@@ -59,7 +59,8 @@ export function nativeImageEstimateMinor(model:ModelInfo,quality:string,count:nu
   const bundle=model.fixed_bundle_outputs;
   if(bundle!=null&&(!Number.isSafeInteger(bundle)||bundle<2||bundle>4||count!==bundle||model.counts?.length!==1||model.price_per_output!==false))return null;
   const unit=Math.round((model.quality_prices?.[quality]??model.quality_options?.find(opt=>opt.value===quality)?.credits??model.credits)*100);
-  const total=unit*(bundle==null?count:1);
+  if(model.task_price_for_counts&&(bundle!=null||model.price_per_output!==false||!model.counts?.includes(count)||model.counts.length<2))return null;
+  const total=unit*(bundle==null&&!model.task_price_for_counts?count:1);
   return Number.isSafeInteger(total)&&total>0?total:null;
 }
 
@@ -85,7 +86,7 @@ export function nativeInput(kind:"image"|"video",draft:GenerationDraft,model:Mod
   if(!model.modes.includes(mode)||refs.length>(model.max_refs||0))throw new Error("Модель не поддерживает выбранные материалы.");
   if(kind==="video"&&draft.mode!==mode)throw new Error("Выбранный режим и референсы не совпадают.");
   const input:NativeInput={model:model.key,prompt:draft.prompt.trim(),mode,count:kind==="image"?draft.count:1,reference_ids:refs};
-  if(kind==="image"&&model.fixed_bundle_outputs!=null&&nativeImageEstimateMinor(model,draft.quality,input.count)===null)throw new Error("Пакет результатов не подтверждён.");
+  if(kind==="image"&&(model.fixed_bundle_outputs!=null||model.task_price_for_counts)&&nativeImageEstimateMinor(model,draft.quality,input.count)===null)throw new Error("Пакет результатов не подтверждён.");
   if(!input.prompt)throw new Error("Введите промпт.");
   if(model.max_prompt&&input.prompt.length>model.max_prompt)throw new Error("Промпт слишком длинный.");
   if(model.aspect_ratios?.length&&refs.length>=(model.aspect_ratio_min_refs??0))input.aspect_ratio=draft.aspectRatio;

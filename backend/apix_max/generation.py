@@ -48,6 +48,7 @@ class VerifiedModel(BaseModel):
     max_reference_bytes: int | None = Field(default=None,ge=1,le=256*1024*1024,strict=True)
     pricing: Literal['fixed','per_second','per_second_with_video_refs']
     fixed_bundle_outputs: int|None=Field(default=None,ge=2,le=4,strict=True)
+    task_price_for_counts: bool=False
     provider_route_version: str | None = Field(default=None,max_length=128)
     aspect_ratio: list[str] = Field(default_factory=list)
     aspect_ratio_min_refs: int=Field(default=0,ge=0,le=50,strict=True)
@@ -61,6 +62,7 @@ class VerifiedModel(BaseModel):
     def tier_contract(self):
         if self.aspect_ratio_min_refs and (self.aspect_ratio_min_refs<2 or self.aspect_ratio_min_refs>self.max_refs or not self.aspect_ratio or self.modes!=['image']):raise ValueError('Invalid conditional aspect ratio')
         if self.fixed_bundle_outputs is not None and (self.pricing!='fixed' or self.counts!=[self.fixed_bundle_outputs] or self.duration or self.sponsored_actor_limit or self.sponsored_global_limit):raise ValueError('Invalid fixed output bundle')
+        if self.task_price_for_counts and (self.pricing!='fixed' or self.fixed_bundle_outputs is not None or len(self.counts)<2 or self.counts!=sorted(set(self.counts)) or any(n not in (1,2,3,4) for n in self.counts) or self.duration or self.sponsored_actor_limit or self.sponsored_global_limit):raise ValueError('Invalid variable task price')
         if bool(self.sponsored_actor_limit)!=bool(self.sponsored_global_limit) or self.sponsored_actor_limit>self.sponsored_global_limit:raise ValueError('Invalid sponsored quota')
         if any(k not in self.reference_kinds or not 1<=v<=self.max_refs for k,v in self.reference_limits.items()):raise ValueError('Invalid reference limits')
         if self.reference_content_types and (self.reference_kinds!=['image'] or not self.max_refs):raise ValueError('Photo content types require an image-only contract')
@@ -148,7 +150,7 @@ class GenerationService:
             raise GenerationDisabled('Модель пока недоступна')
         try: config=VerifiedModel.model_validate(model.contract.get('generation')).model_dump()
         except ValidationError as exc:raise GenerationDisabled('Контракт модели не подтверждён') from exc
-        if config['fixed_bundle_outputs'] is not None and kind!='image':raise GenerationError('Неподдерживаемый пакет результатов')
+        if (config['fixed_bundle_outputs'] is not None or config['task_price_for_counts']) and kind!='image':raise GenerationError('Неподдерживаемый пакет результатов')
         if params.mode not in config.get('modes',[]) or params.count not in config.get('counts',[]):
             raise GenerationError('Неподдерживаемые параметры')
         if not params.prompt.strip(): raise GenerationError('Введите промпт')
@@ -204,7 +206,7 @@ class GenerationService:
             try: validate_amount(unit)
             except ValueError as exc: raise GenerationDisabled('Стоимость неизвестна') from exc
         billable_us=None
-        if config.get('pricing')=='fixed': cost=unit if config['fixed_bundle_outputs'] is not None else unit*params.count
+        if config.get('pricing')=='fixed': cost=unit if config['fixed_bundle_outputs'] is not None or config['task_price_for_counts'] else unit*params.count
         elif config.get('pricing')=='per_second' and params.duration:
             cost=unit*params.duration*params.count
             if config['require_billed_duration']:billable_us=params.duration*1_000_000*params.count

@@ -123,6 +123,41 @@ test("Grok fixed two-image bundle submits one quote at the task price", async ({
   expect(submitted[0].request_key).toMatch(/^[a-f0-9-]{36}$/);
 });
 
+test("Wan Image four outputs retain one task price in the native composer", async ({page}) => {
+  const submitted: any[]=[],quotes:any[]=[];
+  const model={key:"wan/2-7-image",display_name:"Wan Image",credits:1.5,native_generation:true,available_in_studio:true,modes:["text"],counts:[1,2,4],max_refs:0,price_per_output:false,task_price_for_counts:true,quality_options:[{value:"1K",credits:1.5},{value:"2K",credits:2}],aspect_ratios:["1:1"]};
+  await page.route("https://st.max.ru/js/max-web-app.js", r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/v1/**", async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/models/image")return route.fulfill({json:[model]});
+    if(path==="/api/v1/catalog")return route.fulfill({json:{cards:{image:["Wan Image"],video:[],music:[]},variants:[],generation_enabled:true}});
+    if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/generate/image/quote"){quotes.push(route.request().postDataJSON());return route.fulfill({json:{quote_revision:1,cost_minor:150,cost_credits:1.5,balance_credits:10,can_run:true}});}
+    if(path==="/api/v1/generate/image"&&route.request().method()==="POST"){
+      const body=route.request().postDataJSON();submitted.push(body);
+      return route.fulfill({status:202,json:{id:101,model:model.key,gen_type:"image",status:"pending",native_generation:true,publication_allowed:false,prompt:body.prompt}});
+    }
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:"Создать фото — главный сценарий"}).click();
+  await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Synthetic QA prompt");
+  await expect(page.getByText("Одна цена за задачу, независимо от количества изображений",{exact:true})).toBeVisible();
+  await page.getByRole("group",{name:"Результатов в задаче"}).getByRole("button",{name:"4",exact:true}).click();
+  await page.getByRole("complementary").getByRole("button",{name:"Создать",exact:true}).click();
+  await expect.poll(()=>submitted.length).toBe(1);
+  expect(submitted[0]).toMatchObject({model:model.key,prompt:"Synthetic QA prompt",quoted_minor:150,quote_revision:1,count:4,mode:"text",reference_ids:[]});
+  expect(quotes[0]).toMatchObject({count:4,model:model.key});
+  expect(submitted[0].request_key).toMatch(/^[a-f0-9-]{36}$/);
+});
+
 test("native result publication requires explicit confirmation and can be removed", async ({page}) => {
   let published=false;
   const mutations: string[]=[];
