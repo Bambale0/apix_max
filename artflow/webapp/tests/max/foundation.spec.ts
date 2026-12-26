@@ -1281,6 +1281,8 @@ test("Kling 3 single shot text mode audio switch is preserved through explicit q
   await page.goto("/app/");
   await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
   await page.getByRole("button",{name:/Оживить фото/}).first().click();
+  await page.getByRole("group",{name:"Режим"}).getByRole("button",{name:"Текст",exact:true}).click();
+  await expect(page.getByRole("group",{name:"Режим"}).getByRole("button",{name:"Текст",exact:true})).toHaveAttribute("aria-pressed","true");
   await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Synthetic single shot");
   await page.getByRole("button",{name:"3 сек",exact:true}).click();
   await page.getByRole("button",{name:"std",exact:true}).click();
