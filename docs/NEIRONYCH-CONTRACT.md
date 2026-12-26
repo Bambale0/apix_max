@@ -150,3 +150,33 @@ worker lease (including multi-file ticket+PUT), never requeued. Tests
 verify real adapter request shape using synthetic local mock transports
 and separately exercise scoped PostgreSQL concurrency. No real paid or
 read-only provider request is made by development/CI.
+
+## Nano Banana image edits: explicit offline revisions
+
+Exact original APIX `c310c499.../artflow/api/image_service.py` defines
+reference caps NB2/NB2.1/Pro/Lite as 4/4/4/10 and model-specific ratios.
+Exact independent Neironych gateway source
+`Bambale0/ooo@66b756459c2153d39df3b803db3724cac9499c7a`:
+`app/contracts/registry.py` (`image_reference_limit`, `nano_aspect_ratios`,
+`validate_request`); `app/inference/router.py` lines 293–335 explicitly
+uses the multipart count cap (not just JSON references); `app/contracts/catalog.json`
+model procurement tiers; `app/inference/service.py` image quote uses the
+same default generation rate for each image, with no reference-image fee
+on these models. Pinned public SDK d27b658 confirms model ids and 1K/2K/4K
+(Lite 1K only) default price tiers. These are reviewed source contracts,
+not an account entitlement or confirmed live provider outcome.
+
+Use the strict intersection: NB2 up to 3 references and 5 ratios; NB2.1
+up to 4 and 14 ratios; Pro up to 4 and 10 ratios; Lite up to 3 and 5 ratios.
+All use one output per task, exact resolution mapping, 48 MiB aggregate
+local bound (not a claimed upstream size cap), original private bytes
+as repeated multipart `image[]`. Quote and transport both reject excess
+slots, unsupported mode, ratio or resolution, and foreign media before
+network submission. No new source or upstream price is guessed.
+`stage-local-image-references --max-user-id ...` requires the existing
+exact disabled base contracts, local SQLite catalog admin and no jobs for
+those model keys; existing edited tier prices are retained, revision and
+source/gateway evidence audited. Base staging never overwrites these
+revisions. Runtime has 30 selectable **offline route revisions** after
+adding the four; all live code-level release gates remain closed. No paid
+requests, no real provider or server deployment.

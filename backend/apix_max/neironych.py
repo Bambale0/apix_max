@@ -43,6 +43,10 @@ class Route:
     image_quality_value:str|None=None
     reject_reference_markers:bool=False
     reference_policy:ReferencePolicy|None=None
+    image_reference_limit:int|None=None
+    image_ratios:tuple[str,...]=()
+    image_resolutions:tuple[str,...]=()
+    image_max_outputs:int|None=None
 
     def __post_init__(self):
         if not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',self.version):raise ValueError('Invalid route version')
@@ -52,6 +56,9 @@ class Route:
         if not set(self.allowed_options)<=legal[self.endpoint]:raise ValueError('Invalid route options')
         if self.endpoint in ('chat','responses') and (type(self.max_output_tokens) is not int or not 1<=self.max_output_tokens<=8192):raise ValueError('Explicit text output limit required')
         if self.image_edits and self.endpoint!='image':raise ValueError('Invalid edit route')
+        if self.image_reference_limit is not None and (not self.image_edits or type(self.image_reference_limit) is not int or not 1<=self.image_reference_limit<=16):raise ValueError('Invalid image reference cap')
+        if (self.image_ratios or self.image_resolutions or self.image_max_outputs is not None) and self.endpoint!='image':raise ValueError('Invalid image bounds')
+        if self.image_max_outputs is not None and (type(self.image_max_outputs) is not int or not 1<=self.image_max_outputs<=4):raise ValueError('Invalid image output cap')
         legal_modes=('text','image','video','audio') if self.omni_refs else ('image',) if self.vision_mode=='image' else ('video',) if self.vision_mode=='video_frames' else ('text','image') if self.image_edits else ('text',)
         if self.allowed_modes and (not set(self.allowed_modes)<=set(legal_modes) or len(self.allowed_modes)!=len(set(self.allowed_modes))):raise ValueError('Invalid mode mapping')
         if self.image_size_matrix is not None:
@@ -139,6 +146,10 @@ class NeironychAdapter:
             if body.get('resolution',route.fixed_resolution).lower()!=route.fixed_resolution.lower():raise ValueError('Wrong resolution tariff')
             body['resolution']=route.fixed_resolution
         if route.endpoint=='image':
+            if route.image_reference_limit is not None and (len(refs)>route.image_reference_limit or (bool(refs)!=(payload['mode']=='image'))):raise ValueError('Unverified image reference count or mode')
+            if route.image_ratios and body.get('aspect_ratio') not in route.image_ratios:raise ValueError('Unverified image ratio')
+            if route.image_resolutions and body.get('resolution') not in route.image_resolutions:raise ValueError('Unverified image resolution')
+            if route.image_max_outputs is not None and (type(payload['count']) is not int or not 1<=payload['count']<=route.image_max_outputs):raise ValueError('Unverified image output count')
             body.update({'n':payload['count'],'response_format':'b64_json'})
             if refs:
                 files=[]; total=0
