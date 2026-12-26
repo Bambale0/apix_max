@@ -349,8 +349,8 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   }, [data?.user.miniapp_ux2_available, ux2]);
 
   useEffect(() => {
-    if (activeTab === "owner" && data?.user.is_admin !== true && data?.user.user_admin !== true && data?.user.operations_admin !== true && data?.user.manual_credit_admin !== true && data?.user.finance_admin !== true) setActiveTab("profile");
-  }, [activeTab, data?.user.is_admin,data?.user.user_admin,data?.user.operations_admin,data?.user.manual_credit_admin,data?.user.finance_admin]);
+    if (activeTab === "owner" && data?.user.is_admin !== true && data?.user.user_admin !== true && data?.user.operations_admin !== true && data?.user.manual_credit_admin !== true && data?.user.finance_admin !== true && data?.user.catalog_admin !== true) setActiveTab("profile");
+  }, [activeTab, data?.user.is_admin,data?.user.user_admin,data?.user.operations_admin,data?.user.manual_credit_admin,data?.user.finance_admin,data?.user.catalog_admin]);
 
   useEffect(() => {
     if (mode !== "live") return;
@@ -1376,7 +1376,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         if (alive()) { setMusicModel(prompt.model!); setMusicPrompt(prompt.prompt_text); setActiveTab("music"); }
       }} />;
       if (activeTab === "help") return <LilacHelp api={api} onNavigate={setActiveTab} />;
-      if (activeTab === "owner" && (data.user.user_admin === true||data.user.operations_admin === true||data.user.manual_credit_admin === true||data.user.finance_admin === true)) return <NativeAdminHome key={data.user.id} api={api} actor={data.user.id} users={data.user.user_admin===true} operations={data.user.operations_admin===true} manual={data.user.manual_credit_admin===true} finance={data.user.finance_admin===true} />;
+      if (activeTab === "owner" && (data.user.user_admin === true||data.user.operations_admin === true||data.user.manual_credit_admin === true||data.user.finance_admin === true||data.user.catalog_admin === true)) return <NativeAdminHome key={data.user.id} api={api} actor={data.user.id} users={data.user.user_admin===true} operations={data.user.operations_admin===true} manual={data.user.manual_credit_admin===true} finance={data.user.finance_admin===true} catalog={data.user.catalog_admin===true} />;
       if (activeTab === "owner" && data.user.is_admin === true) return <LilacOwner key={data.user.id} api={api} ownerId={data.user.id} systemPanel={<LilacAdminSystemPanel api={api} ownerId={data.user.id} />} />;
       if (activeTab === "account") return <LilacAccountEditor key={data.user.id} api={api} ownerId={data.user.id} onSaved={() => void refreshCore()} />;
     }
@@ -1450,7 +1450,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
           {lilac && <Button variant="outline" onClick={() => setActiveTab("help")}><CircleHelp aria-hidden="true" />Помощь</Button>}
           {lilac && <Button variant="outline" onClick={() => setActiveTab("account")}><UserRoundCog aria-hidden="true" />Редактировать профиль</Button>}
           <Button variant="outline" onClick={() => setActiveTab("settings")}><Settings aria-hidden="true" />{data.user.language === "en" ? "Settings" : "Настройки"}</Button>
-          {lilac && (data.user.is_admin === true || data.user.user_admin === true || data.user.operations_admin === true || data.user.manual_credit_admin === true || data.user.finance_admin === true) && <Button variant="outline" onClick={() => setActiveTab("owner")}><ShieldCheck aria-hidden="true" />Управление APIX</Button>}
+          {lilac && (data.user.is_admin === true || data.user.user_admin === true || data.user.operations_admin === true || data.user.manual_credit_admin === true || data.user.finance_admin === true || data.user.catalog_admin === true) && <Button variant="outline" onClick={() => setActiveTab("owner")}><ShieldCheck aria-hidden="true" />Управление APIX</Button>}
         </> : undefined}
         user={data.user}
         tasks={data.recentTasks}

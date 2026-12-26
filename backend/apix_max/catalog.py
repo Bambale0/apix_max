@@ -103,6 +103,10 @@ class Catalog:
             if user is None or user.is_blocked: raise CatalogDenied('User unavailable')
             s.execute(self.store.insert(CatalogAdmin).values(user_id=user.id).on_conflict_do_nothing(index_elements=[CatalogAdmin.user_id]))
 
+    def granted(self,actor_id):
+        with self.store.transaction() as s:
+            return s.get(CatalogAdmin,actor_id) is not None
+
     def admin_list(self,actor_id):
         with self.store.transaction() as s:
             if s.get(CatalogAdmin,actor_id) is None: raise CatalogDenied('Permission denied')
