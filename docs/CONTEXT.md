@@ -102,3 +102,10 @@ binary upload, random temporary URL and filename binding; no public upload
 link, no automatic retry after durable claim. Exact ordered receipt digests
 before paid POST and verified original input echo on status. Separate
 upload review gate remains closed; no production call or deployment.
+
+### Resumable private media ingress
+Owner-scoped bounded 2 MiB chunks, exact manifest, atomic finalize/idempotent
+private reference, server duration/original bytes, bounded admission/expiry.
+Native large audio/video resumes after reselect; original raw path unchanged.
+20 MiB default, opt-in local cap up to 100 MiB; source general video 200 MiB.
+DB development storage only, separate disabled sweep, no provider activation.

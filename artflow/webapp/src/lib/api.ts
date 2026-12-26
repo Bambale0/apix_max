@@ -443,6 +443,22 @@ export class MiniAppApi {
   }
 
   async uploadNativeMedia(file:File,signal?:AbortSignal):Promise<{url:string;kind?:string;content_type?:string;size?:number}>{
+    if(/^(audio|video)\//i.test(file.type)&&file.size>8*1024*1024){
+      const auth=this.currentInitData();
+      const {uploadResumable}=await import("./resumable-media");
+      return uploadResumable(file,async (path,init={})=>{
+        for(let attempt=0;;attempt++){
+          if(signal?.aborted)throw new DOMException("Загрузка отменена","AbortError");
+          if(!auth||auth!==this.currentInitData())throw new Error("Сессия MAX изменилась.");
+          let response:Response;
+          try{response=await fetch("/api/v1/media-uploads"+path,{...init,signal,credentials:"same-origin",redirect:"error",cache:"no-store",headers:{...init.headers,"X-Max-Init-Data":auth}});}
+          catch(error){if(signal?.aborted||attempt>=2)throw error;await new Promise(resolve=>setTimeout(resolve,300*(attempt+1)));continue;}
+          if(!response.ok){if(attempt<2&&(response.status>=500||response.status===429)){await new Promise(resolve=>setTimeout(resolve,300*(attempt+1)));continue;}throw await readApiError(response);}
+          if(auth!==this.currentInitData()||signal?.aborted)throw new Error("Сессия MAX изменилась.");
+          return asRecord(await response.json());
+        }
+      },signal);
+    }
     const response=await fetch("/api/v1/media/reference",{method:"PUT",signal,credentials:"same-origin",redirect:"error",cache:"no-store",body:file,
       headers:{"X-Max-Init-Data":this.currentInitData(),"X-File-Name":encodeURIComponent(file.name),"Content-Type":file.type||"application/octet-stream"}});
     if(!response.ok)throw await readApiError(response);
