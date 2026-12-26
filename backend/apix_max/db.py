@@ -853,7 +853,7 @@ class Store:
                     native_omni=bool(spec.get('reference_limits')),native_typed_references=spec.get('reference_policy') is not None,reference_limits=spec.get('reference_limits',{}),generate_audio_option=spec.get('generate_audio_option',False),
                     max_prompt=spec.get('max_prompt'),require_billed_duration=spec.get('require_billed_duration',False),
                     modes=spec.get('modes',[]),counts=spec.get('counts',[]),max_refs=spec.get('max_refs',0),
-                    aspect_ratios=spec.get('aspect_ratio',[]),aspect_ratio_min_refs=spec.get('aspect_ratio_min_refs',0),duration_options=spec.get('duration',[]),
+                    aspect_ratios=spec.get('aspect_ratio',[]),aspect_ratio_modes=spec.get('aspect_ratio_modes') or spec.get('modes',[]),quality_by_mode=spec.get('quality_by_mode',{}),aspect_ratio_min_refs=spec.get('aspect_ratio_min_refs',0),duration_options=spec.get('duration',[]),
                     resolution_options=spec.get('resolution',[]),quality_options=[{'value':x,**({'credits':spec['quality_price_minor'][x]/100} if x in spec.get('quality_price_minor',{}) else {})} for x in spec.get('quality',[])],
                     is_per_second=spec.get('pricing') in ('per_second','per_second_with_video_refs'),price_per_output=spec.get('pricing')=='fixed' and spec.get('fixed_bundle_outputs') is None and not spec.get('task_price_for_counts',False),fixed_bundle_outputs=spec.get('fixed_bundle_outputs'),task_price_for_counts=spec.get('task_price_for_counts',False))
                 if spec.get('quality_price_minor'):value['quality_prices']={k:v/100 for k,v in spec['quality_price_minor'].items()}

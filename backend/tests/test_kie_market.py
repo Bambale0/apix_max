@@ -406,8 +406,8 @@ def test_wan27_text_integer_duration_ratio_and_exact_receipt(setup,tmp_path):
 
 
 @pytest.mark.parametrize('model_key,version,qualities,quality,retail,vendor',[
-    ('wan/2-7-image','kie-market-wan27-photo-text-v1',{'1K':150,'2K':200},'1K',150,19.2),
-    ('wan/2-7-image-pro','kie-market-wan27-photo-pro-text-v1',{'1K':150,'2K':200,'4K':250},'4K',250,48),
+    ('wan/2-7-image','kie-market-wan27-photo-v2',{'1K':150,'2K':200},'1K',150,19.2),
+    ('wan/2-7-image-pro','kie-market-wan27-photo-pro-v2',{'1K':150,'2K':200,'4K':250},'4K',250,48),
 ])
 def test_wan27_variable_output_flat_source_task_and_exact_supplier_count(setup,model_key,version,qualities,quality,retail,vendor):
     from apix_max.generation import GenerationError

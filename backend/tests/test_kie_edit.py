@@ -333,3 +333,65 @@ def test_wan27_first_frame_only_uses_exact_owned_scalar_echo(setup,tmp_path):
         row=s.get(GenerationJob,job);assert row.status=='done'
         mid=row.result['media_ids'][0];assert s.scalar(select(WalletReservation.status).where(WalletReservation.operation_key==f'generation:{job}'))=='captured'
     assert len(downloads)==1 and media.get(uid,mid,'result').data==mp4 and Wallet(store).balance(uid)==9400
+
+
+def test_wan27_photo_dual_mode_preserves_prices_order_and_quality(setup):
+    import struct,zlib
+    from apix_max.catalog import PriceChange
+    from apix_max.kie_market import WAN27_PHOTO_PRO_KEY as key,WAN27_PHOTO_PRO_VERSION as version
+    from apix_max.image_dimensions import dimensions
+    store,uid,media,*_=setup
+    def png(width,height,shade=0):
+        def chunk(name,data):return struct.pack('>I',len(data))+name+data+struct.pack('>I',zlib.crc32(name+data))
+        return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',width,height,8,0,0,0,0))+chunk(b'IDAT',zlib.compress((b'\0'+bytes([shade])*width)*height))+chunk(b'IEND',b'')
+    # Model-specific probe rejects dimensions, without modifying original bytes.
+    a,b=png(240,320),png(300,240,128)
+    assert dimensions(a,'image/png')==(240,320)
+    assert dimensions(b,'image/png')==(300,240)
+    assert dimensions(PNG,'image/png') is None
+    ids=[media.create_reference(uid,Output(data,'ref.png','image/png'))['id'] for data in (a,b)]
+    tiny=media.create_reference(uid,Output(png(239,320),'tiny.png','image/png'))['id']
+    assert stage_local(store,1,key=key)['staged']==1
+    # Simulate the precise old disabled text-only v1 contract and admin prices.
+    with store.transaction() as s:
+        row=s.get(CatalogModel,key);old=dict(row.contract);spec=dict(old['generation'])
+        spec.update(modes=['text'],provider_route_version='kie-market-wan27-photo-pro-text-v1',max_refs=0,reference_kinds=[],max_reference_bytes=None,aspect_ratio_modes=[],quality_by_mode={},reference_content_types=[],reference_max_file_bytes=None,reference_min_dimension=None,quality_price_minor={'1K':175,'2K':225,'4K':275})
+        old.update(generation=spec,provider={**old['provider'],'version':spec['provider_route_version']},candidate_evidence={**old['candidate_evidence'],'route_version':spec['provider_route_version']})
+        row.contract=old
+    assert stage_local(store,1,key=key)['staged']==1
+    assert stage_local(store,1,key=key)['unchanged']==1
+    with store.transaction() as s:
+        row=s.get(CatalogModel,key);spec=row.contract['generation']
+        assert not row.enabled and spec['quality_price_minor']=={'1K':175,'2K':225,'4K':275}
+        assert spec['modes']==['text','image'] and spec['max_refs']==9
+        row.enabled=True
+    public=next(m for m in store.catalog('image') if m['key']==key)
+    assert public['aspect_ratio_modes']==['text'] and public['quality_by_mode']['image']==['1K','2K']
+    svc=GenerationService(store,enabled=True)
+    p=GenerationInput(model=key,mode='image',prompt='Synthetic photo edit',count=2,quality='2K',reference_ids=[*ids,ids[0]])
+    for patch in ({'quality':'4K'},{'aspect_ratio':'1:1'},{'reference_ids':[tiny]},{'reference_ids':[ids[0]]*10},{'mode':'text'}):
+        with pytest.raises(GenerationError):svc.quote(uid,'image',p.model_copy(update=patch))
+    q=svc.quote(uid,'image',p);assert q.cost_minor==225
+    jid=svc.submit(uid,'image',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))['id']
+    uploaded=[];created=[];raw=[];echo=[];result_urls=['https://'+HOST+'/one.png','https://'+HOST+'/two.png']
+    def handler(req):
+        if req.url.host=='kieai.redpandaai.co':
+            obj=receipt(req,[a,b,a][len(uploaded)]);uploaded.append(obj['data']['downloadUrl']);return httpx.Response(200,json=obj)
+        if req.method=='POST':
+            data=json.loads(req.content);created.append(data)
+            assert data=={'model':key,'input':{'prompt':p.prompt,'resolution':'2K','n':2,'enable_sequential':False,'thinking_mode':False,'watermark':False,'seed':0,'input_urls':uploaded}}
+            return httpx.Response(200,json={'code':200,'data':{'taskId':TASK}})
+        return httpx.Response(200,json={'code':200,'data':{'taskId':TASK,'model':key,'state':'success','creditsConsumed':24,'param':json.dumps({'model':key,'input':{**created[0]['input'],'input_urls':echo}}),'resultJson':json.dumps({'resultUrls':result_urls})}})
+    def download(req):raw.append(str(req.url));return httpx.Response(200,content=PNG)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c,httpx.Client(transport=httpx.MockTransport(download)) as r:
+        adapter=MarketAdapter(c,r,'synthetic',market_routes(),media,result_hosts={HOST},enabled=True,upload_reviewed=True)
+        scope={(key,'image',version)};assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        with store.transaction() as s:job=s.get(GenerationJob,jid);op=job.provider_client_id;payload=job.payload
+        echo[:]=[uploaded[1],uploaded[0],uploaded[2]]
+        assert adapter.poll(task_id=TASK,request_key=op,actor_id=uid,payload=payload).state=='unknown'
+        assert raw==[]
+        echo[:]=uploaded
+        assert cycle_once(store,adapter,scope,recovery=True,now=datetime.now(timezone.utc)+timedelta(seconds=5))['polled_terminal']
+    assert len(uploaded)==3 and len(created)==1 and raw==result_urls
+    with store.transaction() as s:
+        job=s.get(GenerationJob,jid);assert job.status=='done' and job.cost_minor==225 and len(job.result['media_ids'])==2

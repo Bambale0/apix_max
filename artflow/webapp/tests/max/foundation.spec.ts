@@ -1215,3 +1215,45 @@ test("Grok Animate only exposes explicit aspect ratio after a second private pho
   await page.getByRole("button",{name:/Запустить за 6/}).click();await expect.poll(()=>submitted.length).toBe(1);
   expect(legacy).toEqual([]);expect(uploads).toEqual([a,b]);expect(submitted[0]).toMatchObject({model:model.key,mode:"image",duration:6,aspect_ratio:"9:16",reference_ids:[a,b],prompt:"Animate @Image 1 and @Image 2",quoted_minor:600});
 });
+
+test("Wan Pro ref edit requires new supported quality and keeps saved private photo",async({page})=>{
+  const submitted:any[]=[],quotes:any[]=[];
+  const id="00000000-0000-4000-8000-000000000093";
+  const model={key:"wan/2-7-image-pro",display_name:"Wan Pro",credits:1.5,native_generation:true,available_in_studio:true,modes:["text","image"],counts:[1,2,4],max_refs:9,price_per_output:false,task_price_for_counts:true,quality_options:[{value:"1K",credits:1.5},{value:"2K",credits:2},{value:"4K",credits:2.5}],quality_by_mode:{text:["1K","2K","4K"],image:["1K","2K"]},aspect_ratios:["1:1"],aspect_ratio_modes:["text"]};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.addInitScript(({key,id})=>{
+    sessionStorage.setItem("apix:ux2:drafts:v3:1",JSON.stringify({version:3,owner:1,drafts:{image:{kind:"image",model:key,prompt:"Synthetic saved photo edit",promptId:null,aspectRatio:"1:1",quality:"4K",mode:"image",resolution:"720p",videoUrl:"",grokMode:"normal",count:4,taskCount:1,duration:5,videoStart:0,videoEnd:null,seed:null,referenceUrls:[],audioIds:[],characterIds:[],wanAudio:true,wanNsfwChecker:true,referenceMaterials:[{id:"saved-photo",url:"/api/v1/media/"+id,included:true}]}}}));
+  },{key:model.key,id});
+  await page.route("**/api/web/upload-media/check",r=>r.fulfill({json:{status:"available"}}));
+  await page.route("**/api/v1/**",async r=>{
+    const p=new URL(r.request().url()).pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/models/image")return r.fulfill({json:[model]});
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:["Wan Pro"],video:[],music:[]},variants:[],generation_enabled:true}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(p==="/api/v1/generate/image/quote"){quotes.push(r.request().postDataJSON());return r.fulfill({json:{quote_revision:4,cost_minor:200,cost_credits:2,balance_credits:10,can_run:true}});}
+    if(p.startsWith("/api/v1/generation-intents/"))return r.fulfill({status:404,json:{error:"not found"}});
+    if(p==="/api/v1/generate/image"&&r.request().method()==="POST"){const body=r.request().postDataJSON();submitted.push(body);return r.fulfill({status:202,json:{id:101,model:model.key,gen_type:"image",status:"pending",native_generation:true,publication_allowed:false,prompt:body.prompt}});}
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:"Создать фото — главный сценарий"}).click();
+  await expect(page.getByPlaceholder("Сцена, стиль, свет, движение, детали")).toHaveValue("Synthetic saved photo edit");
+  await expect(page.getByText("Выберите качество для этого режима. Предыдущее качество недоступно.",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"4K",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"1:1",exact:true})).toHaveCount(0);
+  const create=page.getByRole("complementary").getByRole("button",{name:"Создать",exact:true});
+  await expect(create).toBeDisabled();
+  await page.getByRole("button",{name:"2K",exact:true}).click();
+  await expect(create).toBeEnabled();await create.click();
+  await expect.poll(()=>submitted.length).toBe(1);
+  expect(quotes[0]).toMatchObject({model:model.key,mode:"image",quality:"2K",count:4,reference_ids:[id]});
+  expect(submitted[0]).toMatchObject({model:model.key,mode:"image",quality:"2K",count:4,reference_ids:[id],quoted_minor:200});
+  expect(submitted[0]).not.toHaveProperty("aspect_ratio");
+});

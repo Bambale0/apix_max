@@ -284,7 +284,7 @@ function GenerationScreen({
   const ratioModes = selectedModel?.aspect_ratio_modes?.length ? selectedModel.aspect_ratio_modes : modes;
   const ratioReferencesReady = kind === "image" || effectiveVideoAspectRatio(draft, selectedModel) !== null;
   const ratios = ratioReferencesReady && ratioModes.includes(draft.mode) && selectedModel?.aspect_ratios?.length ? selectedModel.aspect_ratios : [];
-  const qualities = selectedModel?.quality_options?.length ? selectedModel.quality_options : [];
+  const qualities = (selectedModel?.quality_options??[]).filter(opt=>!selectedModel?.quality_by_mode?.[draft.mode]||selectedModel.quality_by_mode[draft.mode].includes(opt.value));
   const outputCounts = selectedModel?.counts?.length ? selectedModel.counts : [1];
   const durations = listOr(selectedModel?.duration_options, selectedModel?.durations, kind === "motion" ? [] : [5, 10]);
   const resolutions = listOr(selectedModel?.resolution_options, selectedModel?.resolutions, ["720p", "1080p"]);
@@ -301,7 +301,7 @@ function GenerationScreen({
   const maxAudioIds = Math.max(0, Number(selectedModel?.max_audio_ids || 0));
   const maxCharacterIds = Math.max(0, Number(selectedModel?.max_character_ids || 0));
   const refsRequired = kind === "motion" || Boolean(selectedModel?.requires_reference_images) || Boolean(selectedModel && !modelSupports(selectedModel, "text") && modelSupports(selectedModel, "image"));
-  const missingReference = nativeTyped ? draft.mode==="image"&&!draft.typedVideoRefs?.image.length : !kling4Selected && (refsRequired && draft.referenceUrls.length === 0);
+  const missingReference = selectedModel?.quality_by_mode?.image&&draft.mode==="image"&&!draft.referenceUrls.length ? true : nativeTyped ? draft.mode==="image"&&!draft.typedVideoRefs?.image.length : !kling4Selected && (refsRequired && draft.referenceUrls.length === 0);
   const tooManyRefs = draft.referenceUrls.length > maxRefs;
   const missingVideo = !kling4Selected && ((Boolean(selectedModel?.requires_video_input) || draft.mode === "video" || kind === "motion") && !draft.videoUrl);
   const missingPrompt = !draft.prompt.trim() && !draft.promptId && !selectedModel?.key.startsWith("higgsfield/genjutsu/");
@@ -327,7 +327,8 @@ function GenerationScreen({
     : 0;
   const mediaQuotaExceeded = selectedModel?.key === GEMINI_OMNI_MODEL && geminiMediaSlots > GEMINI_MAX_MEDIA_SLOTS;
   const invalidWanDuration = isWan30 && (!Number.isInteger(draft.duration) || draft.duration < 2 || draft.duration > 30);
-  const advancedInvalid = invalidSeed || invalidTrim || tooManyAudioIds || tooManyCharacterIds || mediaQuotaExceeded || invalidWanDuration;
+  const invalidNativeQuality=Boolean(selectedModel?.native_generation&&selectedModel.quality_by_mode?.[draft.mode]&&!selectedModel.quality_by_mode[draft.mode].includes(draft.quality));
+  const advancedInvalid = invalidNativeQuality || invalidSeed || invalidTrim || tooManyAudioIds || tooManyCharacterIds || mediaQuotaExceeded || invalidWanDuration;
   const unsupportedSettings = ux2 && !draft.promptId && Boolean(selectedModel && (
     !modes.includes(draft.mode) ||
     (kind==="video"&&selectedModel.native_generation&&!selectedModel.generate_audio_option&&draft.wanAudio===false) ||
@@ -682,6 +683,7 @@ function GenerationScreen({
               <>
                 {qualities.length ? (
                   <LabeledChips label="Качество">
+                    {selectedModel?.quality_by_mode?.[draft.mode]&&!qualities.some(option=>option.value===draft.quality)&&<p role="alert">Выберите качество для этого режима. Предыдущее качество недоступно.</p>}
                     {qualities.map((quality) => (
                       <button key={quality.value} type="button" aria-pressed={draft.quality === quality.value} className={cn(chipClass(draft.quality === quality.value), "creation-quality-chip shrink-0")} onClick={() => onChange({ quality: quality.value })}>
                         {quality.label || quality.value}

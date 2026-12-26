@@ -11,6 +11,7 @@ import httpx
 from sqlalchemy import select
 from .db import GenerationJob,MarketUploadBinding
 from .media import MediaError
+from .image_dimensions import minimum_dimensions
 from .neironych import image_type
 from .payment_runtime import checkout_url
 
@@ -38,7 +39,7 @@ class PrivateMarketUpload:
         if row is None or row.payload!=payload:raise UploadConflict('Generation identity not confirmed')
         return row
 
-    def _files(self,actor,operation,payload,*,kind="image",policy=None,max_bytes=None,allowed_mimes=()):
+    def _files(self,actor,operation,payload,*,kind="image",policy=None,max_bytes=None,allowed_mimes=(),max_file_bytes=None,min_dimension=None):
         with self.media.store.transaction() as s:
             row=self._job(s,actor,operation,payload,kind=kind,lock=True)
             if row.status!='submitting' or s.get(MarketUploadBinding,row.id) is not None:raise UploadConflict('Submission may already exist')
@@ -48,8 +49,9 @@ class PrivateMarketUpload:
                 fmt=image_type(obj.data)
                 if (obj.kind!='image' or fmt is None or fmt[0] not in ('image/png','image/jpeg','image/webp')
                     or allowed_mimes and fmt[0] not in allowed_mimes
-                    or obj.content_type!=fmt[0] or not 0<len(obj.data)==obj.size_bytes<=min(FILE_LIMIT,self.media.max_bytes)
+                    or obj.content_type!=fmt[0] or not 0<len(obj.data)==obj.size_bytes<=min(FILE_LIMIT,self.media.max_bytes,max_file_bytes or FILE_LIMIT)
                     or hashlib.sha256(obj.data).hexdigest()!=obj.sha256):raise MediaError('Invalid owned reference')
+                if min_dimension and not minimum_dimensions(obj.data,fmt[0],min_dimension):raise MediaError('Photo dimensions below provider minimum')
                 total+=obj.size_bytes
                 if total>min(TOTAL_LIMIT,max_bytes or TOTAL_LIMIT):raise MediaError('Reference byte budget exceeded')
                 files.append((mid,obj.sha256,obj.data,fmt))
@@ -91,8 +93,8 @@ class PrivateMarketUpload:
             return url
         finally:res.close()
 
-    def prepare(self,actor,operation,payload,*,kind="image",policy=None,max_bytes=None,allowed_mimes=()):
-        files=self._files(actor,operation,payload,kind=kind,policy=policy,max_bytes=max_bytes,allowed_mimes=allowed_mimes)
+    def prepare(self,actor,operation,payload,*,kind="image",policy=None,max_bytes=None,allowed_mimes=(),max_file_bytes=None,min_dimension=None):
+        files=self._files(actor,operation,payload,kind=kind,policy=policy,max_bytes=max_bytes,allowed_mimes=allowed_mimes,max_file_bytes=max_file_bytes,min_dimension=min_dimension)
         urls=[];proof=[];folder='max-studio/'+uuid4().hex
         for mid,sha,data,fmt in files:
             url=self._upload(data,fmt,folder)

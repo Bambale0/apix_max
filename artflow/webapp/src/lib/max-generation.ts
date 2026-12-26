@@ -84,13 +84,16 @@ export function nativeInput(kind:"image"|"video",draft:GenerationDraft,model:Mod
   const refs=urls.map(url=>{const id=privateMediaId(url,origin);if(!id)throw new Error("Загрузите референс с устройства в MAX.");return id;});
   const mode=refs.length?"image":"text";
   if(!model.modes.includes(mode)||refs.length>(model.max_refs||0))throw new Error("Модель не поддерживает выбранные материалы.");
-  if(kind==="video"&&draft.mode!==mode)throw new Error("Выбранный режим и референсы не совпадают.");
+  if((kind==="video"||model.quality_by_mode&&Object.keys(model.quality_by_mode).length>0)&&draft.mode!==mode)throw new Error("Выбранный режим и референсы не совпадают.");
   const input:NativeInput={model:model.key,prompt:draft.prompt.trim(),mode,count:kind==="image"?draft.count:1,reference_ids:refs};
   if(kind==="image"&&(model.fixed_bundle_outputs!=null||model.task_price_for_counts)&&nativeImageEstimateMinor(model,draft.quality,input.count)===null)throw new Error("Пакет результатов не подтверждён.");
   if(!input.prompt)throw new Error("Введите промпт.");
   if(model.max_prompt&&input.prompt.length>model.max_prompt)throw new Error("Промпт слишком длинный.");
-  if(model.aspect_ratios?.length&&refs.length>=(model.aspect_ratio_min_refs??0))input.aspect_ratio=draft.aspectRatio;
-  if(model.quality_options?.length)input.quality=draft.quality;
+  if(model.aspect_ratios?.length&&(!model.aspect_ratio_modes?.length||model.aspect_ratio_modes.includes(mode))&&refs.length>=(model.aspect_ratio_min_refs??0))input.aspect_ratio=draft.aspectRatio;
+  if(model.quality_options?.length){
+    if(model.quality_by_mode?.[mode]&&!model.quality_by_mode[mode].includes(draft.quality))throw new Error("Выберите качество, доступное в этом режиме.");
+    input.quality=draft.quality;
+  }
   if(model.resolution_options?.length)input.resolution=draft.resolution;
   if(kind==="video"&&model.duration_options?.length)input.duration=draft.duration;
   if(audioControl)input.generate_audio=draft.wanAudio!==false;

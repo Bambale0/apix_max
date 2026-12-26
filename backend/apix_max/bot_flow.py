@@ -56,8 +56,16 @@ class BotFlow:
     def _cancel_row(self,d):
         return [self._control(d,'cancel','Отменить черновик')]
     def _options(self,d,field):
-        return d['options'].get(field,[])
+        mode=d.get('input_mode');choices=d['options'].get(field,[])
+        if field=='aspect_ratio' and d.get('aspect_ratio_modes') and mode not in d['aspect_ratio_modes']:return []
+        if field=='quality' and d.get('quality_by_mode'):return d['quality_by_mode'].get(mode,[])
+        return choices
     def _next(self,d):
+        if d.get('aspect_ratio_modes') or d.get('quality_by_mode'):
+            d['params']={k:v for k,v in d['params'].items() if v in self._options(d,k)}
+            for k in FIELDS:
+                choices=self._options(d,k)
+                if len(choices)==1:d['params'][k]=choices[0]
         for field in FIELDS:
             choices=self._options(d,field)
             if choices and field not in d['params']:return self._rotate(d,step='option',field=field)
@@ -133,7 +141,7 @@ class BotFlow:
         if not modes:return d,self._render(d,credits,'Нет доступных режимов.')
         base={'kind':d['kind'],'model':row.key,'label':selected['label'],'max_prompt':spec.max_prompt,
             'options':options,'params':params,'prompt':('Составь подробный промпт по видимым материалам на русском.' if d['kind']=='analysis' else ''),'audio_control':spec.generate_audio_option,'draft_id':str(uuid4()),
-            'modes':modes,'aspect_ratio_min_refs':spec.aspect_ratio_min_refs,'reference_kinds':spec.reference_kinds,'reference_limits':spec.reference_limits,'max_refs':spec.max_refs}
+            'modes':modes,'aspect_ratio_modes':spec.aspect_ratio_modes,'quality_by_mode':spec.quality_by_mode,'aspect_ratio_min_refs':spec.aspect_ratio_min_refs,'reference_kinds':spec.reference_kinds,'reference_limits':spec.reference_limits,'max_refs':spec.max_refs}
         d=self._next(self._state('option',input_mode=modes[0],**base)) if len(modes)==1 else self._state('mode',**base)
         return d,self._render(d,credits)
     def _refs(self,s,user,d):
