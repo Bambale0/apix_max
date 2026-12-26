@@ -17,6 +17,7 @@ from .upload_tickets import UploadTicketTransport,UploadTicketError
 from .generation import ProviderOutcome
 from .media import MediaStore, MediaError, Output
 from .vision_frames import sampled_frames
+from .reference_policy import ReferencePolicy
 
 ORIGIN='https://api.xn--e1aikcel5c5a.online'
 MAX_JSON=96*1024*1024
@@ -41,6 +42,7 @@ class Route:
     image_size_matrix:dict[str,dict[str,str]]|None=None
     image_quality_value:str|None=None
     reject_reference_markers:bool=False
+    reference_policy:ReferencePolicy|None=None
 
     def __post_init__(self):
         if not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',self.version):raise ValueError('Invalid route version')
@@ -58,6 +60,7 @@ class Route:
         if self.image_quality_value is not None and (not self.image_size_matrix or self.image_quality_value not in ('high','medium','low')):raise ValueError('Invalid fixed image quality')
         if self.quality_as_resolution and (self.endpoint!='image' or 'quality' not in self.allowed_options or 'resolution' in self.allowed_options):raise ValueError('Invalid resolution mapping')
         if (self.omni_refs or self.require_billed_duration or self.generate_audio_option) and self.endpoint!='video':raise ValueError('Invalid reference route')
+        if self.reference_policy is not None and (not self.omni_refs or self.reject_reference_markers):raise ValueError('Invalid typed reference policy')
         if self.vision_mode is not None and (self.kind!='analysis' or self.endpoint!='chat'):raise ValueError('Invalid vision route')
 
 
@@ -153,9 +156,12 @@ class NeironychAdapter:
             if payload.get('generate_audio') is not None:
                 if not route.generate_audio_option or type(payload['generate_audio']) is not bool:raise ValueError('Audio control not verified')
                 body['generate_audio']=payload['generate_audio']
+            files=[self.media.get(actor_id,ref,'reference') for ref in refs] if route.reference_policy is not None else None
+            if route.reference_policy is not None:
+                route.reference_policy.check(mode=payload['mode'],prompt=payload['prompt'],duration=payload.get('duration'),refs=[(f.kind,f.size_bytes,f.duration_us) for f in files])
             if refs:
                 if not route.omni_refs or self.upload_transport is None:raise ValueError('Reference upload not configured')
-                files=[self.media.get(actor_id,ref,'reference') for ref in refs]
+                if files is None:files=[self.media.get(actor_id,ref,'reference') for ref in refs]
                 if any(f.kind not in ('image','video','audio') for f in files):raise ValueError('Unsupported reference type')
                 if sum(f.size_bytes for f in files)>96*1024*1024:raise ValueError('Reference bytes exceed local bound')
                 # All bytes/ownership validated before asking for any ticket.

@@ -14,6 +14,7 @@ from sqlalchemy import func, or_, select, update
 from .db import CatalogModel, GenerationJob, MediaObject, Store, User
 from .wallet import Wallet, validate_key, validate_amount, WalletConflict
 from .media import MediaStore, MediaError, MediaMissing, Output
+from .reference_policy import ReferencePolicy
 
 Kind = Literal['image', 'video', 'music', 'analysis', 'assistant']
 
@@ -42,6 +43,7 @@ class VerifiedModel(BaseModel):
     sponsored_actor_limit: int = Field(default=0,ge=0,le=100,strict=True)
     sponsored_global_limit: int = Field(default=0,ge=0,le=10000,strict=True)
     reference_limits: dict[str,StrictInt] = Field(default_factory=dict)
+    reference_policy: ReferencePolicy | None = None
     max_reference_bytes: int | None = Field(default=None,ge=1,le=256*1024*1024,strict=True)
     pricing: Literal['fixed','per_second','per_second_with_video_refs']
     provider_route_version: str | None = Field(default=None,max_length=128)
@@ -56,6 +58,10 @@ class VerifiedModel(BaseModel):
     def tier_contract(self):
         if bool(self.sponsored_actor_limit)!=bool(self.sponsored_global_limit) or self.sponsored_actor_limit>self.sponsored_global_limit:raise ValueError('Invalid sponsored quota')
         if any(k not in self.reference_kinds or not 1<=v<=self.max_refs for k,v in self.reference_limits.items()):raise ValueError('Invalid reference limits')
+        if self.reference_policy is not None:
+            p=self.reference_policy
+            if p.limits!=self.reference_limits or set(p.limits)!=set(self.reference_kinds) or p.total!=self.max_refs or p.max_bytes!=self.max_reference_bytes or self.reject_reference_markers:
+                raise ValueError('Reference policy differs from model bounds')
         if self.pricing=='per_second_with_video_refs' and ('video' not in self.reference_kinds or not self.duration):raise ValueError('Video duration contract required')
         if self.require_billed_duration and (self.pricing not in ('per_second','per_second_with_video_refs') or not self.duration):raise ValueError('Explicit duration proof requires a timed price')
         if self.quality_price_minor and self.resolution_price_minor:
@@ -138,6 +144,7 @@ class GenerationService:
         if len(ids)>config.get('max_refs',0) or (params.mode!='text' and not ids) or (params.mode=='text' and ids):
             raise GenerationError('Недопустимое число референсов')
         extra_us=0
+        measured_refs=[]
         if ids:
             rows={key:(kind,size,duration) for key,kind,size,duration in s.execute(select(MediaObject.id,MediaObject.kind,MediaObject.size_bytes,MediaObject.duration_us).where(
                 MediaObject.id.in_(ids),MediaObject.user_id==user_id,MediaObject.purpose=='reference'))}
@@ -146,6 +153,7 @@ class GenerationService:
             for media_id in ids:
                 if media_id not in rows:raise GenerationError('Референс недоступен')
                 media_kind,media_size,measured_us=rows[media_id]
+                measured_refs.append((media_kind,media_size,measured_us))
                 if media_kind not in config.get('reference_kinds',[]):raise GenerationError('Тип референса не поддерживается')
                 counts[media_kind]=counts.get(media_kind,0)+1
                 if media_kind in config['reference_limits'] and counts[media_kind]>config['reference_limits'][media_kind]:raise GenerationError('Превышен лимит референсов этого типа')
@@ -156,6 +164,9 @@ class GenerationService:
             if config['reference_limits'] and params.mode not in counts:raise GenerationError('Режим не совпадает с референсами')
             if config['max_reference_bytes'] is not None and total>config['max_reference_bytes']:
                 raise GenerationError('Общий размер референсов превышает лимит')
+        if config['reference_policy'] is not None:
+            try:ReferencePolicy.model_validate(config['reference_policy']).check(mode=params.mode,prompt=params.prompt,duration=params.duration,refs=measured_refs)
+            except ValueError as exc:raise GenerationError(str(exc)) from exc
         unit=model.contract.get('credits_minor')
         if config['quality_price_minor']:unit=config['quality_price_minor'].get(params.quality)
         if config['resolution_price_minor']:unit=config['resolution_price_minor'].get(params.resolution)

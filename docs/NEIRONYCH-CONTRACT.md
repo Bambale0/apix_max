@@ -58,3 +58,46 @@ declared audio control. Slider retains each allowed duration with sparse
 visible ticks. All candidate routes are offline staged, activation remains
 blocked pending entitlement, paid contract/finality review, source option
 parity and real device verification. No upstream paid requests.
+
+## Typed reference admission, separate offline revisions
+
+`stage-local-video-references --max-user-id ...` explicitly upgrades three
+existing disabled candidates after `stage-local-model-contracts`: Wan 3,
+Wan 3 Prime, Kling 4 reference. It requires the exact previous contract,
+local SQLite catalog admin, no existing generation jobs for those keys, and
+preserves independently edited resolution rates and audit history. The base
+registry subsequently leaves these revised contracts alone. This is not an
+activation command. Registry routes remain unchanged until the advanced
+version is explicitly selected in a synthetic adapter.
+
+The pinned Wan source `artflow/api/wan30_contract.py` measures video/audio
+separately, bounds each type to 15 seconds and caps output+video at 30
+seconds; source reservation is output plus input video. The pinned SDK
+lists the Wan default resolution rates and reference transport, but does
+not independently establish upstream input-video settlement arithmetic.
+Wan image references (10) plus optional audio (5, measured positive and
+at most 15 seconds in aggregate; an image is required) use the default
+output-only price. Prime has no audio generation switch. Kling 4 image
+references (10) use the default tier; the separate video_input rates and
+billing are not guessed. All three revisions conservatively require exact
+confirmed billed duration; missing or different usage keeps the reservation
+under reconciliation. No audio or video input is allowed on the Kling
+revision. The generic Mini App mixed-reference editor is still pending;
+the backend and text-bot typed media flow accept only the verified policy.
+
+`ReferencePolicy` is checked twice: on owner-scoped quote/admission and
+before **any** provider upload ticket. It validates ordered duplicates as
+separate slots, exact image/audio/video count and byte limits, integer
+server-measured media durations, visual dependency, output+video cap when
+applicable, and canonical numbered `@Image N`, `@Video N`, `@Audio N`
+references. Unknown/absent labels fail closed. No URL from the prompt is
+used for transport. The SDK's MiniMax H3 (9/3/3, total 12, 2–15 seconds per
+video/audio, max 15 seconds each type, visual required), Wan video and
+Kling4 video limits (3–30 seconds each, max 30 total) are separately
+represented as **transport-validation-only policies**, not priced routes.
+MiniMax H3 source catalog has different internal model base prices and
+shared public quality variants; we do not improvise new image/reference
+billing or provider receipts. Live agent documentation URLs were not
+accessible during this pass; all evidence is from the exact published SDK
+snapshot and exact original APIX source revision. No live upstream request,
+provider activation, webhook or server deployment.
