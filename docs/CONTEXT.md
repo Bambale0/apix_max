@@ -163,3 +163,10 @@ conservative per-file/aggregate bounds; canonical labels translate to
 zero-based provider syntax only in transport. Captured output requires
 exact billed seconds; no audio/video/frames/edit or 1080p. Explicit disabled
 local upgrade, no live provider call or deployment.
+
+### Grok Imagine two-image task
+Source exact task price 2 credits, two results in one standard KIE task,
+not per-image multiplication; fixed bundle contract across quote, native
+estimate/submit, bot and settlement. Exact 4 KIE credits and two distinct
+reviewed ordered results before capture, no pro or reference mode. Local
+staging disabled, original media preserved, no live provider call.

@@ -2,7 +2,7 @@ import {ownRecipeDraft,ownPhotoVideoDraft,type OwnRecipe} from "@/lib/own-recipe
 import {typedCount,typedReferenceIssue} from "@/lib/typed-video-references";
 import { NativeTrendManager } from "@/features/lilac/native-trend-manager";
 import { NativeRepeatSheet } from "@/components/native-repeat-sheet";
-import { nativeInput, nativeHappyWanInput, nativeVideoDisplayQuote, privateMediaId } from "@/lib/max-generation";
+import { nativeInput, nativeHappyWanInput, nativeVideoDisplayQuote, nativeImageEstimateMinor, privateMediaId } from "@/lib/max-generation";
 import { HappyWanPermissions } from "@/features/happywan-permissions";
 import { acceptsHappyWanPrice, decodeHappyWan, defaultHappyWan, HAPPYWAN, happyWanBody, singleHappyWanPhoto } from "@/lib/happywan";
 import { isKling4, kling4Body, kling4Intent } from "@/lib/kling4";
@@ -869,7 +869,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
               setVideoConfirmation({kind,bodyKey,owner:data.user.id,quote:displayQuote,count:1});return;
             }
             setVideoConfirmation(null);
-          }else if(Math.round((nativeModel.quality_prices?.[draft.quality]??nativeModel.quality_options?.find(opt=>opt.value===draft.quality)?.credits??nativeModel.credits)*100)*input.count!==quote.cost_minor){throw new Error("Стоимость изменилась. Обновите модель и подтвердите запуск ещё раз.");}
+          }else if(nativeImageEstimateMinor(nativeModel,draft.quality,input.count)!==quote.cost_minor){throw new Error("Стоимость изменилась. Обновите модель и подтвердите запуск ещё раз.");}
           createdTasks.push(await api.submitNative(kind,data.user.id,input,quote));
         }
       }else{

@@ -43,7 +43,7 @@ class BotFlow:
         for row in s.scalars(select(CatalogModel).where(CatalogModel.kind==kind,CatalogModel.enabled.is_(True)).order_by(CatalogModel.key)):
             try:spec=VerifiedModel.model_validate(row.contract.get('generation'))
             except ValidationError:continue
-            if (self.media_enabled and spec.modes or 'text' in spec.modes) and 1 in spec.counts:result.append((row,spec))
+            if (self.media_enabled and spec.modes or 'text' in spec.modes) and (1 in spec.counts or kind=='image' and spec.fixed_bundle_outputs is not None):result.append((row,spec))
         return result
     @staticmethod
     def _state(step,**fields):

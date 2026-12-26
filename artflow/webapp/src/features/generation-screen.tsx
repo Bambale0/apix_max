@@ -1,3 +1,4 @@
+import {nativeImageEstimateMinor} from "@/lib/max-generation";
 import {NativeVideoReferences} from "@/components/native-video-references";
 import {emptyTypedRefs,typedCount,legacyVideoMaterials} from "@/lib/typed-video-references";
 import { nativeHappyWanDefaults } from "@/lib/max-generation";
@@ -145,6 +146,7 @@ function optionLabel(options: { value: string; label?: string }[] | undefined, v
 
 function imageBaseCost(model: ModelInfo | undefined, quality: string, count: number): number {
   if (!model) return 0;
+  if (model.native_generation) return (nativeImageEstimateMinor(model,quality,count)??0)/100;
   const qualityPrice = model.quality_prices?.[quality];
   const optionPrice = model.quality_options?.find((item) => item.value === quality)?.credits;
   return Number(qualityPrice ?? optionPrice ?? model.credits ?? 0) * Math.max(1, count);
@@ -688,6 +690,7 @@ function GenerationScreen({
                   </LabeledChips>
                 ) : null}
 
+                {selectedModel?.fixed_bundle_outputs ? <p className="text-sm">{selectedModel.fixed_bundle_outputs} изображения за одну задачу</p> : null}
                 {outputCounts.length > 1 ? (
                   <LabeledChips label="Результатов в задаче">
                     {outputCounts.map((count) => (

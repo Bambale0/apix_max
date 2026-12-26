@@ -53,6 +53,16 @@ export function nativeVideoDisplayQuote(input:NativeInput,quote:NativeQuote,mode
   return {...quote,output_seconds:input.duration??null,reference_seconds:us==null?0:(us-output*1_000_000)/1_000_000,billable_seconds:billable};
 }
 
+/** Exact native image estimate. Bundles consume one task price, not N prices. */
+export function nativeImageEstimateMinor(model:ModelInfo,quality:string,count:number):number|null {
+  if(!Number.isSafeInteger(count)||count<1||count>4||(model.counts?.length&&!model.counts.includes(count)))return null;
+  const bundle=model.fixed_bundle_outputs;
+  if(bundle!=null&&(!Number.isSafeInteger(bundle)||bundle<2||bundle>4||count!==bundle||model.counts?.length!==1||model.price_per_output!==false))return null;
+  const unit=Math.round((model.quality_prices?.[quality]??model.quality_options?.find(opt=>opt.value===quality)?.credits??model.credits)*100);
+  const total=unit*(bundle==null?count:1);
+  return Number.isSafeInteger(total)&&total>0?total:null;
+}
+
 /** Do not silently drop advanced controls or external media on native routes. */
 export function nativeInput(kind:"image"|"video",draft:GenerationDraft,model:ModelInfo,origin=window.location.origin):NativeInput {
   if(!model.native_generation||draft.promptId!==null||draft.model!==model.key)throw new Error("Этот сценарий пока не подключён к MAX.");
@@ -75,6 +85,7 @@ export function nativeInput(kind:"image"|"video",draft:GenerationDraft,model:Mod
   if(!model.modes.includes(mode)||refs.length>(model.max_refs||0))throw new Error("Модель не поддерживает выбранные материалы.");
   if(kind==="video"&&draft.mode!==mode)throw new Error("Выбранный режим и референсы не совпадают.");
   const input:NativeInput={model:model.key,prompt:draft.prompt.trim(),mode,count:kind==="image"?draft.count:1,reference_ids:refs};
+  if(kind==="image"&&model.fixed_bundle_outputs!=null&&nativeImageEstimateMinor(model,draft.quality,input.count)===null)throw new Error("Пакет результатов не подтверждён.");
   if(!input.prompt)throw new Error("Введите промпт.");
   if(model.max_prompt&&input.prompt.length>model.max_prompt)throw new Error("Промпт слишком длинный.");
   if(model.aspect_ratios?.length)input.aspect_ratio=draft.aspectRatio;

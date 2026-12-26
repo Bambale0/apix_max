@@ -22,6 +22,9 @@ SEEDREAM_KEY='seedream/4.5-text-to-image'
 SEEDREAM_VERSION='kie-market-seedream45-text-v1'
 EDIT_KEY='seedream/4.5-edit'
 EDIT_VERSION='kie-market-seedream45-edit-v1'
+GROK_TEXT_KEY='grok-imagine/text-to-image'
+GROK_TEXT_VERSION='kie-market-grok-text-bundle-v1'
+GROK_TEXT_RATIOS=('1:1','2:3','3:2','16:9','9:16')
 SEEDREAM_RATIOS=('1:1','4:3','3:4','16:9','9:16','2:3','3:2','21:9')
 
 
@@ -35,12 +38,14 @@ class MarketImageRoute:
     public_credits:Decimal
     kind:str='image'
     references:int=0
+    output_count:int=1
 
 
 def market_routes():
     return {SEEDREAM_KEY:MarketImageRoute(SEEDREAM_KEY,SEEDREAM_VERSION,SEEDREAM_RATIOS,
         (('2K','basic'),('4K','high')),3000,Decimal('6.5')),
-        EDIT_KEY:MarketImageRoute(EDIT_KEY,EDIT_VERSION,SEEDREAM_RATIOS,(('2K','basic'),('4K','high')),3000,Decimal('6.5'),references=3)}
+        EDIT_KEY:MarketImageRoute(EDIT_KEY,EDIT_VERSION,SEEDREAM_RATIOS,(('2K','basic'),('4K','high')),3000,Decimal('6.5'),references=3),
+        GROK_TEXT_KEY:MarketImageRoute(GROK_TEXT_KEY,GROK_TEXT_VERSION,GROK_TEXT_RATIOS,(),2000,Decimal('4'),output_count=2)}
 
 
 def strict_json(data):
@@ -97,11 +102,13 @@ class MarketAdapter:
         prompt=payload.get('prompt');quality=dict(route.quality_map).get(payload.get('quality'))
         allowed={'model','provider_route_version','prompt','mode','count','aspect_ratio','quality','reference_ids','duration','resolution','generate_audio','conversation'}
         refs=payload.get('reference_ids')
-        if set(payload)-allowed or payload.get('mode')!=('image' if route.references else 'text') or type(payload.get('count')) is not int or payload['count']!=1 or not isinstance(refs,list) or (not 1<=len(refs)<=route.references if route.references else refs!=[]) or any(payload.get(k) is not None for k in ('duration','resolution','generate_audio','conversation')):
+        if set(payload)-allowed or payload.get('mode')!=('image' if route.references else 'text') or type(payload.get('count')) is not int or payload['count']!=route.output_count or not isinstance(refs,list) or (not 1<=len(refs)<=route.references if route.references else refs!=[]) or any(payload.get(k) is not None for k in ('duration','resolution','generate_audio','conversation')):
             raise ValueError('Unverified Market options')
-        if not isinstance(prompt,str) or not prompt.strip() or len(prompt)>route.max_prompt or quality is None or payload.get('aspect_ratio') not in route.ratios:
+        if not isinstance(prompt,str) or not prompt.strip() or len(prompt)>route.max_prompt or (quality is None if route.quality_map else payload.get('quality') is not None) or payload.get('aspect_ratio') not in route.ratios:
             raise ValueError('Unverified Market image parameters')
-        return {'model':route.upstream_model,'input':{'prompt':prompt,'aspect_ratio':payload['aspect_ratio'],'quality':quality}}
+        body={'prompt':prompt,'aspect_ratio':payload['aspect_ratio']}
+        if route.quality_map:body['quality']=quality
+        return {'model':route.upstream_model,'input':body}
 
     def submit(self,*,request_key,actor_id,kind,payload):
         if not self.enabled or not self.hosts:return ProviderOutcome('unknown')
@@ -157,6 +164,7 @@ class MarketAdapter:
             if isinstance(original_input,str):original_input=strict_json(original_input)
             if original.get('model')!=expected['model'] or not isinstance(original_input,dict) or any(original_input.get(k)!=v for k,v in expected['input'].items()):
                 return ProviderOutcome('unknown')
+            if route.upstream_model==GROK_TEXT_KEY and (original_input.get('enable_pro',False) is not False or set(original_input)-{'prompt','aspect_ratio','enable_pro','nsfw_checker'}):return ProviderOutcome('unknown')
             if route.references:
                 if self.upload is None or not self.upload.matches(actor_id,request_key,payload,original_input.get('image_urls')):
                     return ProviderOutcome('unknown')
@@ -172,8 +180,8 @@ class MarketAdapter:
             result=data.get('resultJson')
             if not isinstance(result,str) or len(result)>MAX_JSON:return ProviderOutcome('unknown')
             urls=strict_json(result).get('resultUrls')
-            if not isinstance(urls,list) or len(urls)!=1:return ProviderOutcome('unknown')
-            return ProviderOutcome('done',media=(self._download(urls[0]),))
+            if not isinstance(urls,list) or len(urls)!=route.output_count or any(not isinstance(u,str) or not checkout_url(u,self.hosts) for u in urls) or len(set(urls))!=len(urls):return ProviderOutcome('unknown')
+            return ProviderOutcome('done',media=tuple(self._download(u) for u in urls))
         except (httpx.HTTPError,ValueError,TypeError,AttributeError,RecursionError):return ProviderOutcome('unknown')
 
     def recover(self,*,request_key,actor_id,kind,payload):
