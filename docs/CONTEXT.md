@@ -124,3 +124,11 @@ sections gated independently; cursor filters and recent 1000-job overview.
 Exact same-statement owner/job reserve/debit/refund evidence with safe
 diagnostic codes, unknown and overdue indicators. No payload, source user
 data, provider ID, retries, status changes, or balance manipulation.
+
+### Manual credit correction (synthetic only)
+Source manual adjustment reproduced as a separate review role, exact minor
+units, immutable preview and one-time receipt, stale balance/debt/ledger
+and access checks, no self or service account changes. Debt-aware positive
+credit, available-only debit, no reserves affected, manual non-cash funding
+marker, no referral/payment events. Native confirmation and recovery of
+same attempt; no live app factory/environment admission.

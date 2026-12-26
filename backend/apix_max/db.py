@@ -39,6 +39,40 @@ class OperationsAdminRole(Base):
     user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
 
 
+class ManualCreditAdminRole(Base):
+    __tablename__="max_manual_credit_admins"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+
+
+class ManualCreditIntent(Base):
+    __tablename__="max_manual_credit_intents"
+    __table_args__=(UniqueConstraint("actor_id","request_key",name="uq_max_manual_credit_request"),
+        CheckConstraint("delta_minor != 0 AND before_balance >= 0 AND before_debt >= 0",name="ck_max_manual_credit_intent"))
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    actor_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    target_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False)
+    request_key:Mapped[str]=mapped_column(String(36),nullable=False)
+    delta_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    reason:Mapped[str]=mapped_column(String(32),nullable=False)
+    before_balance:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    before_debt:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    wallet_seq:Mapped[int]=mapped_column(Integer,nullable=False)
+    debt_seq:Mapped[int]=mapped_column(Integer,nullable=False)
+    access_revision:Mapped[int]=mapped_column(Integer,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class ManualCreditApplied(Base):
+    __tablename__="max_manual_credit_applied"
+    __table_args__=(CheckConstraint("after_balance >= 0 AND after_debt >= 0",name="ck_max_manual_credit_applied"),)
+    intent_id:Mapped[str]=mapped_column(ForeignKey("max_manual_credit_intents.id"),primary_key=True)
+    wallet_entry_id:Mapped[int]=mapped_column(ForeignKey("max_wallet_entries.id"),nullable=False,unique=True)
+    after_balance:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    after_debt:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
 class UserAccessEvent(Base):
     __tablename__="max_user_access_events"
     __table_args__=(UniqueConstraint("user_id","revision",name="uq_max_user_access_revision"),
@@ -746,6 +780,9 @@ class Store:
         with self.engine.begin() as conn:
             conn.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS max_user_access_update_locked BEFORE UPDATE ON max_user_access_events BEGIN SELECT RAISE(ABORT,'Immutable MAX access audit'); END")
             conn.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS max_user_access_delete_locked BEFORE DELETE ON max_user_access_events BEGIN SELECT RAISE(ABORT,'Immutable MAX access audit'); END")
+            for table in ("max_manual_credit_intents","max_manual_credit_applied"):
+                for action in ("UPDATE","DELETE"):
+                    conn.exec_driver_sql(f"CREATE TRIGGER IF NOT EXISTS {table}_{action.lower()}_locked BEFORE {action} ON {table} BEGIN SELECT RAISE(ABORT,'Immutable MAX credit audit'); END")
 
     @contextmanager
     def transaction(self):

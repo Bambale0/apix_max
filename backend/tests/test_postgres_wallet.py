@@ -731,3 +731,29 @@ def test_pg_operations_exact_join_without_cross_actor_reservation(monkeypatch):
     row=ops.listing(admin,job_id=jid)['items'][0];assert row['reservation_status']=='refunded' and row['refund_minor']==100 and row['ledger_evidence']=='matched'
     assert wallet.balance(actor)==100 and wallet.balance(other)==0
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_manual_credit_same_intent_and_competing_preview_exact_once(monkeypatch):
+    from sqlalchemy import select,func
+    from apix_max.db import ManualCreditAdminRole,ManualCreditApplied,WalletEntry
+    from apix_max.manual_credit import ManualCredit,ManualPreview,ManualConfirm,ManualConflict
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'));cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);svc=ManualCredit(store,enabled=True);wallet=Wallet(store)
+    with store.transaction() as s:
+        users=[store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'QA','',None,'ru')) for _ in range(3)]
+        a,b,target=[u.id for u in users];target_max=str(users[2].max_user_id)
+        for actor in (a,b):s.add(ManualCreditAdminRole(user_id=actor))
+    wallet.credit(target,'synthetic',1000)
+    body=ManualPreview(target_max_id=target_max,delta_minor=100,reason='correction',request_key=str(uuid.uuid4()))
+    with ThreadPoolExecutor(max_workers=8) as pool:quotes=list(pool.map(lambda _:svc.preview(a,body),range(8)))
+    assert len({q['id'] for q in quotes})==1;q=quotes[0]
+    competing=svc.preview(b,body.model_copy(update={'request_key':str(uuid.uuid4())}))
+    with ThreadPoolExecutor(max_workers=8) as pool:receipts=list(pool.map(lambda _:svc.apply(a,q['id'],ManualConfirm(confirmed=True)),range(8)))
+    assert all(r==receipts[0] for r in receipts) and wallet.balance(target)==1100
+    with pytest.raises(ManualConflict):svc.apply(b,competing['id'],ManualConfirm(confirmed=True))
+    with store.transaction() as s:
+        assert s.scalar(select(func.count(WalletEntry.id)).where(WalletEntry.user_id==target,WalletEntry.kind=='admin_adjustment'))==1
+        assert s.get(ManualCreditApplied,q['id']) is not None
+    store.engine.dispose()

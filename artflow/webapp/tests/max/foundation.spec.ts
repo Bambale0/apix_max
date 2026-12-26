@@ -899,3 +899,47 @@ test("MAX operations admin shows read-only reconciliation evidence and scoped fi
   await expect.poll(()=>filters.some(q=>q.includes("status=unknown")&&q.includes("model=happywan")&&q.includes("job_id=71"))).toBe(true);
   expect(methods.every(m=>m==="GET")).toBe(true);expect(legacy).toEqual([]);
 });
+
+test("MAX synthetic manual credit preview confirms once and recovers same receipt",async({page})=>{
+  const id="11111111-2222-4333-8444-555555555555";let key="",previewCount=0,confirmCount=0,applied=false;
+  const intent=()=>({id,request_key:key,target_max_id:"9007199254740993",target_id:42,target_name:"QA Target",delta_minor:1250,reason:"correction",funding:"manual_non_cash",before_balance:1000,before_debt:0,after_balance:2250,after_debt:0,status:applied?"applied":"prepared",expires_at:"2026-12-26T02:20:00Z",applied_at:applied?"2026-12-26T02:15:00Z":null});
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  const legacy:string[]=[];await page.route("**/api/web/**",r=>{if(r.request().url().includes("/admin/"))legacy.push(r.request().url());return r.fulfill({status:404,json:{error:"unavailable"}});});
+  await page.route("**/api/v1/**",r=>{
+    const p=new URL(r.request().url()).pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false,manual_credit_admin:true}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:false}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(p==="/api/v1/max-admin/manual-credits")return r.fulfill({json:key?[intent()]:[]});
+    if(p==="/api/v1/max-admin/manual-credits/preview"){
+      const body=r.request().postDataJSON();key=body.request_key;previewCount++;expect(body.target_max_id).toBe("9007199254740993");expect(body.delta_minor).toBe(1250);
+      return r.fulfill({json:intent()});
+    }
+    if(p==="/api/v1/max-admin/manual-credits/"+id+"/confirm"){
+      confirmCount++;expect(r.request().postDataJSON()).toEqual({confirmed:true});applied=true;
+      return r.fulfill({status:503,json:{error:{message:"Ответ потерян"}}});
+    }
+    if(p==="/api/v1/max-admin/manual-credits/by-request/"+key)return r.fulfill({json:intent()});
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await page.getByRole("navigation",{name:"Основная навигация"}).getByRole("tab",{name:"Профиль"}).click();
+  await page.getByRole("button",{name:"Управление APIX"}).click();
+  await page.getByLabel("MAX ID получателя").fill("9007199254740993");
+  await page.getByLabel("Сумма корректировки").fill("+12,50");
+  await page.getByRole("button",{name:"Рассчитать корректировку"}).click();
+  await expect(page.getByText("Статус: Ожидает подтверждения")).toBeVisible();
+  expect(previewCount).toBe(1);expect(confirmCount).toBe(0);
+  await page.getByRole("button",{name:"Подтвердить корректировку"}).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  expect(confirmCount).toBe(1);
+  await expect(page.getByRole("button",{name:"Отменить расчёт"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Проверить статус корректировки"}).click();
+  await expect(page.getByText("Статус: Учтено")).toBeVisible();
+  expect(confirmCount).toBe(1);expect(previewCount).toBe(1);expect(legacy).toEqual([]);
+});
