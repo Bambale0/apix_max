@@ -82,6 +82,7 @@ export interface ModelInfo {
   modes: string[];
   aspect_ratios?: string[];
   aspect_ratio_modes?: string[];
+  quality_by_mode?: Record<string,string[]>;
   aspect_ratio_min_refs?: number;
   quality_options?: ModelOption[];
   quality_prices?: Record<string, number>;

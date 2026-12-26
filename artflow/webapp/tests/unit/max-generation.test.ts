@@ -203,3 +203,14 @@ test("WAN variable output task uses source flat charge and rejects unsupported c
  assert.equal(nativeImageEstimateMinor(m,"1K",3),null);
  assert.equal(nativeImageEstimateMinor({...m,price_per_output:true},"1K",4),null);
 });
+
+test("WAN photo edit omits ratio, requires explicit supported quality and keeps ordering",async()=>{
+ const {nativeInput}=await import("../../src/lib/max-generation.ts");
+ const model={key:"wan/2-7-image-pro",display_name:"WAN Pro",native_generation:true,credits:1.5,modes:["text","image"],max_refs:9,counts:[1,2,4],quality_prices:{"1K":1.5,"2K":2,"4K":2.5},quality_options:[{value:"1K"},{value:"2K"},{value:"4K"}],quality_by_mode:{text:["1K","2K","4K"],image:["1K","2K"]},aspect_ratios:["1:1"],aspect_ratio_modes:["text"],price_per_output:false,task_price_for_counts:true};
+ const a="11111111-1111-4111-8111-111111111111",b="22222222-2222-4222-8222-222222222222";
+ const draft={kind:"image",model:model.key,prompt:"Synthetic edit",promptId:null,mode:"image",referenceUrls:[a,b,a].map(id=>"/api/v1/media/"+id),videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seed:null,grokMode:"normal",wanAudio:true,taskCount:1,duration:3,aspectRatio:"1:1",resolution:"720p",quality:"2K",count:4} as import("../../src/lib/types.ts").GenerationDraft;
+ assert.deepEqual(nativeInput("image",draft,model,"https://app.example"),{model:model.key,prompt:draft.prompt,mode:"image",count:4,quality:"2K",reference_ids:[a,b,a]});
+ assert.throws(()=>nativeInput("image",{...draft,quality:"4K"},model,"https://app.example"),/качество/);
+ assert.throws(()=>nativeInput("image",{...draft,mode:"text"},model,"https://app.example"),/режим/);
+ assert.deepEqual(nativeInput("image",{...draft,mode:"text",referenceUrls:[],quality:"4K"},model,"https://app.example"),{model:model.key,prompt:draft.prompt,mode:"text",count:4,quality:"4K",aspect_ratio:"1:1",reference_ids:[]});
+});

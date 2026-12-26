@@ -15,6 +15,7 @@ from .db import CatalogModel, GenerationJob, MarketTaskClaim, MediaObject, Store
 from .wallet import Wallet, validate_key, validate_amount, WalletConflict
 from .media import MediaStore, MediaError, MediaMissing, Output
 from .reference_policy import ReferencePolicy
+from .image_dimensions import minimum_dimensions
 
 Kind = Literal['image', 'video', 'music', 'analysis', 'assistant']
 
@@ -51,6 +52,10 @@ class VerifiedModel(BaseModel):
     task_price_for_counts: bool=False
     provider_route_version: str | None = Field(default=None,max_length=128)
     aspect_ratio: list[str] = Field(default_factory=list)
+    aspect_ratio_modes: list[Literal['text','image','video','audio']] = Field(default_factory=list)
+    quality_by_mode: dict[str,list[str]] = Field(default_factory=dict)
+    reference_max_file_bytes: int|None=Field(default=None,ge=1,le=20*1024*1024,strict=True)
+    reference_min_dimension: int|None=Field(default=None,ge=1,le=4096,strict=True)
     aspect_ratio_min_refs: int=Field(default=0,ge=0,le=50,strict=True)
     quality: list[str] = Field(default_factory=list)
     resolution: list[str] = Field(default_factory=list)
@@ -58,8 +63,17 @@ class VerifiedModel(BaseModel):
     quality_price_minor: dict[str,StrictInt] = Field(default_factory=dict)
     resolution_price_minor: dict[str,StrictInt] = Field(default_factory=dict)
 
+    def options_for(self,name,mode,refs):
+        choices=getattr(self,name)
+        if name=='aspect_ratio' and ((self.aspect_ratio_modes and mode not in self.aspect_ratio_modes) or (self.aspect_ratio_min_refs and refs<self.aspect_ratio_min_refs)):return []
+        if name=='quality' and self.quality_by_mode:return self.quality_by_mode.get(mode,[])
+        return choices
+
     @model_validator(mode='after')
     def tier_contract(self):
+        if self.aspect_ratio_modes and (not self.aspect_ratio or not set(self.aspect_ratio_modes)<=set(self.modes)):raise ValueError('Invalid ratio modes')
+        if self.quality_by_mode and (set(self.quality_by_mode)!=set(self.modes) or any(not opts or not set(opts)<=set(self.quality) for opts in self.quality_by_mode.values())):raise ValueError('Invalid mode quality')
+        if self.reference_min_dimension and (self.reference_kinds!=['image'] or not self.reference_content_types or not self.reference_max_file_bytes):raise ValueError('Invalid image dimensions contract')
         if self.aspect_ratio_min_refs and (self.aspect_ratio_min_refs<2 or self.aspect_ratio_min_refs>self.max_refs or not self.aspect_ratio or self.modes!=['image']):raise ValueError('Invalid conditional aspect ratio')
         if self.fixed_bundle_outputs is not None and (self.pricing!='fixed' or self.counts!=[self.fixed_bundle_outputs] or self.duration or self.sponsored_actor_limit or self.sponsored_global_limit):raise ValueError('Invalid fixed output bundle')
         if self.task_price_for_counts and (self.pricing!='fixed' or self.fixed_bundle_outputs is not None or len(self.counts)<2 or self.counts!=sorted(set(self.counts)) or any(n not in (1,2,3,4) for n in self.counts) or self.duration or self.sponsored_actor_limit or self.sponsored_global_limit):raise ValueError('Invalid variable task price')
@@ -148,7 +162,8 @@ class GenerationService:
         model=s.scalar(select(CatalogModel).where(CatalogModel.key==params.model).with_for_update(read=getattr(params,"quoted_minor",1)>0) if lock else select(CatalogModel).where(CatalogModel.key==params.model))
         if model is None or model.kind!=kind or not model.enabled:
             raise GenerationDisabled('Модель пока недоступна')
-        try: config=VerifiedModel.model_validate(model.contract.get('generation')).model_dump()
+        try:
+            spec=VerifiedModel.model_validate(model.contract.get('generation'));config=spec.model_dump()
         except ValidationError as exc:raise GenerationDisabled('Контракт модели не подтверждён') from exc
         if (config['fixed_bundle_outputs'] is not None or config['task_price_for_counts']) and kind!='image':raise GenerationError('Неподдерживаемый пакет результатов')
         if params.mode not in config.get('modes',[]) or params.count not in config.get('counts',[]):
@@ -159,8 +174,7 @@ class GenerationService:
         if config['reject_reference_markers'] and '@' in params.prompt:raise GenerationError('Промпт содержит ссылку на недоступный материал')
         if params.generate_audio is not None and not config['generate_audio_option']:raise GenerationError('Управление звуком не поддерживается')
         for name,value in [('aspect_ratio',params.aspect_ratio),('quality',params.quality),('resolution',params.resolution),('duration',params.duration)]:
-            choices=config.get(name,[])
-            if name=='aspect_ratio' and config['aspect_ratio_min_refs'] and len(params.reference_ids)<config['aspect_ratio_min_refs']:choices=[]
+            choices=spec.options_for(name,params.mode,len(params.reference_ids))
             if (choices and value not in choices) or (not choices and value is not None):
                 raise GenerationError('Неподдерживаемый параметр: '+name)
         ids=params.reference_ids
@@ -177,6 +191,7 @@ class GenerationService:
                 if media_id not in rows:raise GenerationError('Референс недоступен')
                 media_kind,media_size,measured_us,mime=rows[media_id]
                 if config['reference_content_types'] and mime not in config['reference_content_types']:raise GenerationError('Эта модель не принимает формат референса')
+                if config['reference_max_file_bytes'] and media_size>config['reference_max_file_bytes']:raise GenerationError('Размер фото превышает лимит модели')
                 measured_refs.append((media_kind,media_size,measured_us))
                 if media_kind not in config.get('reference_kinds',[]):raise GenerationError('Тип референса не поддерживается')
                 counts[media_kind]=counts.get(media_kind,0)+1
@@ -188,6 +203,10 @@ class GenerationService:
             if config['reference_limits'] and params.mode not in counts:raise GenerationError('Режим не совпадает с референсами')
             if config['max_reference_bytes'] is not None and total>config['max_reference_bytes']:
                 raise GenerationError('Общий размер референсов превышает лимит')
+            if config['reference_min_dimension']:
+                for mid in set(ids):
+                    data=s.scalar(select(MediaObject.data).where(MediaObject.id==mid,MediaObject.user_id==user_id,MediaObject.purpose=='reference'))
+                    if data is None or len(data)!=rows[mid][1] or not minimum_dimensions(data,rows[mid][3],config['reference_min_dimension']):raise GenerationError('Размеры фото не соответствуют требованиям модели')
         if config['reference_policy'] is not None:
             try:ReferencePolicy.model_validate(config['reference_policy']).check(mode=params.mode,prompt=params.prompt,duration=params.duration,refs=measured_refs)
             except ValueError as exc:raise GenerationError(str(exc)) from exc

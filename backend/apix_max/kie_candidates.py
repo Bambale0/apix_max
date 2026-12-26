@@ -2,7 +2,7 @@
 from copy import deepcopy
 from sqlalchemy import select
 from .catalog import CatalogDenied,CatalogConflict
-from .db import CatalogAdmin,CatalogModel,CatalogChange,User
+from .db import CatalogAdmin,CatalogModel,CatalogChange,User,GenerationJob
 from .generation import VerifiedModel
 from .kie_market import market_routes,SEEDREAM_KEY,EDIT_KEY,GROK_TEXT_KEY,GROK_VIDEO_KEY,GROK_ANIMATE_KEY,KLING_TURBO_TEXT_KEY,KLING_TURBO_IMAGE_KEY,WAN27_TEXT_KEY,WAN27_IMAGE_KEY,WAN27_PHOTO_KEY,WAN27_PHOTO_PRO_KEY,MarketVideoRoute
 from .kie_upload import TOTAL_LIMIT
@@ -21,7 +21,7 @@ def stage_local(store,max_user_id,*,key=SEEDREAM_KEY):
     counts=list(route.variable_counts or (route.output_count,))
     tiers={tier:key+'__quality='+tier for tier,_ in route.quality_map} if variable else {tier:key+suffix for tier,suffix in (('2K','__quality=basic'),('4K','__quality=high'))} if route.quality_map else {}
     bundle=route.output_count if route.output_count>1 else None
-    modes=['image'] if route.references else ['text']
+    modes=['text','image'] if route.dual_mode else ['image'] if route.references else ['text']
     with store.transaction() as s:
         actor=s.scalar(select(User).where(User.max_user_id==max_user_id,User.is_blocked.is_(False)))
         if actor is None or s.get(CatalogAdmin,actor.id) is None:raise CatalogDenied('Catalog admin required')
@@ -31,17 +31,25 @@ def stage_local(store,max_user_id,*,key=SEEDREAM_KEY):
         mapping={'provider':'kie-market','upstream_model':route.upstream_model,'endpoint':'image','version':route.version}
         if old.get('provider')==mapping and old.get('candidate_evidence',{}).get('route_version')==route.version:
             current=VerifiedModel.model_validate(old['generation'])
-            if current.provider_route_version!=route.version or current.modes!=modes or current.counts!=counts or current.fixed_bundle_outputs!=bundle or current.task_price_for_counts!=variable or current.aspect_ratio!=list(route.ratios) or current.quality!=list(tiers) or current.max_refs!=route.references:raise CatalogConflict('Existing KIE contract needs review')
+            if current.provider_route_version!=route.version or current.modes!=modes or current.counts!=counts or current.fixed_bundle_outputs!=bundle or current.task_price_for_counts!=variable or current.aspect_ratio!=list(route.ratios) or current.quality!=list(tiers) or current.max_refs!=route.references or route.dual_mode and (current.aspect_ratio_modes!=['text'] or current.quality_by_mode!={'text':list(tiers),'image':list(route.edit_quality)} or current.reference_content_types!=list(route.reference_mimes) or current.reference_max_file_bytes!=route.reference_max_bytes or current.reference_min_dimension!=route.reference_min_dimension):raise CatalogConflict('Existing KIE contract needs review')
             return {'staged':0,'unchanged':1,'enabled':0}
-        if old.get('generation') or old.get('provider'):raise CatalogConflict('Existing contract needs separate review')
+        upgrade=False
+        if old.get('generation') or old.get('provider'):
+            prev_version={'wan/2-7-image':'kie-market-wan27-photo-text-v1','wan/2-7-image-pro':'kie-market-wan27-photo-pro-text-v1'}.get(key)
+            prev_mapping={**mapping,'version':prev_version}
+            if not route.dual_mode or old.get('provider')!=prev_mapping or old.get('candidate_evidence',{}).get('route_version')!=prev_version or s.scalar(select(GenerationJob.id).where(GenerationJob.model_key==key).limit(1)) is not None:raise CatalogConflict('Existing contract needs separate review')
+            prior=VerifiedModel.model_validate(old['generation'])
+            if prior.provider_route_version!=prev_version or prior.modes!=['text'] or prior.counts!=counts or prior.max_refs or prior.quality!=list(tiers) or prior.aspect_ratio!=list(route.ratios) or not prior.task_price_for_counts:raise CatalogConflict('Existing text contract needs review')
+            upgrade=True
         prices={}
         for tier,tier_key in tiers.items():
             variant=s.get(CatalogModel,tier_key)
             if variant is None or variant.enabled or variant.kind!='image':raise CatalogConflict('Source tier missing or active')
             value=variant.contract.get('credits_minor');validate_amount(value);prices[tier]=value
+        if upgrade:prices=dict(prior.quality_price_minor)
         spec=VerifiedModel(verified=True,modes=modes,counts=counts,fixed_bundle_outputs=bundle,task_price_for_counts=variable,reject_reference_markers=variable,max_prompt=route.max_prompt,max_refs=route.references,
             reference_kinds=['image'] if route.references else [],max_reference_bytes=TOTAL_LIMIT if route.references else None,pricing='fixed',provider_route_version=route.version,aspect_ratio=list(route.ratios),
-            quality=list(tiers),quality_price_minor=prices)
+            quality=list(tiers),quality_price_minor=prices,aspect_ratio_modes=['text'] if route.dual_mode else [],quality_by_mode={'text':list(tiers),'image':list(route.edit_quality)} if route.dual_mode else {},reference_content_types=list(route.reference_mimes),reference_max_file_bytes=route.reference_max_bytes,reference_min_dimension=route.reference_min_dimension)
         before=deepcopy(old);baseline=min(prices.values()) if prices else old.get('credits_minor');validate_amount(baseline)
         after={**before,'credits_minor':baseline,'credits':baseline/100,'generation':spec.model_dump(),
             'provider':mapping,'available_in_studio':False,

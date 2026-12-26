@@ -153,3 +153,22 @@ def test_native_topup_bot_and_miniapp_share_one_invoice(tmp_path):
         assert Wallet(store).balance(uid)==1500
         assert c.get('/api/v1/payments/active',headers=auth(1)).json() is None
     store.engine.dispose()
+
+
+def test_dual_mode_photo_options_never_offer_text_ratio_or_4k_in_edit(env):
+    from apix_max.bot_flow import BotFlow
+    from apix_max.catalog import Catalog
+    from apix_max.kie_candidates import stage_local
+    from apix_max.kie_market import WAN27_PHOTO_PRO_KEY as key
+    store,uid,_=env;catalog=Catalog(store);catalog.seed();catalog.grant_local_admin(1)
+    stage_local(store,1,key=key)
+    flow=BotFlow(store,GenerationService(store,enabled=True),'test_max_bot',media_enabled=True)
+    with store.transaction() as s:
+        row=s.get(CatalogModel,key);row.enabled=True
+        d,_=flow._choose_model(s,{'step':'model','kind':'image','models':[{'key':key,'label':'WAN Pro'}]},0,1000)
+        assert d['step']=='mode'
+        edit=flow._next(flow._rotate(d,input_mode='image'))
+        assert flow._options(edit,'aspect_ratio')==[] and flow._options(edit,'quality')==['1K','2K']
+        assert 'aspect_ratio' not in edit['params']
+        text=flow._next(flow._rotate({**d,'params':{}},input_mode='text'))
+        assert flow._options(text,'quality')==['1K','2K','4K'] and len(flow._options(text,'aspect_ratio'))==8
