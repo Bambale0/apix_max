@@ -170,3 +170,10 @@ not per-image multiplication; fixed bundle contract across quote, native
 estimate/submit, bot and settlement. Exact 4 KIE credits and two distinct
 reviewed ordered results before capture, no pro or reference mode. Local
 staging disabled, original media preserved, no live provider call.
+
+### Legacy Grok Video KIE text candidate
+Exact source normal text-only video, five source durations 6–30 seconds,
+480p/720p existing per-second tiers and five fixed ratios. Separate typed
+Market video route in hard-closed worker; exact request/receipt and KIE
+credits-consumed arithmetic, bounded private MP4 with measured output
+length before capture. Disabled local staging; no live call or deployment.

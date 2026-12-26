@@ -93,3 +93,33 @@ count=2 for both results, native MAX estimate/quote/confirmation and bot
 honor the same total. Explicit local disabled stage `stage-local-kie-grok-bundle`.
 Grok image edit remains disabled until its output contract is verified.
 Live KIE dispatch and recovery code gates stay closed.
+
+## Legacy Grok Video, text only
+
+Exact source `grok-imagine/text-to-video`, not dedicated 1.5.
+`lena_bot@c310c499:artflow/bot/keyboards/models.py` 187–196 fixes durations
+6/10/15/20/30, ratios 2:3/3:2/1:1/16:9/9:16, 480p/720p and per-second
+billing. `artflow/api/kie_model_specs.py` 208–233 and 584–592 normalize
+provider duration to decimal **string** and normal mode; source catalog
+rates 60/100 minor credits per second. Native MAX supports normal text
+only, no mode switch, references, audio mute, 1080p or legacy task IDs.
+Official API https://docs.kie.ai/market/grok-imagine/text-to-video documents
+the exact model and normal/duration string/resolution input, MP4 output.
+Official https://kie.ai/grok-imagine?model=grok-imagine%2Ftext-to-video
+specifies 5,000-character prompts, 6–30 sec and 2.4/4.5 KIE credits per
+output second at 480p/720p. Actual merchant rates not verified.
+
+One separate typed MarketVideoRoute in the hard-closed Market worker.
+Exact quote snapshots billable microseconds; before submit or poll validate
+exact source duration, resolution, ratio, text/no refs, count one, and
+billable duration. No safety-disabling override. Authenticated task/model,
+original input echo and **explicit** `creditsConsumed` must equal the
+admitted seconds times exact decimal public tier rate. This is explicit
+billing evidence, not inference from result URL or guessed seconds. A
+missing or different amount remains held. Before local capture, require
+one bounded original MP4 from reviewed CDN and local video duration within
+100 ms of the admitted output (frame/container padding allowance, never
+used to recalculate cost). No transcode or extra media fetch; text-only
+public tier. Actual results above local 20 MiB cap need storage review.
+No live provider call, unverified failure refund/retry, or deployment.
+Explicit `stage-local-kie-grok-video` disabled staging preserves price edits.

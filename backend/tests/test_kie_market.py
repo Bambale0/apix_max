@@ -218,3 +218,67 @@ def test_grok_fixed_two_image_task_exact_wallet_and_ordered_outputs(setup):
         reserve=s.scalar(select(WalletReservation).where(WalletReservation.operation_key==f'generation:{jid}'));assert reserve.status=='captured' and reserve.amount_minor==225
     media=MediaStore(store);assert [media.get(uid,i,'result').data for i in ids]==[PNG,jpeg]
     assert Wallet(store).balance(uid)==9775
+
+
+def test_legacy_grok_video_exact_unit_receipt_and_original_mp4(setup,tmp_path):
+    import shutil,subprocess
+    from apix_max.kie_market import GROK_VIDEO_KEY,GROK_VIDEO_VERSION
+    from apix_max.generation import GenerationError
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):pytest.skip('requires local synthetic video fixture tools')
+    def clip(n):
+        path=tmp_path/f'{n}.mp4'
+        subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i',f'color=c=black:s=64x64:r=10:d={n}',
+            '-c:v','mpeg4','-y',str(path)],check=True,timeout=10)
+        return path.read_bytes()
+    six=clip(6);five=clip(5)
+    store,uid,catalog=setup;scope={(GROK_VIDEO_KEY,'video',GROK_VIDEO_VERSION)}
+    assert stage_local(store,1,key=GROK_VIDEO_KEY)['staged']==1
+    assert stage_local(store,1,key=GROK_VIDEO_KEY)['unchanged']==1
+    with store.transaction() as s:
+        row=s.get(CatalogModel,GROK_VIDEO_KEY);assert not row.enabled and row.contract['generation']['resolution_price_minor']=={'480p':60,'720p':100}
+        assert row.contract['candidate_evidence']['upstream_public_kie_credits_per_second']=={'480p':'2.4','720p':'4.5'};rev=row.revision
+    catalog.change_price(uid,GROK_VIDEO_KEY,PriceChange(expected_revision=rev,credits_minor=65,resolution_price_minor={'480p':65,'720p':110}))
+    assert stage_local(store,1,key=GROK_VIDEO_KEY)['unchanged']==1
+    with store.transaction() as s:s.get(CatalogModel,GROK_VIDEO_KEY).enabled=True # synthetic only
+    service=GenerationService(store,enabled=True)
+    p=GenerationInput(model=GROK_VIDEO_KEY,prompt='Synthetic scene',duration=6,aspect_ratio='16:9',resolution='480p')
+    q=service.quote(uid,'video',p);assert q.cost_minor==390 and q.billable_duration_us==6_000_000
+    assert service.quote(uid,'video',p.model_copy(update={'resolution':'720p'})).cost_minor==660
+    invalid=({'duration':7},{'resolution':'1080p'},{'aspect_ratio':'auto'},{'generate_audio':False},{'mode':'image','reference_ids':['x']},{'prompt':'@Image 1'},{'count':2})
+    for change in invalid:
+        with pytest.raises(GenerationError):service.quote(uid,'video',p.model_copy(update=change))
+    request=SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor)
+    jid=service.submit(uid,'video',request)['id'];assert Wallet(store).balance(uid)==9610
+    expected={'model':GROK_VIDEO_KEY,'input':{'prompt':p.prompt,'aspect_ratio':'16:9','duration':'6','resolution':'480p','mode':'normal'}}
+    url='https://'+HOST+'/clip.mp4';calls=[];raw=[];download=[six]
+    def data(**changes):return {'code':200,'data':{'taskId':TASK,'model':GROK_VIDEO_KEY,'state':'success','creditsConsumed':14.4,
+        'param':json.dumps(expected),'resultJson':json.dumps({'resultUrls':[url]}),**changes}}
+    result=[data()]
+    def api(req):
+        calls.append(req)
+        if req.method=='POST':assert json.loads(req.content)==expected;return httpx.Response(200,json={'code':200,'data':{'taskId':TASK}})
+        return httpx.Response(200,json=result[0])
+    def storage(req):assert 'authorization' not in req.headers and req.headers['accept']=='video/mp4';raw.append(str(req.url));return httpx.Response(200,content=download[0])
+    with httpx.Client(transport=httpx.MockTransport(api)) as a,httpx.Client(transport=httpx.MockTransport(storage)) as b:
+        adapter=MarketAdapter(a,b,'synthetic',market_routes(),MediaStore(store),result_hosts={HOST},enabled=True)
+        payload={**p.model_dump(),'provider_route_version':GROK_VIDEO_VERSION,'billable_duration_us':6_000_000};op=str(uuid4())
+        for change in (*invalid,{'billable_duration_us':7_000_000},{'mode':'normal'},{'resolution':'720p','quality':'high'}):
+            assert adapter.submit(request_key=op,actor_id=uid,kind='video',payload={**payload,**change}).state=='rejected'
+        assert adapter.submit(request_key=op,actor_id=uid,kind='image',payload=payload).state=='rejected'
+        assert not calls
+        poll={'task_id':TASK,'request_key':op,'actor_id':uid,'payload':payload}
+        for bad in (data(creditsConsumed=14),data(creditsConsumed='14.4'),data(creditsConsumed=None),data(param=json.dumps({'model':GROK_VIDEO_KEY,'input':{**expected['input'],'mode':'fun'}})),data(resultJson=json.dumps({'resultUrls':[url,url]}))):
+            result[0]=bad;assert adapter.poll(**poll).state=='unknown'
+        assert not raw
+        result[0]=data();download[0]=five;assert adapter.poll(**poll).state=='unknown' # precise bill but wrong physical duration
+        download[0]=six
+        assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        assert cycle_once(store,adapter,scope,recovery=True,now=datetime.now(timezone.utc)+timedelta(seconds=5))['polled_terminal']
+    assert raw==[url,url] and sum(x.method=='POST' for x in calls)==1
+    with store.transaction() as s:
+        j=s.get(GenerationJob,jid);assert j.status=='done' and j.cost_minor==390
+        media_id=j.result['media_ids'][0]
+        reserve=s.scalar(select(WalletReservation).where(WalletReservation.operation_key==f'generation:{jid}'));assert reserve.status=='captured'
+    assert MediaStore(store).get(uid,media_id,'result').data==six and Wallet(store).balance(uid)==9610
+    runtime=KieRuntime.from_env({'MAX_GENERATION_KIE_ROUTE_ALLOWLIST':GROK_VIDEO_KEY+'@'+GROK_VIDEO_VERSION,'MAX_GENERATION_KIE_RESULT_HOSTS':HOST,'MAX_GENERATION_KIE_REVIEWED':'1','MAX_GENERATION_KIE_DISPATCH_ENABLED':'1'})
+    assert runtime.scope==frozenset(scope) and not runtime.live_dispatch

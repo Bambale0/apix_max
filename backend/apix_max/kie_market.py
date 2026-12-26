@@ -12,6 +12,7 @@ from uuid import UUID
 import httpx
 from .generation import ProviderOutcome
 from .media import MediaStore,Output,MediaError
+from .media_probe import duration_us
 from .kie_upload import PrivateMarketUpload,UploadConflict
 from .neironych import image_type
 from .payment_runtime import checkout_url,reviewed_host
@@ -25,6 +26,10 @@ EDIT_VERSION='kie-market-seedream45-edit-v1'
 GROK_TEXT_KEY='grok-imagine/text-to-image'
 GROK_TEXT_VERSION='kie-market-grok-text-bundle-v1'
 GROK_TEXT_RATIOS=('1:1','2:3','3:2','16:9','9:16')
+GROK_VIDEO_KEY='grok-imagine/text-to-video'
+GROK_VIDEO_VERSION='kie-market-grok-video-text-v1'
+GROK_VIDEO_RATIOS=('2:3','3:2','1:1','16:9','9:16')
+GROK_VIDEO_DURATIONS=(6,10,15,20,30)
 SEEDREAM_RATIOS=('1:1','4:3','3:4','16:9','9:16','2:3','3:2','21:9')
 
 
@@ -41,11 +46,25 @@ class MarketImageRoute:
     output_count:int=1
 
 
+@dataclass(frozen=True)
+class MarketVideoRoute:
+    upstream_model:str
+    version:str
+    ratios:tuple[str,...]
+    durations:tuple[int,...]
+    credits_per_second:tuple[tuple[str,Decimal],...]
+    max_prompt:int
+    kind:str='video'
+    references:int=0
+    output_count:int=1
+
+
 def market_routes():
     return {SEEDREAM_KEY:MarketImageRoute(SEEDREAM_KEY,SEEDREAM_VERSION,SEEDREAM_RATIOS,
         (('2K','basic'),('4K','high')),3000,Decimal('6.5')),
         EDIT_KEY:MarketImageRoute(EDIT_KEY,EDIT_VERSION,SEEDREAM_RATIOS,(('2K','basic'),('4K','high')),3000,Decimal('6.5'),references=3),
-        GROK_TEXT_KEY:MarketImageRoute(GROK_TEXT_KEY,GROK_TEXT_VERSION,GROK_TEXT_RATIOS,(),2000,Decimal('4'),output_count=2)}
+        GROK_TEXT_KEY:MarketImageRoute(GROK_TEXT_KEY,GROK_TEXT_VERSION,GROK_TEXT_RATIOS,(),2000,Decimal('4'),output_count=2),
+        GROK_VIDEO_KEY:MarketVideoRoute(GROK_VIDEO_KEY,GROK_VIDEO_VERSION,GROK_VIDEO_RATIOS,GROK_VIDEO_DURATIONS,(('480p',Decimal('2.4')),('720p',Decimal('4.5'))),5000)}
 
 
 def strict_json(data):
@@ -92,13 +111,23 @@ class MarketAdapter:
             return obj['data']
         finally:r.close()
 
-    def _route(self,payload,kind='image'):
-        if not isinstance(payload,dict) or kind!='image':raise ValueError('Unsupported Market kind')
+    def _route(self,payload,kind=None):
+        if not isinstance(payload,dict):raise ValueError('Unsupported Market kind')
         route=self.routes.get(payload.get('model'))
-        if route is None or payload.get('provider_route_version')!=route.version:raise ValueError('Unsupported Market version')
+        if route is None or kind is not None and kind!=route.kind or payload.get('provider_route_version')!=route.version:raise ValueError('Unsupported Market version')
         return route
 
     def _prepare(self,payload,route):
+        if isinstance(route,MarketVideoRoute):
+            allowed={'model','provider_route_version','prompt','mode','count','aspect_ratio','quality','reference_ids','duration','resolution','generate_audio','conversation','billable_duration_us'}
+            prompt=payload.get('prompt');seconds=payload.get('duration');billed=payload.get('billable_duration_us')
+            if (set(payload)-allowed or payload.get('mode')!='text' or type(payload.get('count')) is not int or payload['count']!=1
+                or payload.get('reference_ids')!=[] or any(payload.get(k) is not None for k in ('quality','generate_audio','conversation'))
+                or type(seconds) is not int or seconds not in route.durations or type(billed) is not int or billed!=seconds*1_000_000
+                or not isinstance(prompt,str) or not prompt.strip() or len(prompt)>route.max_prompt or '@' in prompt
+                or payload.get('aspect_ratio') not in route.ratios or payload.get('resolution') not in dict(route.credits_per_second)):
+                raise ValueError('Unverified Market video parameters')
+            return {'model':route.upstream_model,'input':{'prompt':prompt,'aspect_ratio':payload['aspect_ratio'],'duration':str(seconds),'resolution':payload['resolution'],'mode':'normal'}}
         prompt=payload.get('prompt');quality=dict(route.quality_map).get(payload.get('quality'))
         allowed={'model','provider_route_version','prompt','mode','count','aspect_ratio','quality','reference_ids','duration','resolution','generate_audio','conversation'}
         refs=payload.get('reference_ids')
@@ -129,10 +158,10 @@ class MarketAdapter:
             return ProviderOutcome('accepted',task_id=task) if task else ProviderOutcome('unknown')
         except (httpx.HTTPError,ValueError,TypeError):return ProviderOutcome('unknown')
 
-    def _download(self,url):
+    def _download(self,url,*,video_seconds=None):
         if not checkout_url(url,self.hosts):raise ValueError('Unreviewed result URL')
         # Never pass the provider bearer or cookies to result storage.
-        req=httpx.Request('GET',url,headers={'Accept':'image/*','Accept-Encoding':'identity'})
+        req=httpx.Request('GET',url,headers={'Accept':'video/mp4' if video_seconds is not None else 'image/*','Accept-Encoding':'identity'})
         r=self.raw.send(req,auth=None,stream=True,follow_redirects=False)
         try:
             if r.status_code!=200:raise ValueError('Result unavailable')
@@ -143,6 +172,12 @@ class MarketAdapter:
                 if len(data)+len(chunk)>self.media.max_bytes:raise ValueError('Result exceeds bound')
                 data.extend(chunk)
             if length is not None and int(length)!=len(data):raise ValueError('Incomplete result')
+            if video_seconds is not None:
+                if len(data)<12 or data[4:8]!=b'ftyp' or data[8:12]==b'qt  ':raise ValueError('Unrecognized MP4 result')
+                measured=duration_us(bytes(data),'video')
+                # Exact receipt proves billed seconds; metadata catches truncated or wrong clips.
+                if measured is None or abs(measured-video_seconds*1_000_000)>100_000:raise ValueError('Video duration differs from receipt')
+                output=Output(bytes(data),'result.mp4','video/mp4');self.media.validate(output);return output
             fmt=image_type(data)
             if fmt is None:raise ValueError('Unrecognized image bytes')
             output=Output(bytes(data),'result.'+fmt[1],fmt[0]);self.media.validate(output)
@@ -164,6 +199,7 @@ class MarketAdapter:
             if isinstance(original_input,str):original_input=strict_json(original_input)
             if original.get('model')!=expected['model'] or not isinstance(original_input,dict) or any(original_input.get(k)!=v for k,v in expected['input'].items()):
                 return ProviderOutcome('unknown')
+            if isinstance(route,MarketVideoRoute) and set(original_input)-{'prompt','aspect_ratio','duration','resolution','mode','nsfw_checker'}:return ProviderOutcome('unknown')
             if route.upstream_model==GROK_TEXT_KEY and (original_input.get('enable_pro',False) is not False or set(original_input)-{'prompt','aspect_ratio','enable_pro','nsfw_checker'}):return ProviderOutcome('unknown')
             if route.references:
                 if self.upload is None or not self.upload.matches(actor_id,request_key,payload,original_input.get('image_urls')):
@@ -175,13 +211,14 @@ class MarketAdapter:
             # Public per-output price is not proof of actual usage. Require
             # explicit matching usage; absence or mismatch goes to review.
             consumed=data.get('creditsConsumed')
-            if type(consumed) not in (int,Decimal) or consumed!=route.public_credits:
+            required= Decimal(payload['duration'])*dict(route.credits_per_second)[payload['resolution']] if isinstance(route,MarketVideoRoute) else route.public_credits
+            if type(consumed) not in (int,Decimal) or consumed!=required:
                 return ProviderOutcome('unknown',result={'reason':'billing_mismatch'})
             result=data.get('resultJson')
             if not isinstance(result,str) or len(result)>MAX_JSON:return ProviderOutcome('unknown')
             urls=strict_json(result).get('resultUrls')
             if not isinstance(urls,list) or len(urls)!=route.output_count or any(not isinstance(u,str) or not checkout_url(u,self.hosts) for u in urls) or len(set(urls))!=len(urls):return ProviderOutcome('unknown')
-            return ProviderOutcome('done',media=tuple(self._download(u) for u in urls))
+            return ProviderOutcome('done',media=tuple(self._download(u,video_seconds=payload['duration'] if isinstance(route,MarketVideoRoute) else None) for u in urls))
         except (httpx.HTTPError,ValueError,TypeError,AttributeError,RecursionError):return ProviderOutcome('unknown')
 
     def recover(self,*,request_key,actor_id,kind,payload):
