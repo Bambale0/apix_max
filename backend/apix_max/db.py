@@ -39,6 +39,11 @@ class OperationsAdminRole(Base):
     user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
 
 
+class FinanceAdminRole(Base):
+    __tablename__="max_finance_admins"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+
+
 class ManualCreditAdminRole(Base):
     __tablename__="max_manual_credit_admins"
     user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
@@ -260,6 +265,7 @@ class PaymentInvoice(Base):
         Index("uq_payment_active_user", "user_id", unique=True,
               postgresql_where=text("active"), sqlite_where=text("active")),
         CheckConstraint("credits_minor > 0 AND price_rub_minor > 0", name="ck_payment_positive"),
+        Index("ix_max_finance_invoice_paid_at","paid_at"),Index("ix_max_finance_invoice_created_at","created_at"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("max_users.id"), nullable=False)
@@ -295,7 +301,7 @@ class PaymentInvoice(Base):
 class PaymentRefundEvent(Base):
     __tablename__="max_payment_refund_events"
     __table_args__=(UniqueConstraint("invoice_id","cumulative_minor",name="uq_max_refund_cumulative"),
-        CheckConstraint("refund_minor > 0 AND cumulative_minor >= refund_minor AND credits_minor >= 0",name="ck_max_refund_amount"),)
+        CheckConstraint("refund_minor > 0 AND cumulative_minor >= refund_minor AND credits_minor >= 0",name="ck_max_refund_amount"),Index("ix_max_finance_refund_created_at","created_at"),)
     id:Mapped[int]=mapped_column(Integer,primary_key=True)
     invoice_id:Mapped[str]=mapped_column(ForeignKey("max_payment_invoices.id"),nullable=False,index=True)
     cumulative_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
@@ -567,6 +573,7 @@ class GenerationJob(Base):
         Index("ix_max_generation_ops_status_id","status","id"),
         Index("ix_max_generation_ops_kind_id","kind","id"),
         Index("ix_max_generation_ops_model_id","model_key","id"),
+        Index("ix_max_finance_generation_completed_at","completed_at"),
         CheckConstraint("cost_minor > 0 OR (cost_minor = 0 AND kind IN ('analysis','assistant'))", name="ck_generation_cost"),
         CheckConstraint("status IN ('pending','submitting','processing','unknown','done','failed')", name="ck_generation_status"),
     )

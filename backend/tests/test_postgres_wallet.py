@@ -760,8 +760,9 @@ def test_pg_manual_credit_same_intent_and_competing_preview_exact_once(monkeypat
 
 @pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
 def test_pg_funding_shadow_read_only_snapshot_paid_vs_manual(monkeypatch):
-    from apix_max.db import OperationsAdminRole,CatalogModel,GenerationJob
+    from apix_max.db import OperationsAdminRole,FinanceAdminRole,CatalogModel,GenerationJob
     from apix_max.funding_audit import FundingAudit
+    from apix_max.finance_admin import FinanceAdmin
     from apix_max.generation import GenerationService,GenerationInput,SubmitInput,ProviderOutcome
     from apix_max.media import Output
     from test_payments import setup as payment_setup,Adapter,proof,due
@@ -771,7 +772,7 @@ def test_pg_funding_shadow_read_only_snapshot_paid_vs_manual(monkeypatch):
     store=Store(URL);key='pg-funding-'+uuid.uuid4().hex;svc=GenerationService(store,enabled=True);wallet=Wallet(store)
     with store.transaction() as s:
         admin=store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'QA','',None,'ru')).id
-        s.add(OperationsAdminRole(user_id=admin))
+        s.add(OperationsAdminRole(user_id=admin));s.add(FinanceAdminRole(user_id=admin))
         s.add(CatalogModel(key=key,kind='image',enabled=True,revision=1,contract={'display_name':'Synthetic','credits_minor':100,'generation':{'verified':True,'modes':['text'],'counts':[1],'max_prompt':1000,'max_refs':0,'reference_kinds':[],'pricing':'fixed'}}))
     # Unique merchant prevents worker selection of unrelated disposable invoices.
     from apix_max.db import PaymentBinding
@@ -792,10 +793,15 @@ def test_pg_funding_shadow_read_only_snapshot_paid_vs_manual(monkeypatch):
         return jid
     with store.transaction() as s:wallet.adjust_in(s,uid,'synthetic-manual',100)
     noncash=job()
+    finance=FinanceAdmin(store,enabled=True);finance_before=finance.report(admin,1)
     invoice=pay.submit(uid,p)['id'];adapter=Adapter();adapter.merchant_ref=merchant
     assert pay.create_once(adapter)=='awaiting_payment'
     adapter.result=proof(store,invoice,adapter.external);due(store,invoice);assert pay.reconcile_once(adapter)=='paid'
     cash=job();before=wallet.entries(uid);audit=FundingAudit(store,enabled=True)
+    finance_after=finance.report(admin,1)
+    assert int(finance_after['totals']['gross_minor'])-int(finance_before['totals']['gross_minor'])==15050
+    assert int(finance_after['usage']['captured_credits_minor'])-int(finance_before['usage']['captured_credits_minor'])==100
+    assert finance_after['profit_available'] is False
     assert audit.audit(admin,noncash)['minimum_cash_funded_minor']==0
     assert audit.audit(admin,cash)['minimum_cash_funded_minor']==100
     assert wallet.entries(uid)==before

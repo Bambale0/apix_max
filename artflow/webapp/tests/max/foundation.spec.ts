@@ -947,3 +947,35 @@ test("MAX synthetic manual credit preview confirms once and recovers same receip
   await expect(page.getByText("Статус: Учтено")).toBeVisible();
   expect(confirmCount).toBe(1);expect(previewCount).toBe(1);expect(legacy).toEqual([]);
 });
+
+test("MAX finance-only admin shows exact cash and refund amounts with GET period selection",async({page})=>{
+  const requests:string[]=[]; const unwanted:string[]=[];
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/web/**",r=>{if(r.request().url().includes("/admin/"))unwanted.push(r.request().url());return r.fulfill({status:404,json:{error:"unavailable"}});});
+  const totals={gross_minor:"15050",refund_minor:"20000",net_minor:"-4950",paid_count:1,refund_count:1};
+  await page.route("**/api/v1/**",r=>{
+    const u=new URL(r.request().url()),p=u.pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false,finance_admin:true}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:false}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(p==="/api/v1/max-admin/finance"){
+      const days=Number(u.searchParams.get("days"));requests.push(`${r.request().method()}:${days}`);
+      return r.fulfill({json:{days,timezone:"Europe/Moscow",start_utc:"2026-12-25T21:00:00Z",end_utc:"2026-12-26T02:00:00Z",totals,methods:[{method:"lava",...totals}],payment_review:{unverified_paid_count:2,unverified_refund_count:0,refund_ledger_mismatch_count:0,pending_created_count:1,unknown_created_count:3,invoice_review_created_count:0,unresolved_notice_received_count:1},usage:{captured_count:3,captured_credits_minor:"12345",sponsored_count:1,unverified_completed_count:0},profit_available:false}});
+    }
+    if(p.startsWith("/api/v1/max-admin/"))unwanted.push(p);
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");await page.getByRole("navigation",{name:"Основная навигация"}).getByRole("tab",{name:"Профиль"}).click();
+  await page.getByRole("button",{name:"Управление APIX"}).click();
+  await expect(page.getByRole("heading",{name:"Финансы"})).toBeVisible();
+  await expect(page.getByText("−49,50 ₽",{exact:true}).first()).toBeVisible();
+  await expect(page.getByText("Неподтверждённые оплаты: 2")).toBeVisible();
+  await page.getByRole("button",{name:"7 дней",exact:true}).click();
+  await expect.poll(()=>requests).toEqual(["GET:1","GET:7"]);
+  await expect(page.getByText(/Себестоимость поставщиков и прибыль не подтверждены/)).toBeVisible();expect(unwanted).toEqual([]);
+});
