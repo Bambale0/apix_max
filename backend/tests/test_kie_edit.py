@@ -395,3 +395,72 @@ def test_wan27_photo_dual_mode_preserves_prices_order_and_quality(setup):
     assert len(uploaded)==3 and len(created)==1 and raw==result_urls
     with store.transaction() as s:
         job=s.get(GenerationJob,jid);assert job.status=='done' and job.cost_minor==225 and len(job.result['media_ids'])==2
+
+
+@pytest.mark.parametrize('mode,key,version,source,vendor',[
+    ('text','happyhorse/text-to-video','kie-market-happyhorse-text-v1',{'720p':400,'1080p':800},144),
+    ('image','happyhorse/image-to-video','kie-market-happyhorse-image-v1',{'720p':500,'1080p':1000},144),
+])
+def test_happyhorse_original_route_receipt_and_source_price(setup,tmp_path,mode,key,version,source,vendor):
+    import shutil,subprocess,struct,zlib
+    from apix_max.image_dimensions import minimum_dimensions
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):pytest.skip('requires local synthetic video fixture tools')
+    path=tmp_path/'three.mp4'
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10:d=3','-c:v','mpeg4','-y',str(path)],check=True,timeout=10);mp4=path.read_bytes()
+    store,uid,media,*_=setup
+    def png(width,height):
+        def chunk(name,data):return struct.pack('>I',len(data))+name+data+struct.pack('>I',zlib.crc32(name+data))
+        return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',width,height,8,0,0,0,0))+chunk(b'IDAT',zlib.compress(bytes((width+1)*height)))+chunk(b'IEND',b'')
+    original=png(750,300)
+    assert minimum_dimensions(original,'image/png',300,2500)
+    assert not minimum_dimensions(png(751,300),'image/png',300,2500)
+    assert not minimum_dimensions(png(300,299),'image/png',300,2500)
+    def ref(data):return media.create_reference(uid,Output(data,'ref.png','image/png'))['id']
+    photo=ref(original);too_wide=ref(png(751,300));too_small=ref(png(300,299))
+    assert stage_local(store,1,key=key)=={'staged':1,'unchanged':0,'enabled':0}
+    assert stage_local(store,1,key=key)=={'staged':0,'unchanged':1,'enabled':0}
+    with store.transaction() as s:
+        row=s.get(CatalogModel,key);assert not row.enabled and row.contract['generation']['resolution_price_minor']==source
+        assert row.contract['candidate_evidence']['upstream_public_kie_credits_per_second']=={'720p':'28','1080p':'48'}
+        row.enabled=True
+    public=next(m for m in store.catalog('video') if m['key']==key)
+    assert public['duration_options']==[3,5,8,10,12,15] and not public['generate_audio_option']
+    svc=GenerationService(store,enabled=True)
+    p=GenerationInput(model=key,mode=mode,prompt='Synthetic minimal scene',duration=3,resolution='1080p',aspect_ratio='4:3' if mode=='text' else None,reference_ids=[] if mode=='text' else [photo])
+    q=svc.quote(uid,'video',p);assert q.cost_minor==3*source['1080p'] and q.billable_duration_us==3_000_000
+    invalid=[{'duration':4},{'resolution':'480p'},{'generate_audio':False},{'prompt':'@Image 1'},{'count':2}]
+    invalid+=([{'aspect_ratio':'9:16'},{'reference_ids':[too_wide]},{'reference_ids':[too_small]},{'reference_ids':[photo,photo]},{'reference_ids':[]}] if mode=='image' else [{'reference_ids':[photo]},{'aspect_ratio':None}])
+    for change in invalid:
+        with pytest.raises(GenerationError):svc.quote(uid,'video',p.model_copy(update=change))
+    jid=svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))['id']
+    uploads=[];created=[];raw=[];echo={};consumed=[vendor]
+    url='https://'+HOST+'/clip.mp4'
+    def handler(req):
+        if req.url.host=='kieai.redpandaai.co':
+            assert mode=='image';obj=receipt(req,original);uploads.append(obj['data']['downloadUrl']);return httpx.Response(200,json=obj)
+        if req.method=='POST':
+            body=json.loads(req.content);created.append(body)
+            expected={'prompt':p.prompt,'duration':3,'resolution':'1080p','seed':0}
+            if mode=='text':expected['aspect_ratio']='4:3'
+            else:expected['image_urls']=uploads
+            assert body=={'model':key,'input':expected}
+            return httpx.Response(200,json={'code':200,'data':{'taskId':TASK}})
+        return httpx.Response(200,json={'code':200,'data':{'taskId':TASK,'model':key,'state':'success','creditsConsumed':consumed[0],'param':json.dumps({'model':key,'input':{**created[0]['input'],**echo}}),'resultJson':json.dumps({'resultUrls':[url]})}})
+    def download(req):raw.append(str(req.url));assert 'authorization' not in req.headers;return httpx.Response(200,content=mp4)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c,httpx.Client(transport=httpx.MockTransport(download)) as r:
+        adapter=MarketAdapter(c,r,'synthetic',market_routes(),media,result_hosts={HOST},enabled=True,upload_reviewed=True)
+        scope={(key,'video',version)};assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        with store.transaction() as s:job=s.get(GenerationJob,jid);op=job.provider_client_id;payload=job.payload
+        changes=[{'duration':'3'},{'duration':3.0},{'seed':False},{'seed':1},{'audio_url':'https://external.test/a.wav'}]
+        if mode=='image':changes += [{'image_urls':['https://tempfile.redpandaai.co/wrong/ref.png']},{'aspect_ratio':'1:1'}]
+        for patch in changes:
+            echo.clear();echo.update(patch);assert adapter.poll(task_id=TASK,request_key=op,actor_id=uid,payload=payload).state=='unknown'
+        echo.clear();consumed[0]=84
+        assert adapter.poll(task_id=TASK,request_key=op,actor_id=uid,payload=payload).state=='unknown' and not raw
+        consumed[0]=vendor
+        assert cycle_once(store,adapter,scope,recovery=True,now=datetime.now(timezone.utc)+timedelta(seconds=5))['polled_terminal']
+    assert len(uploads)==(1 if mode=='image' else 0) and len(created)==1 and raw==[url]
+    with store.transaction() as s:
+        job=s.get(GenerationJob,jid);assert job.status=='done' and job.cost_minor==q.cost_minor
+        mid=job.result['media_ids'][0]
+    assert media.get(uid,mid,'result').data==mp4 and Wallet(store).balance(uid)==10000-q.cost_minor

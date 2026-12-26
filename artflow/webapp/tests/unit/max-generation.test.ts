@@ -214,3 +214,14 @@ test("WAN photo edit omits ratio, requires explicit supported quality and keeps 
  assert.throws(()=>nativeInput("image",{...draft,mode:"text"},model,"https://app.example"),/режим/);
  assert.deepEqual(nativeInput("image",{...draft,mode:"text",referenceUrls:[],quality:"4K"},model,"https://app.example"),{model:model.key,prompt:draft.prompt,mode:"text",count:4,quality:"4K",aspect_ratio:"1:1",reference_ids:[]});
 });
+
+test("HappyHorse image route retains source frame, no ratio or audio/seed override",async()=>{
+ const {nativeInput}=await import("../../src/lib/max-generation.ts");
+ const m={key:"happyhorse/image-to-video",display_name:"HappyHorse Animate",native_generation:true,credits:5,modes:["image"],max_refs:1,counts:[1],aspect_ratios:[],resolution_options:["720p","1080p"],duration_options:[3,5,8,10,12,15],is_per_second:true,resolution_credits_per_sec:{"720p":5,"1080p":10}};
+ const id="00000000-0000-4000-8000-000000000075",url="/api/v1/media/"+id;
+ const draft={kind:"video",model:m.key,prompt:"Synthetic scene",promptId:null,mode:"image",referenceUrls:[url],videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seed:null,grokMode:"normal",wanAudio:true,taskCount:1,duration:3,aspectRatio:"16:9",resolution:"1080p",quality:"basic",count:1} as import("../../src/lib/types.ts").GenerationDraft;
+ assert.deepEqual(nativeInput("video",draft,m,"https://app.example"),{model:m.key,prompt:draft.prompt,mode:"image",count:1,duration:3,resolution:"1080p",reference_ids:[id]});
+ assert.throws(()=>nativeInput("video",{...draft,referenceUrls:[url,url]},m,"https://app.example"));
+ assert.throws(()=>nativeInput("video",{...draft,seed:42},m,"https://app.example"));
+ assert.throws(()=>nativeInput("video",{...draft,wanAudio:false},m,"https://app.example"));
+});
