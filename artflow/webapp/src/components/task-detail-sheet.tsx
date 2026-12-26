@@ -32,6 +32,8 @@ interface TaskDetailSheetProps {
   onShare: (task: GenerationTask) => void;
   onToggleLibrary: (task: GenerationTask) => void;
   onReuse?: (task: GenerationTask) => void;
+  onNativeReuse?: (task:GenerationTask,signal:AbortSignal)=>Promise<void>;
+  onNativeAnimate?: (task:GenerationTask,index:number,signal:AbortSignal)=>Promise<void>;
   onAnimateHappyWan?: (task: GenerationTask, signal: AbortSignal) => Promise<void>;
   onAnimate?: (url: string) => void;
   onDownload?: (task: GenerationTask, signal: AbortSignal) => Promise<void>;
@@ -56,6 +58,8 @@ function TaskDetailSheet({
   onShare,
   onToggleLibrary,
   onReuse,
+  onNativeReuse,
+  onNativeAnimate,
   onAnimate,
   onAnimateHappyWan,
   onDownload,
@@ -167,8 +171,10 @@ function TaskDetailSheet({
         </div>
 
         {task.error ? <div className="rounded-lg border border-destructive/20 bg-destructive/10 p-2.5 text-xs text-destructive">{task.error}</div> : null}
-        {onReuse && promptVisible && ["image", "video"].includes(task.gen_type) && <Button variant="outline" disabled={busy} onClick={() => onReuse(task)}>Использовать задание в редакторе</Button>}
-        {onAnimate && original && task.gen_type === "image" && !isPendingTask(task) && <Button variant="outline" disabled={busy} onClick={() => onAnimate(original)}>Создать видео из результата</Button>}
+        {onNativeReuse && task.native_generation && task.status==="done" && promptVisible && ["image","video"].includes(task.gen_type) && <Button variant="outline" disabled={busy||resultBusy} onClick={()=>void runResultAction(onNativeReuse,"Рецепт восстановлен")}>Использовать задание в редакторе</Button>}
+        {onReuse && !task.native_generation && promptVisible && ["image", "video"].includes(task.gen_type) && <Button variant="outline" disabled={busy} onClick={() => onReuse(task)}>Использовать задание в редакторе</Button>}
+        {onNativeAnimate && task.native_generation && task.status==="done" && task.gen_type==="image" && outputs.map((url,index)=><Button key={`${url}:${index}`} variant="outline" disabled={busy||resultBusy} onClick={()=>void runResultAction((job,signal)=>onNativeAnimate(job,index,signal),"Фото добавлено в видеоредактор")}>{outputs.length===1?"Создать видео из результата":`Создать видео из фото ${index+1}`}</Button>)}
+        {onAnimate && !task.native_generation && original && task.gen_type === "image" && !isPendingTask(task) && <Button variant="outline" disabled={busy} onClick={() => onAnimate(original)}>Создать видео из результата</Button>}
         {onAnimateHappyWan && singleHappyWanPhoto(task) && <Button variant="outline" disabled={busy || resultBusy} onClick={() => void runResultAction(onAnimateHappyWan, "Фото добавлено в HappyWan")}>Оживить фото в HappyWan</Button>}
         {resultError && <p role="alert" className="text-sm text-destructive">{resultError}</p>}
 

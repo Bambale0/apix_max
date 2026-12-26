@@ -757,3 +757,43 @@ test("native Seedance 2.5 image-only composer never mounts legacy enhancer or re
   expect(uploads).toEqual(["image/png"]);expect(legacy).toEqual([]);expect(submitted[0]).toMatchObject({model:model.key,mode:"image",duration:5,aspect_ratio:"16:9",reference_ids:[photo],prompt:"Animate @Image 1",generate_audio:false,quoted_minor:3500});
   expect(submitted[0]).not.toHaveProperty("audio_ids");expect(submitted[0]).not.toHaveProperty("omni_reference_task_type");
 });
+
+test("own MAX result clones exact selected output and restores recipe without submitting",async({page})=>{
+  const cloneCalls:string[]=[],recipeCalls:string[]=[],paid:string[]=[],legacy:string[]=[];
+  const id=101,path=(suffix:string)=>`/api/v1/media/00000000-0000-4000-8000-0000000000${suffix}`;
+  const result1=path("81"),result2=path("82"),reference=path("83"),clone=path("84");
+  const image={key:"synthetic-image",display_name:"Synthetic QA",credits:1,native_generation:true,available_in_studio:true,modes:["text","image"],counts:[1,2],max_refs:2,price_per_output:true,quality_options:[{value:"1K",credits:1}],quality_prices:{"1K":1},aspect_ratios:["1:1"]};
+  const video={key:"wan/3-0-video",display_name:"Wan 3",credits:4,native_generation:true,native_omni:true,native_typed_references:true,require_billed_duration:true,generate_audio_option:true,available_in_studio:true,modes:["text","image"],aspect_ratios:[],resolution_options:["720p"],duration_options:[5],counts:[1],max_refs:15,reference_limits:{image:10,audio:5},is_per_second:true,resolution_credits_per_sec:{"720p":4},price_table:{"720p":{"5":20}}};
+  const job={id,model:image.key,gen_type:"image",status:"done",native_generation:true,publication_allowed:true,prompt:"My own synthetic work",result_url:result1,result_urls:[result1,result2],created_at:new Date().toISOString()};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/**",async r=>{
+    const u=new URL(r.request().url()),p=u.pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:1000,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/models/image")return r.fulfill({json:[image]});
+    if(p==="/api/v1/models/video")return r.fulfill({json:[video]});
+    if(p==="/api/v1/history")return r.fulfill({json:[job]});
+    if(p===`/api/v1/generations/${id}`)return r.fulfill({json:job});
+    if(p===`/api/v1/generations/${id}/clone-reference`){expect(r.request().method()).toBe("POST");cloneCalls.push(u.searchParams.get("index")||"");return r.fulfill({status:201,json:{id:clone.split("/").at(-1),kind:"image",purpose:"reference"}});}
+    if(p===`/api/v1/generations/${id}/own-recipe`){recipeCalls.push(p);return r.fulfill({json:{job_id:id,kind:"image",model:image.key,prompt:job.prompt,mode:"image",count:2,duration:null,aspect_ratio:"1:1",quality:"1K",resolution:null,generate_audio:null,references:[{url:reference,kind:"image"},{url:reference,kind:"image"}]}});}
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:["Synthetic QA"],video:["Wan 3"],music:[]},variants:[],generation_enabled:true}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(p==="/api/web/upload-media/check")return r.fulfill({json:{status:"available"}});
+    if(p.startsWith("/api/v1/media/"))return r.fulfill({status:404});
+    if(p.includes("/generate/")){paid.push(p);return r.fulfill({status:500});}
+    if(p.startsWith("/api/web/")){if(p.includes("recipe")||p.includes("import-photo")||p.includes("remix")||r.request().method()==="POST")legacy.push(p);return r.fulfill({json:[]});}
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");const nav=page.getByRole("navigation",{name:"Основная навигация"});await expect(nav).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:/My own synthetic work/}).click();
+  await page.getByRole("button",{name:"Создать видео из фото 2",exact:true}).click();
+  await expect(page.getByLabel("Референсы MAX",{exact:true}).getByText("@Image 1",{exact:true})).toBeVisible();expect(cloneCalls).toEqual(["1"]);
+  await nav.getByRole("tab").first().click();await page.getByRole("button",{name:/My own synthetic work/}).click();
+  await page.getByRole("button",{name:"Использовать задание в редакторе",exact:true}).click();
+  await expect(page.getByPlaceholder("Сцена, стиль, свет, движение, детали")).toHaveValue(job.prompt);
+  expect(recipeCalls).toEqual([`/api/v1/generations/${id}/own-recipe`]);expect(paid).toEqual([]);expect(legacy).toEqual([]);
+});

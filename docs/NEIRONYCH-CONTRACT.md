@@ -205,3 +205,27 @@ legacy audio controls and request endpoints. Runtime now has 32 offline
 route revisions, still no live dispatch or recovery. Missing/mismatched
 usage remains unknown and never causes an automatic re-submit. No paid
 requests or deployment.
+
+## Own result / recipe restoration
+
+Native completed results can be explicitly cloned to a new owner-only
+reference via the selected output index. The original bytes, digest,
+filename, type and result purpose remain unchanged; a deterministic
+owner+result clone identity makes retries/concurrent requests idempotent
+without consuming credits or making provider requests. Non-owner, pending,
+wrong index and mismatched metadata are rejected. The separate own recipe
+read returns only the original user's visible image/video prompt, exact
+input controls and ordered private reference URLs; inherited repeat/trend
+recipes remain hidden. Native studio restores the recipe without submitting,
+checks current model capability, protects unrelated draft work, and uses
+private clone references rather than treating a result URL as an upload.
+Multi-result selection is explicit. No network provider request or deployment.
+
+### Seedance 2 Fast / Mini availability fence
+Both source cards exist (480p/720p), but the pinned public Neironych SDK
+omits `seedance-2.0-fast` and `seedance-2.0-mini`. The exact gateway catalog
+`Bambale0/ooo@66b756459c2153d39df3b803db3724cac9499c7a/app/contracts/catalog.json`
+explicitly operator-blocklists both. KIE current model-specific official
+docs were not readable/available, so no guessed or blocked live route was
+added. Original source cards/rates remain in the disabled catalog; separate
+verified provider-specific contracts are required. No activation attempt.

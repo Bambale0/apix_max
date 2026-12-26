@@ -140,3 +140,15 @@ test("Seedance typed editor retains all 30 source photo slots, not legacy inputs
  assert.equal(typedReferenceIssue(draft,model),null);assert.equal(nativeInput("video",draft,model,"https://app.example").reference_ids.length,30);
  assert.throws(()=>nativeInput("video",{...draft,seedanceControlIds:["__apix_seedance25:duration=-1"]},model,"https://app.example"));
 });
+
+test("owner recipe restores exact ordered private refs and own photo starts an empty typed video draft",async()=>{
+ const {ownRecipeDraft,ownPhotoVideoDraft}=await import("../../src/lib/own-recipe.ts");
+ const photo="/api/v1/media/"+key;
+ const base={kind:"video",model:"",prompt:"",promptId:null,mode:"text",referenceUrls:[],videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seed:null,grokMode:"normal",wanAudio:true,wanNsfwChecker:true,taskCount:1,duration:5,aspectRatio:"16:9",resolution:"720p",quality:"basic",count:1} as import("../../src/lib/types.ts").GenerationDraft;
+ const model={key:"bytedance/seedance-2-5",display_name:"Seedance",credits:7,native_generation:true,native_omni:true,native_typed_references:true,require_billed_duration:true,modes:["text","image"],counts:[1],reference_limits:{image:30},resolution_options:["720p"],duration_options:[5],aspect_ratios:["16:9"],max_refs:30,generate_audio_option:true};
+ const recipe={job_id:1,kind:"video",model:model.key,prompt:"Animate @Image 2",mode:"image",count:1,duration:5,aspect_ratio:"16:9",quality:null,resolution:"720p",generate_audio:false,references:[{url:photo,kind:"image"},{url:photo,kind:"image"}]} as import("../../src/lib/own-recipe.ts").OwnRecipe;
+ const restored=ownRecipeDraft(recipe,base,model,"https://app.example");assert.deepEqual(restored.typedVideoRefs,{image:[photo,photo],audio:[]});assert.equal(restored.wanAudio,false);assert.equal(restored.prompt,recipe.prompt);
+ assert.throws(()=>ownRecipeDraft({...recipe,duration:10},base,model,"https://app.example"));
+ assert.throws(()=>ownRecipeDraft({...recipe,references:[{url:"https://evil.example"+photo,kind:"image"}]},base,model,"https://app.example"));
+ const clone=ownPhotoVideoDraft(photo,base,model,"https://app.example");assert.deepEqual(clone.typedVideoRefs,{image:[photo],audio:[]});assert.equal(clone.prompt,"");assert.equal(clone.mode,"image");
+});

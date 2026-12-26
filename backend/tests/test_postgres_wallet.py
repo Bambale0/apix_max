@@ -577,3 +577,27 @@ def test_pg_scoped_generation_worker_claims_once_without_taking_other_versions(m
         # The synthetic old version is never handed to a later unscoped test.
         row=s.get(GenerationJob,older);row.status='unknown'
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_own_result_reference_clone_is_idempotent(monkeypatch):
+    from sqlalchemy import select,func
+    from apix_max.db import CatalogModel,GenerationJob,MediaObject
+    from apix_max.media import MediaStore,Output
+    from apix_max.own_media import OwnMedia
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'));cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);key='pg-own-'+uuid.uuid4().hex;media=MediaStore(store)
+    with store.transaction() as s:
+        uid=store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'QA','',None,'ru')).id
+        s.add(CatalogModel(key=key,kind='image',enabled=False,revision=1,contract={'display_name':'Synthetic'}));s.flush()
+        original=media.create_in(s,uid,'result',Output(b'synthetic','original.png','image/png'));source=original.id
+        row=GenerationJob(user_id=uid,request_key=uuid.uuid4().hex,request_hash='a'*64,kind='image',model_key=key,catalog_revision=1,cost_minor=100,payload={'model':key,'prompt':'Synthetic'},status='done',result={'media_ids':[source]})
+        s.add(row);s.flush();jid=row.id
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        ids=list(pool.map(lambda _:OwnMedia(store).clone_result(uid,jid,0)['id'],range(8)))
+    assert len(set(ids))==1 and ids[0]!=source
+    with store.transaction() as s:
+        assert s.scalar(select(func.count(MediaObject.id)).where(MediaObject.user_id==uid))==2
+        assert s.get(MediaObject,source).purpose=='result' and s.get(MediaObject,ids[0]).purpose=='reference'
+    store.engine.dispose()
