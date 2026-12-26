@@ -7,7 +7,7 @@ from datetime import datetime,timezone
 from typing import Literal
 from pydantic import BaseModel,ConfigDict,Field
 from sqlalchemy import select,update,func,or_
-from .db import (User,UserAdminRole,OperationsAdminRole,UserAccessEvent,CatalogAdmin,PaymentAdminRole,ReferralAdminRole,
+from .db import (User,UserAdminRole,OperationsAdminRole,ManualCreditAdminRole,UserAccessEvent,CatalogAdmin,PaymentAdminRole,ReferralAdminRole,
     ReferralPayoutReviewer,ReferralRiskReviewer,TrendManager,PromptModerator,GenerationJob,WalletReservation,PaymentInvoice)
 
 
@@ -23,7 +23,7 @@ class AccessChange(BaseModel):
     reason:Literal['abuse','security','policy','manual_review','resolved']
 
 
-PROTECTED=(UserAdminRole,OperationsAdminRole,CatalogAdmin,PaymentAdminRole,ReferralAdminRole,ReferralPayoutReviewer,ReferralRiskReviewer,TrendManager,PromptModerator)
+PROTECTED=(UserAdminRole,OperationsAdminRole,ManualCreditAdminRole,CatalogAdmin,PaymentAdminRole,ReferralAdminRole,ReferralPayoutReviewer,ReferralRiskReviewer,TrendManager,PromptModerator)
 
 
 class UserAdmin:

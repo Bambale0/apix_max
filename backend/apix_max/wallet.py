@@ -125,6 +125,13 @@ class Wallet:
             raise WalletConflict("Account not found")
         return self._apply(s,user_id,"credit",key,amount)
 
+    def adjust_in(self,s,user_id,key,delta):
+        """Internal audited administrative credit, never a cash-funded payment."""
+        validate_key(key)
+        if type(delta) is not int or delta==0:raise ValueError("Invalid manual adjustment")
+        validate_amount(abs(delta))
+        return self._apply(s,user_id,"admin_adjustment",key,delta)
+
     @staticmethod
     def _view(row):
         return Reservation(row.operation_key,row.amount_minor,row.status)
