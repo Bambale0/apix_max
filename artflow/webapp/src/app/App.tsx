@@ -1,3 +1,4 @@
+import {ownRecipeDraft,ownPhotoVideoDraft,type OwnRecipe} from "@/lib/own-recipe";
 import {typedCount,typedReferenceIssue} from "@/lib/typed-video-references";
 import { NativeTrendManager } from "@/features/lilac/native-trend-manager";
 import { NativeRepeatSheet } from "@/components/native-repeat-sheet";
@@ -1492,6 +1493,29 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         if (!signal.aborted && latestActor.current === data.user.id) saveDownload(file);
       } : undefined}
       onCopyLink={lilac && api ? async (task, signal) => { if (!task.is_public_feed) throw new Error("Сначала опубликуйте работу явно."); const result = await api.request<{ link: string }>(`/feed/${task.id}/link`, {}, signal); const link = safeExternalUrl(result.link); if (!link) throw new Error("Сервер не вернул ссылку на работу."); if (!signal.aborted && latestActor.current === data.user.id) await navigator.clipboard.writeText(link); } : undefined}
+      onNativeReuse={api?async(task,signal)=>{
+        if(!task.native_generation||task.status!=="done"||task.prompt_hidden||!task.prompt||!["image","video"].includes(task.gen_type))throw new Error("Рецепт недоступен.");
+        const kind=task.gen_type==="video"?"video":"image",actor=data.user.id,initial=latestGenerationContext.current.drafts[kind];
+        if(latestOperations.current||photoQueue.hasPending()||initial.promptId!==null||hasDraftInput(initial))throw new Error("Сначала завершите текущую работу. Черновик сохранён.");
+        const model=(kind==="video"?data.videoModels:data.imageModels).find(row=>row.key===task.model&&row.native_generation);
+        if(!model)throw new Error("Модель сейчас недоступна.");
+        const recipe=await api.request<OwnRecipe>(`/generations/${task.id}/own-recipe`,{cache:"no-store",redirect:"error"},signal);
+        if(signal.aborted||latestActor.current!==actor||latestSelectedTask.current?.id!==task.id||latestGenerationContext.current.drafts[kind]!==initial||latestOperations.current||photoQueue.hasPending())throw new Error("Рецепт или черновик изменился. Откройте работу снова.");
+        if(recipe.job_id!==task.id||recipe.kind!==kind)throw new Error("Сервер не подтвердил рецепт.");
+        const next=ownRecipeDraft(recipe,emptyDraft(kind),model,window.location.origin);
+        patchDraft(kind,()=>next);setTaskOpen(false);setActiveTab(kind==="image"?"photo":"video");
+      }:undefined}
+      onNativeAnimate={api?async(task,index,signal)=>{
+        if(!task.native_generation||task.status!=="done"||task.gen_type!=="image")throw new Error("Результат недоступен.");
+        const actor=data.user.id,initial=latestGenerationContext.current.drafts.video;
+        if(latestOperations.current||photoQueue.hasPending()||initial.promptId!==null||hasDraftInput(initial))throw new Error("Сначала завершите текущую работу. Черновик сохранён.");
+        const available=data.videoModels.filter(row=>row.native_generation&&row.modes.includes("image")&&(row.max_refs??0)>0);
+        const model=available.find(row=>row.key===initial.model)||available[0];if(!model)throw new Error("Видео по фото пока недоступно.");
+        const asset=await api.request<{id:string;kind:string;purpose:string}>(`/generations/${task.id}/clone-reference?index=${index}`,{method:"POST",redirect:"error"},signal);
+        if(signal.aborted||latestActor.current!==actor||latestSelectedTask.current?.id!==task.id||latestGenerationContext.current.drafts.video!==initial||latestOperations.current||photoQueue.hasPending())throw new Error("Результат или черновик изменился. Откройте работу снова.");
+        if(asset.kind!=="image"||asset.purpose!=="reference"||!privateMediaId(`/api/v1/media/${asset.id}`))throw new Error("Сервер не подтвердил фото.");
+        setVideoDraft(ownPhotoVideoDraft(`/api/v1/media/${asset.id}`,emptyDraft("video"),model,window.location.origin));setTaskOpen(false);setActiveTab("video");
+      }:undefined}
       onAnimateHappyWan={api && !selectedTask?.native_generation && data.videoModels.some(model => model.key === HAPPYWAN && !model.native_generation) ? async (task, signal) => {
         const owner = data.user.id;
         const initial = latestGenerationContext.current.drafts.video;
@@ -1526,13 +1550,6 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       } : undefined} onReuse={lilac || selectedTask?.model === HAPPYWAN || selectedTask?.model === "bytedance/seedance-2-5" ? async task => {
         if (photoQueue.hasPending()) { toast.info("Дождитесь завершения загрузки фото."); return; }
         if (!task.prompt || task.prompt_hidden || task.prompt_actions_allowed === false) return;
-        if (task.model === HAPPYWAN && task.native_generation) {
-          if (hasDraftInput(latestGenerationContext.current.drafts.video)) { toast.info("Сначала завершите текущую работу. Черновик сохранён."); return; }
-          const model=data.videoModels.find(item=>item.key===HAPPYWAN&&item.native_generation);
-          if(!model){toast.info("HappyWan сейчас недоступен.");return;}
-          setVideoDraft({...emptyDraft("video"),model:HAPPYWAN,prompt:task.prompt});
-          setTaskOpen(false);setActiveTab("video");toast.info("Промпт перенесён. Добавьте исходные материалы и проверьте параметры.");return;
-        }
         if (task.model === HAPPYWAN && api) {
           if (videoUploadingKind || referenceUploadingKind || submitting) return;
           const actor = data.user.id;

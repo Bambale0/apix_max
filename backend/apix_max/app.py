@@ -32,6 +32,7 @@ from .feed import FeedService, FeedError, FeedMissing, FeedDisabled
 from .trends import TrendService,TrendDraft,TrendChange,TrendRevision,TrendMissing,TrendDenied,TrendConflict
 from .library import LibraryService,PromptSubmission,Review,LibraryError,LibraryDenied,LibraryMissing,LibraryDisabled,LibraryConflict
 from .media import MediaStore, MediaMissing, MediaError, Output
+from .own_media import OwnMedia
 from .db import Store, User, MediaObject, profile
 
 
@@ -96,6 +97,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     generations = GenerationService(store, enabled=generation_enabled)
     bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts)
     media = MediaStore(store)
+    own_media=OwnMedia(store)
     feed = FeedService(store,enabled=publication_enabled,repeat_enabled=repeat_enabled and generation_enabled)
     # Real reward admission stays closed until funding and anti-fraud review.
     reward_service=FeedRewardService(store,admission_enabled=feed_reward_admission_enabled,admin_enabled=referral_admin_enabled)
@@ -218,6 +220,18 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     def get_generation(job_id: int, user: User = Depends(current_user)):
         try: return library.enrich(user.id,feed.enrich(user.id,[generations.get(user.id, job_id)]))[0]
         except GenerationMissing: raise HTTPException(404, "Задача не найдена") from None
+
+    @app.get("/api/v1/generations/{job_id}/own-recipe")
+    def own_recipe(job_id:int,user:User=Depends(current_user)):
+        try:return own_media.recipe(user.id,job_id)
+        except GenerationMissing:raise HTTPException(404,"Рецепт недоступен") from None
+
+    @app.post("/api/v1/generations/{job_id}/clone-reference",status_code=201)
+    def clone_result_reference(job_id:int,index:int=Query(default=0,ge=0,le=3),user:User=Depends(current_user)):
+        if not generation_enabled:raise HTTPException(503,"Импорт пока недоступен")
+        try:return own_media.clone_result(user.id,job_id,index)
+        except (GenerationMissing,MediaMissing):raise HTTPException(404,"Результат не найден") from None
+        except MediaError:raise HTTPException(422,"Файл недоступен") from None
 
     @app.get("/api/v1/generation-intents/{request_key}")
     def lookup_generation(request_key:str,user:User=Depends(current_user)):
