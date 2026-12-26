@@ -103,3 +103,29 @@ test("native Wan 3 sends verified audio switch and never silently drops Kling4 m
  const kling={...draft,model:"kling-4.0/reference-to-video",wanAudio:true,kling4:{image_urls:["/api/v1/media/"+key]}};
  assert.throws(()=>nativeInput("video",kling,{...model,key:kling.model,generate_audio_option:false},"https://app.example"),/Именованные/);
 });
+
+test("native typed Wan and Kling keep exact numbered owned references and billed output",async()=>{
+ const {nativeInput,nativeVideoDisplayQuote}=await import("../../src/lib/max-generation.ts");
+ const {typedRemovalAllowed,typedReferenceIssue}=await import("../../src/lib/typed-video-references.ts");
+ const {switchDraftModel,inspectDraftMedia}=await import("../../src/lib/draft-media.ts");
+ const {selectGenerationInputs}=await import("../../src/lib/reference-selection.ts");
+ const {hasDraftInput,readUserDrafts,saveUserDrafts}=await import("../../src/lib/draft-storage.ts");
+ const audio="00000000-0000-4000-8000-000000000002",photo="/api/v1/media/"+key,sound="/api/v1/media/"+audio;
+ const draft={kind:"video",model:"wan/3-0-video",prompt:"Animate @Image 2 to @Audio 1",promptId:null,mode:"image",referenceUrls:[],videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seed:null,grokMode:"normal",wanAudio:false,wanNsfwChecker:true,taskCount:1,duration:5,aspectRatio:"16:9",resolution:"720p",quality:"basic",count:1,typedVideoRefs:{image:[photo,photo],audio:[sound]}} as import("../../src/lib/types.ts").GenerationDraft;
+ const model={key:draft.model,display_name:"Wan",credits:4,native_generation:true,native_omni:true,native_typed_references:true,require_billed_duration:true,modes:["text","image"],reference_limits:{image:10,audio:5},resolution_options:["720p"],duration_options:[5],max_refs:15,generate_audio_option:true};
+ const input=nativeInput("video",draft,model,"https://app.example");assert.deepEqual(input.reference_ids,[key,key,audio]);assert.equal(input.generate_audio,false);
+ assert.equal(nativeVideoDisplayQuote(input,{...quote,billable_duration_us:5000000},model).reference_seconds,0);
+ assert.throws(()=>nativeVideoDisplayQuote(input,{...quote,billable_duration_us:6000000},model));
+ assert.equal(typedRemovalAllowed(draft.prompt,"image",0),false);assert.equal(typedRemovalAllowed(draft.prompt,"audio",0),false);
+ assert.equal(typedRemovalAllowed("@Image 1","image",1),true);
+ assert.equal(typedReferenceIssue({...draft,prompt:"@Audio 2"},model),"Промпт ссылается на отсутствующий референс.");
+ const kling={...model,key:"kling-4.0/reference-to-video",reference_limits:{image:10},max_refs:10};
+ const next=switchDraftModel(draft,kling);assert.deepEqual(next.typedVideoRefs,draft.typedVideoRefs);
+ assert.ok(inspectDraftMedia(next,kling).issues.length);assert.throws(()=>nativeInput("video",next,kling,"https://app.example"));
+ const valid={...next,prompt:"@Image 2",typedVideoRefs:{image:[photo,photo],audio:[]}};
+ assert.equal(inspectDraftMedia(valid,kling).issues.length,0);assert.deepEqual(nativeInput("video",selectGenerationInputs(valid,true),kling,"https://app.example").reference_ids,[key,key]);
+ const legacy={...valid,referenceUrls:[photo]};assert.throws(()=>nativeInput("video",selectGenerationInputs(legacy,true),kling,"https://app.example"),/Прежние материалы/);
+ const other={...model,key:"other",native_typed_references:false};assert.throws(()=>nativeInput("video",switchDraftModel(draft,other),other,"https://app.example"));
+ const store=fixture().deps.storage;assert.equal(hasDraftInput({...draft,prompt:""}),true);saveUserDrafts(store,7,{video:draft});
+ assert.deepEqual(readUserDrafts(store,7).video?.typedVideoRefs,draft.typedVideoRefs);assert.deepEqual(readUserDrafts(store,8),{});
+});

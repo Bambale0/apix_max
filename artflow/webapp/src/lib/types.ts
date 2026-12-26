@@ -67,6 +67,7 @@ export interface ModelOption {
 export interface ModelInfo {
   native_generation?: boolean;
   native_omni?: boolean;
+  native_typed_references?: boolean;
   reference_limits?: Record<string,number>;
   generate_audio_option?: boolean;
   auto_route_by_inputs?: boolean;
@@ -342,6 +343,7 @@ export interface ReferenceMaterial {
 
 export interface GenerationDraft {
   happywan?: import("./happywan").HappyWanOptions;
+  typedVideoRefs?: import("./typed-video-references").TypedVideoRefs;
   kling4?: import("./kling4").Kling4Options;
   kind: "image" | "video" | "motion";
   model: string;

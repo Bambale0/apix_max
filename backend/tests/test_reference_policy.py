@@ -44,6 +44,9 @@ def test_exact_reference_quote_and_preflight_before_any_ticket(tmp_path):
     catalog.grant_local_admin(1);ModelRegistry(store).stage_local(1);upgrade_local_references(store,1)
     with store.transaction() as s:
         for k in (*WAN_KEYS,KLING_KEY):s.get(CatalogModel,k).enabled=True # synthetic only
+    visible={m['key']:m for m in store.catalog('video')}
+    assert visible[WAN_KEYS[1]]['native_typed_references'] is True and visible[WAN_KEYS[1]]['reference_limits']=={'image':10,'audio':5}
+    assert 'reference_policy' not in visible[WAN_KEYS[1]] and 'generation' not in visible[WAN_KEYS[1]]
     media=MediaStore(store);svc=GenerationService(store,enabled=True)
     photo=media.create_reference(uid,Output(PNG,'x.png','image/png'))['id']
     foreign=media.create_reference(other,Output(PNG,'other.png','image/png'))['id']

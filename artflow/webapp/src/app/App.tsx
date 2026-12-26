@@ -1,3 +1,4 @@
+import {typedCount,typedReferenceIssue} from "@/lib/typed-video-references";
 import { NativeTrendManager } from "@/features/lilac/native-trend-manager";
 import { NativeRepeatSheet } from "@/components/native-repeat-sheet";
 import { nativeInput, nativeHappyWanInput, nativeVideoDisplayQuote, privateMediaId } from "@/lib/max-generation";
@@ -776,11 +777,15 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const submitGeneration = useCallback(async (kind: "image" | "video" | "motion", confirmed?: VideoConfirmation, shownHappyWanPrice?: number) => {
     if (!api || !data || submitting || submissionLock.current) return;
     const sourceDraft = currentDraft[kind];
-    if (!isKling4(sourceDraft.model) && sourceDraft.model !== HAPPYWAN && photoQueue.hasPending(kind)) return;
-    const draft = selectGenerationInputs(sourceDraft);
-    const hasSelection = !isKling4(sourceDraft.model) && sourceDraft.model !== HAPPYWAN && sourceDraft.promptId === null && sourceDraft.referenceMaterials !== undefined;
-    if (draft.model !== HAPPYWAN && (ux2 || hasSelection) && draft.promptId === null) {
-      if (!isKling4(draft.model) && (referenceUploadingKind === kind || videoUploadingKind === kind)) return;
+    const sourceModel=(kind==="image"?data.imageModels:data.videoModels).find(model=>model.key===sourceDraft.model);
+    const legacyKling=isKling4(sourceDraft.model)&&!sourceModel?.native_generation;
+    if (!legacyKling && sourceDraft.model !== HAPPYWAN && photoQueue.hasPending(kind)) return;
+    const draft = selectGenerationInputs(sourceDraft,Boolean(sourceModel?.native_generation));
+    const typedIssue=typedReferenceIssue(draft,sourceModel);
+    if(typedIssue){toast.error(typedIssue);return;}
+    const hasSelection = !legacyKling && !sourceModel?.native_typed_references && sourceDraft.model !== HAPPYWAN && sourceDraft.promptId === null && sourceDraft.referenceMaterials !== undefined;
+    if (draft.model !== HAPPYWAN && (ux2 || hasSelection || sourceModel?.native_typed_references || typedCount(draft.typedVideoRefs)) && draft.promptId === null) {
+      if (!legacyKling && (referenceUploadingKind === kind || videoUploadingKind === kind)) return;
       const model = (kind === "image" ? data.imageModels : data.videoModels).find(item => item.key === draft.model);
       const { issues } = inspectDraftMedia(sourceDraft, model);
       if (issues.length) {
@@ -1403,7 +1408,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       return <GenerationScreen checkReference={ux2 ? checkReference : undefined} ux2={ux2} kind="image" user={data.user} models={data.imageModels} draft={imageDraft} submitting={submitting} referenceUploading={referenceUploadingKind === "image" || photoUploading(imageDraft)} photoUploads={ux2 && imageDraft.promptId === null ? photoQueue.controls("image") : undefined} videoUploading={videoUploadingKind === "image"} onChange={(patch) => setImageDraft((current) => applyDraftPatch(current, patch))} onUploadReferenceFiles={(files) => void uploadReferenceFiles("image", files)} onUploadVideoFile={(file) => void uploadVideoFile("image", file)} onSubmit={() => void submitGeneration("image")} onResetPreset={() => resetPreset("image")} />;
     }
     if (activeTab === "video") {
-      return <GenerationScreen checkReference={ux2 ? checkReference : undefined} ux2={ux2} kind="video" user={data.user} models={data.videoModels} draft={videoDraft} submitting={submitting} referenceUploading={referenceUploadingKind === "video" || photoUploading(videoDraft)} photoUploads={ux2 && videoDraft.promptId === null ? photoQueue.controls("video") : undefined} videoUploading={videoUploadingKind === "video"} onChange={(patch) => setVideoDraft((current) => applyDraftPatch(current, patch))} onUploadReferenceFiles={(files) => void uploadReferenceFiles("video", files)} onUploadVideoFile={(file) => void uploadVideoFile("video", file)} onUploadKling4={file => api!.uploadKling4Asset(file, data.user.id)} onUploadHappyWan={async (file, signal) => {
+      return <GenerationScreen checkReference={ux2 ? checkReference : undefined} ux2={ux2} kind="video" user={data.user} models={data.videoModels} draft={videoDraft} submitting={submitting} referenceUploading={referenceUploadingKind === "video" || photoUploading(videoDraft)} photoUploads={ux2 && videoDraft.promptId === null ? photoQueue.controls("video") : undefined} videoUploading={videoUploadingKind === "video"} onChange={(patch) => setVideoDraft((current) => applyDraftPatch(current, patch))} onUploadReferenceFiles={(files) => void uploadReferenceFiles("video", files)} onUploadVideoFile={(file) => void uploadVideoFile("video", file)} onUploadKling4={file => api!.uploadKling4Asset(file, data.user.id)} onUploadNativeReference={async (file,signal)=>{const actor=data.user.id;const asset=await api!.uploadNativeMedia(file,signal);if(signal.aborted||latestActor.current!==actor||!asset.kind||!privateMediaId(asset.url))throw new Error("Сервер не подтвердил загрузку в MAX.");return {url:asset.url,kind:asset.kind};}} onUploadHappyWan={async (file, signal) => {
         if(data.videoModels.some(model=>model.key===HAPPYWAN&&model.native_generation)){
           const actor=data.user.id;const asset=await api!.uploadMedia(file,signal);
           if(latestActor.current!==actor||!asset.kind||!privateMediaId(asset.url))throw new Error("Сервер не подтвердил загрузку в MAX.");

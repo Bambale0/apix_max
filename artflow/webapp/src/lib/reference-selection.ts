@@ -10,9 +10,9 @@ export function referenceMaterials(draft: GenerationDraft): ReferenceMaterial[] 
 }
 
 /** A detached request view; it contains no parked urls or selection metadata. */
-export function selectGenerationInputs(draft: GenerationDraft): GenerationDraft {
+export function selectGenerationInputs(draft: GenerationDraft, nativeGeneration=false): GenerationDraft {
   const { referenceMaterials: _selection, ...base } = draft;
-  if (isKling4(draft.model)) return { ...base, referenceUrls: [], videoUrl: "", videoStart: 0, videoEnd: null, audioIds: [], characterIds: [], seed: null };
+  if (!nativeGeneration && isKling4(draft.model)) return { ...base, referenceUrls: [], videoUrl: "", videoStart: 0, videoEnd: null, audioIds: [], characterIds: [], seed: null };
   return { ...base, referenceUrls: referenceMaterials(draft).filter(item => item.included && item.url && !item.upload).map(item => item.url),
     audioIds: [...draft.audioIds], characterIds: [...draft.characterIds] };
 }

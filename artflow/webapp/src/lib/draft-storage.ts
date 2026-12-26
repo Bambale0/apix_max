@@ -2,6 +2,7 @@ import { decodeHappyWan, defaultHappyWan, HAPPYWAN } from "./happywan.ts";
 import { isKling4 } from "./kling4.ts";
 import type { Kling4Options, Kling4Element } from "./kling4";
 import { referenceMaterials, selectGenerationInputs } from "./reference-selection.ts";
+import {decodeTypedRefs,typedCount} from "./typed-video-references.ts";
 import type { GenerationDraft, PhotoUploadError, PhotoUploadState, ReferenceMaterial } from "./types";
 
 export type DraftKind = GenerationDraft["kind"];
@@ -26,7 +27,7 @@ export function hasDraftInput(draft: GenerationDraft): boolean {
   // Submission projection omits parked materials; draft detection must use editor state.
   const happyWanInput = draft.model === HAPPYWAN && draft.happywan !== undefined
     && JSON.stringify(decodeHappyWan(draft.happywan)) !== JSON.stringify(defaultHappyWan());
-  return draft.promptId === null && Boolean(draft.prompt.trim() || happyWanInput || (isKling4(draft.model) && draft.kling4 && Object.keys(draft.kling4).length) || referenceMaterials(draft).length || draft.videoUrl || draft.audioIds.length || draft.characterIds.length);
+  return draft.promptId === null && Boolean(draft.prompt.trim() || typedCount(draft.typedVideoRefs) || happyWanInput || (isKling4(draft.model) && draft.kling4 && Object.keys(draft.kling4).length) || referenceMaterials(draft).length || draft.videoUrl || draft.audioIds.length || draft.characterIds.length);
 }
 
 function safeMedia(value: unknown): value is string {
@@ -137,9 +138,12 @@ function decodeDraft(raw: unknown, kind: DraftKind, modern = false, uploads = fa
   const kling4 = kind === "video" && isKling4(d.model as string) && d.kling4 !== undefined ? decodeKling4(d.kling4) : undefined;
   if (kling4 === null) return null;
   const happywan = kind === "video" && d.model === HAPPYWAN ? decodeHappyWan(d.happywan) : undefined;
+  const typed=d.typedVideoRefs===undefined?undefined:decodeTypedRefs(d.typedVideoRefs);
+  if(typed===null)return null;
   // Explicit allowlist: never spread untrusted storage or accidentally persist auth/quotes.
   return {
     ...(kling4 ? { kling4 } : {}),
+    ...(typed&&kind==="video"?{typedVideoRefs:typed}:{}),
     ...(happywan ? { happywan } : {}),
     kind, model: d.model as string, prompt: d.prompt as string, promptId: null, sourceTitle: "",
     aspectRatio: d.aspectRatio as string, quality: d.quality as string,
@@ -156,8 +160,9 @@ function decodeDraft(raw: unknown, kind: DraftKind, modern = false, uploads = fa
     videoStart: d.videoStart as number, videoEnd: d.videoEnd as number | null,
     audioIds: [...d.audioIds as string[]], characterIds: [...d.characterIds as string[]],
     seed: d.seed as number | null, grokMode: d.grokMode as string,
-    // Preserve the existing image/motion/other-video draft schema. Wan-only
-    // metadata must never silently leak into unrelated saved user drafts.
+    // Generated audio switch is also used by native Kling. Source Wan-only
+    // media fields remain scoped to Wan.
+    ...(kind==="video"&&(typed!==undefined||d.model==="kling-4.0/reference-to-video")&&typeof d.wanAudio==="boolean"?{wanAudio:d.wanAudio}:{}),
     ...(kind === "video" && ["wan/3-0-video", "wan/3-0-video-prime"].includes(d.model as string) ? {
     wanAudio: typeof d.wanAudio === "boolean" ? d.wanAudio : true,
     wanNsfwChecker: typeof d.wanNsfwChecker === "boolean" ? d.wanNsfwChecker : true,

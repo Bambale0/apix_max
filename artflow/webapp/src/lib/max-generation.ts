@@ -1,3 +1,4 @@
+import {emptyTypedRefs,typedReferenceIssue} from "./typed-video-references.ts";
 import type { GenerationDraft, GenerationTask, ModelInfo } from "./types";
 import { decodeHappyWan, defaultHappyWan, happyWanPromptTooLong, type HappyWanOptions } from "./happywan.ts";
 
@@ -44,6 +45,7 @@ export function nativeHappyWanInput(raw:unknown,prompt:string,model:ModelInfo,or
 export function nativeVideoDisplayQuote(input:NativeInput,quote:NativeQuote,model:ModelInfo){
   const output=input.duration??0;
   const us=quote.billable_duration_us;
+  if(model.native_typed_references&&us!==output*1_000_000)throw new Error("Сервер не подтвердил точную длительность.");
   if(model.native_omni&&(!Number.isSafeInteger(us)||Number(us)<output*1_000_000))
     throw new Error("Сервер не подтвердил тарифицируемую длительность.");
   if(model.require_billed_duration&&!model.native_omni&&us!==output*1_000_000)throw new Error("Сервер не подтвердил точную длительность.");
@@ -54,6 +56,8 @@ export function nativeVideoDisplayQuote(input:NativeInput,quote:NativeQuote,mode
 /** Do not silently drop advanced controls or external media on native routes. */
 export function nativeInput(kind:"image"|"video",draft:GenerationDraft,model:ModelInfo,origin=window.location.origin):NativeInput {
   if(!model.native_generation||draft.promptId!==null||draft.model!==model.key)throw new Error("Этот сценарий пока не подключён к MAX.");
+  const typedIssue=typedReferenceIssue(draft,model);
+  if(typedIssue)throw new Error(typedIssue);
   if(kind==="video"&&model.key==="happywan"){
     if(draft.taskCount>1)throw new Error("Пакетный запуск отдельных задач пока не подключён к MAX.");
     return nativeHappyWanInput(draft.happywan??nativeHappyWanDefaults(model),draft.prompt,model,origin);
@@ -64,7 +68,9 @@ export function nativeInput(kind:"image"|"video",draft:GenerationDraft,model:Mod
   if(draft.videoUrl||draft.audioIds.length||draft.characterIds.length||draft.seedanceControlIds?.length||draft.seedanceVideoRefs?.length||draft.seed!==null||draft.grokMode!=="normal"||draft.wanFirstFrameUrl||draft.wanLastFrameUrl||draft.wanReferenceAudioUrls?.length||draft.wanReferenceVideoUrls?.length||draft.wanReferenceFileUrls?.length||draft.wanReferenceLinkUrls?.length||(draft.wanAudio===false&&!audioControl)||draft.wanNsfwChecker===false)
     throw new Error("Расширенные параметры этой модели пока не подключены к MAX. Материалы сохранены.");
   if(draft.taskCount>1)throw new Error("Пакетный запуск отдельных задач пока не подключён к MAX.");
-  const refs=draft.referenceUrls.map(url=>{const id=privateMediaId(url,origin);if(!id)throw new Error("Загрузите референс с устройства в MAX.");return id;});
+  const typed=model.native_typed_references&&kind==="video"?(draft.typedVideoRefs??emptyTypedRefs()):null;
+  const urls=typed?[...typed.image,...typed.audio]:draft.referenceUrls;
+  const refs=urls.map(url=>{const id=privateMediaId(url,origin);if(!id)throw new Error("Загрузите референс с устройства в MAX.");return id;});
   const mode=refs.length?"image":"text";
   if(!model.modes.includes(mode)||refs.length>(model.max_refs||0))throw new Error("Модель не поддерживает выбранные материалы.");
   if(kind==="video"&&draft.mode!==mode)throw new Error("Выбранный режим и референсы не совпадают.");
