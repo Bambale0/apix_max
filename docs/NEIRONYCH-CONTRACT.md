@@ -115,3 +115,12 @@ a native Kling request. The server validates media durations and exact
 quote; client also requires exact output billed seconds for these revisions
 (no input video). HappyWan retains its separate source-video pricing and
 editor. Video input and all real generation admission remain disabled.
+
+The native text bot also shows the numbered media summary on the quote
+confirmation screen. Its explicit audio-only reset preserves the remaining
+photo/video slots and original private bytes; clearing a referenced group
+requires the user to edit/clear the affected labels first. Successful reset
+invalidates the current quote and rotates the callback nonce. Cancelling an
+in-flight import fences its final attachment claim; there is no replacement,
+resend, charge, or deletion of the imported original. The typed admission
+still rechecks the final ordered slots before creating any job.
