@@ -16,11 +16,12 @@ from .referral_risk import ReferralRiskService
 from .text_candidates import stage_local as stage_text_local
 from .kie_candidates import stage_local as stage_kie_local
 from .kie_market import EDIT_KEY
+from .user_admin import UserAdmin
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-kie-contracts", "stage-local-kie-edit-contracts", "stage-local-video-references", "stage-local-image-references", "stage-local-text-contracts", "grant-local-payment-admin", "stage-local-referral-policy", "grant-local-referral-admin", "grant-local-referral-payout-reviewer","grant-local-referral-risk-reviewer"])
+    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-user-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-kie-contracts", "stage-local-kie-edit-contracts", "stage-local-video-references", "stage-local-image-references", "stage-local-text-contracts", "grant-local-payment-admin", "stage-local-referral-policy", "grant-local-referral-admin", "grant-local-referral-payout-reviewer","grant-local-referral-risk-reviewer"])
     parser.add_argument("--max-user-id", type=int)
     parser.add_argument("--sponsored-actor-limit",type=int)
     parser.add_argument("--sponsored-global-limit",type=int)
@@ -38,6 +39,10 @@ def main():
             parser.error("Provide an existing synthetic MAX user ID")
         Catalog(store).grant_local_admin(args.max_user_id)
         print("Local catalog admin granted")
+    elif args.command == "grant-local-user-admin":
+        if args.max_user_id is None:parser.error("Provide an existing synthetic MAX user ID")
+        UserAdmin(store).grant_local(args.max_user_id)
+        print("Local user admin granted")
     elif args.command == "grant-local-prompt-moderator":
         if args.max_user_id is None:
             parser.error("Provide an existing synthetic MAX user ID")

@@ -25,6 +25,27 @@ class User(Base):
     credits_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     credit_debt_minor: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"), nullable=False)
     is_blocked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    access_revision:Mapped[int]=mapped_column(Integer,nullable=False,default=1,server_default=text("1"))
+    registered_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True,default=lambda:datetime.now(timezone.utc))
+
+
+class UserAdminRole(Base):
+    __tablename__="max_user_admins"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+
+
+class UserAccessEvent(Base):
+    __tablename__="max_user_access_events"
+    __table_args__=(UniqueConstraint("user_id","revision",name="uq_max_user_access_revision"),
+        CheckConstraint("revision > 1 AND before_blocked != after_blocked",name="ck_max_user_access_event"))
+    id:Mapped[int]=mapped_column(Integer,primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    actor_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False)
+    revision:Mapped[int]=mapped_column(Integer,nullable=False)
+    before_blocked:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    after_blocked:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    reason:Mapped[str]=mapped_column(String(32),nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
 class BotReply(Base):
@@ -714,6 +735,9 @@ class Store:
         if self.engine.dialect.name != "sqlite":
             raise ValueError("Use reviewed migrations for PostgreSQL")
         Base.metadata.create_all(self.engine)
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS max_user_access_update_locked BEFORE UPDATE ON max_user_access_events BEGIN SELECT RAISE(ABORT,'Immutable MAX access audit'); END")
+            conn.exec_driver_sql("CREATE TRIGGER IF NOT EXISTS max_user_access_delete_locked BEFORE DELETE ON max_user_access_events BEGIN SELECT RAISE(ABORT,'Immutable MAX access audit'); END")
 
     @contextmanager
     def transaction(self):

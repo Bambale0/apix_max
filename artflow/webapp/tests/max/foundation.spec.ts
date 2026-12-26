@@ -817,3 +817,47 @@ test("own MAX result clones exact selected output and restores recipe without su
   await expect(page.getByPlaceholder("Сцена, стиль, свет, движение, детали")).toHaveValue(job.prompt);
   expect(recipeCalls).toEqual([`/api/v1/generations/${id}/own-recipe`]);expect(paid).toEqual([]);expect(legacy).toEqual([]);
 });
+
+test("MAX user admin confirms versioned access changes without legacy admin routes",async({page})=>{
+  const patches:any[]=[];let blocked=false,revision=1;
+  const account=()=>({id:42,max_user_id:"9007199254740993",username:"synthetic",name:"QA Target",blocked,access_revision:revision,protected:false,registered_at:null,
+    credits_minor:1750,credit_debt_minor:0,generation_counts:{done:3,unknown:1},held_minor:100,net_paid_rub_minor:15050});
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  const legacy:string[]=[];await page.route("**/api/web/**",r=>{if(r.request().url().includes("/admin/"))legacy.push(r.request().url());return r.fulfill({status:404,json:{error:"unavailable"}});});
+  await page.route("**/api/v1/**",r=>{
+    const p=new URL(r.request().url()).pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false,user_admin:true}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:false}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(p==="/api/v1/max-admin/users")return r.fulfill({json:{items:[account()],next_before:null}});
+    if(p==="/api/v1/max-admin/users/42/access"){
+      const body=r.request().postDataJSON();expect(body.expected_revision).toBe(revision);expect(body.blocked).toBe(!blocked);
+      patches.push(body);blocked=body.blocked;revision++;
+      return r.fulfill({json:{id:42,blocked,access_revision:revision}});
+    }
+    if(p==="/api/v1/max-admin/users/42/audit")return r.fulfill({json:[{revision:2,actor_id:1,before_blocked:false,after_blocked:true,reason:"security",created_at:"2026-12-26T00:00:00Z"}]});
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await page.getByRole("navigation",{name:"Основная навигация"}).getByRole("tab",{name:"Профиль"}).click();
+  await page.getByRole("button",{name:"Управление APIX"}).click();
+  await page.getByRole("button",{name:/QA Target.*Активен/}).click();
+  await page.getByLabel("Причина изменения доступа").selectOption("security");
+  await page.getByRole("button",{name:"Ограничить доступ",exact:true}).click();
+  expect(patches).toHaveLength(0);
+  await page.getByRole("button",{name:"Подтвердить изменение доступа"}).click();
+  await expect(page.getByText("Статус доступа изменён. Баланс и ранее принятые задачи не изменены.")).toBeVisible();
+  expect(patches).toEqual([{blocked:true,expected_revision:1,reason:"security"}]);
+  await page.getByRole("button",{name:"История доступа"}).click();
+  await expect(page.getByText(/Версия 2: Ограничен/)).toBeVisible();
+  await page.getByRole("button",{name:"Снять ограничение",exact:true}).click();
+  await page.getByRole("button",{name:"Подтвердить изменение доступа"}).click();
+  await expect.poll(()=>patches.length).toBe(2);
+  expect(patches[1]).toEqual({blocked:false,expected_revision:2,reason:"resolved"});
+  expect(legacy).toEqual([]);
+});

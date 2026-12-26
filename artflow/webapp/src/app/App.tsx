@@ -36,6 +36,7 @@ import { LilacModels } from "@/features/lilac/models-screen";
 import { LilacLibrary, type LibraryPrompt } from "@/features/lilac/library-screen";
 import { NativeTextPanel } from "@/features/lilac/native-text-panel";
 import { LilacHelp, LilacBilling } from "@/features/lilac/account-screens";
+import { NativeUserAdmin } from "@/features/lilac/native-user-admin";
 import { LilacOwner } from "@/features/lilac/owner-screen";
 import { LilacAdminSystemPanel } from "@/features/lilac/admin/system-panel";
 import { LilacAccountEditor } from "@/features/lilac/account-editor";
@@ -348,8 +349,8 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   }, [data?.user.miniapp_ux2_available, ux2]);
 
   useEffect(() => {
-    if (activeTab === "owner" && data?.user.is_admin !== true) setActiveTab("profile");
-  }, [activeTab, data?.user.is_admin]);
+    if (activeTab === "owner" && data?.user.is_admin !== true && data?.user.user_admin !== true) setActiveTab("profile");
+  }, [activeTab, data?.user.is_admin,data?.user.user_admin]);
 
   useEffect(() => {
     if (mode !== "live") return;
@@ -1375,6 +1376,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         if (alive()) { setMusicModel(prompt.model!); setMusicPrompt(prompt.prompt_text); setActiveTab("music"); }
       }} />;
       if (activeTab === "help") return <LilacHelp api={api} onNavigate={setActiveTab} />;
+      if (activeTab === "owner" && data.user.user_admin === true) return <NativeUserAdmin key={data.user.id} api={api} actor={data.user.id} />;
       if (activeTab === "owner" && data.user.is_admin === true) return <LilacOwner key={data.user.id} api={api} ownerId={data.user.id} systemPanel={<LilacAdminSystemPanel api={api} ownerId={data.user.id} />} />;
       if (activeTab === "account") return <LilacAccountEditor key={data.user.id} api={api} ownerId={data.user.id} onSaved={() => void refreshCore()} />;
     }
@@ -1448,7 +1450,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
           {lilac && <Button variant="outline" onClick={() => setActiveTab("help")}><CircleHelp aria-hidden="true" />Помощь</Button>}
           {lilac && <Button variant="outline" onClick={() => setActiveTab("account")}><UserRoundCog aria-hidden="true" />Редактировать профиль</Button>}
           <Button variant="outline" onClick={() => setActiveTab("settings")}><Settings aria-hidden="true" />{data.user.language === "en" ? "Settings" : "Настройки"}</Button>
-          {lilac && data.user.is_admin === true && <Button variant="outline" onClick={() => setActiveTab("owner")}><ShieldCheck aria-hidden="true" />Управление APIX</Button>}
+          {lilac && (data.user.is_admin === true || data.user.user_admin === true) && <Button variant="outline" onClick={() => setActiveTab("owner")}><ShieldCheck aria-hidden="true" />Управление APIX</Button>}
         </> : undefined}
         user={data.user}
         tasks={data.recentTasks}

@@ -682,3 +682,28 @@ def test_pg_resumable_upload_claim_chunk_and_finalize_once(monkeypatch):
         assert s.scalar(select(func.count(MediaObject.id)).where(MediaObject.user_id==uid))==1
         assert s.scalar(select(func.count(MediaUploadChunk.index)).where(MediaUploadChunk.session_id==sid))==0
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_user_admin_access_revision_one_winner(monkeypatch):
+    from sqlalchemy import select,func
+    from apix_max.db import UserAdminRole,UserAccessEvent
+    from apix_max.user_admin import UserAdmin,AccessChange,UserAdminConflict
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'));cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);svc=UserAdmin(store,enabled=True)
+    with store.transaction() as s:
+        users=[store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'QA','',None,'ru')).id for _ in range(3)]
+        for actor in users[:2]:s.add(UserAdminRole(user_id=actor))
+    target=users[2];Wallet(store).credit(target,'synthetic',900)
+    body=AccessChange(expected_revision=1,blocked=True,reason='security')
+    def attempt(actor):
+        try:return svc.change(actor,target,body)
+        except UserAdminConflict:return None
+    with ThreadPoolExecutor(max_workers=8) as pool:out=list(pool.map(attempt,users[:2]*4))
+    assert sum(x is not None for x in out)==1
+    with store.transaction() as s:
+        u=s.get(User,target);assert u.is_blocked and u.access_revision==2 and u.credits_minor==900
+        assert s.scalar(select(func.count(UserAccessEvent.id)).where(UserAccessEvent.user_id==target))==1
+    assert svc.change(users[0],target,AccessChange(expected_revision=2,blocked=False,reason='resolved'))['access_revision']==3
+    store.engine.dispose()

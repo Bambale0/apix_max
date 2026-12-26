@@ -109,3 +109,11 @@ private reference, server duration/original bytes, bounded admission/expiry.
 Native large audio/video resumes after reselect; original raw path unchanged.
 20 MiB default, opt-in local cap up to 100 MiB; source general video 200 MiB.
 DB development storage only, separate disabled sweep, no provider activation.
+
+### MAX account administration
+Source admin directory and access-review parity: separate user-admin role,
+bounded cursor search and page-local aggregates, confirmed paid minus refunds,
+revisioned explicit block/unblock and immutable audit. Protected admins cannot
+be modified, no wallet or existing generation changes, no customer message,
+no source account migration. Existing blocked-account HTTP/webhook checks
+apply; real provisioning and deployment remain separate.
