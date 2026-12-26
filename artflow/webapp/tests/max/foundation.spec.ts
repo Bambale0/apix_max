@@ -1257,3 +1257,39 @@ test("Wan Pro ref edit requires new supported quality and keeps saved private ph
   expect(submitted[0]).toMatchObject({model:model.key,mode:"image",quality:"2K",count:4,reference_ids:[id],quoted_minor:200});
   expect(submitted[0]).not.toHaveProperty("aspect_ratio");
 });
+
+test("Kling 3 single shot text mode audio switch is preserved through explicit quote",async({page})=>{
+  const submitted:any[]=[],quotes:any[]=[];
+  const model={key:"kling-3.0/video",display_name:"Kling 3.0",credits:6,native_generation:true,available_in_studio:true,modes:["text","image"],counts:[1],max_refs:2,aspect_ratios:["16:9","9:16","1:1"],aspect_ratio_modes:["text"],resolution_options:["std","pro","4K"],duration_options:[3,4,5],require_billed_duration:true,generate_audio_option:true,is_per_second:true,resolution_credits_per_sec:{std:6,pro:8,"4K":10},price_table:{std:{"3":18,"4":24,"5":30},pro:{"3":24,"4":32,"5":40},"4K":{"3":30,"4":40,"5":50}}};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/v1/**",async r=>{
+    const p=new URL(r.request().url()).pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:1000,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/models/video")return r.fulfill({json:[model]});
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:["Kling 3.0"],music:[]},variants:[],generation_enabled:true}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(p==="/api/v1/generate/video/quote"){quotes.push(r.request().postDataJSON());return r.fulfill({json:{quote_revision:1,cost_minor:1800,cost_credits:18,balance_credits:1000,can_run:true,billable_duration_us:3000000}});}
+    if(p.startsWith("/api/v1/generation-intents/"))return r.fulfill({status:404,json:{error:"not found"}});
+    if(p==="/api/v1/generate/video"&&r.request().method()==="POST"){const body=r.request().postDataJSON();submitted.push(body);return r.fulfill({status:202,json:{id:101,model:model.key,gen_type:"video",status:"pending",native_generation:true,publication_allowed:false,prompt:body.prompt}});}
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:/Оживить фото/}).first().click();
+  await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Synthetic single shot");
+  await page.getByRole("button",{name:"3 сек",exact:true}).click();
+  await page.getByRole("button",{name:"std",exact:true}).click();
+  await page.getByRole("button",{name:"16:9",exact:true}).click();
+  await page.getByRole("checkbox",{name:"Видео со звуком"}).uncheck();
+  await page.getByRole("complementary").getByRole("button",{name:"Создать",exact:true}).click();
+  await expect(page.getByRole("button",{name:/Запустить за 18/})).toBeVisible();expect(submitted).toHaveLength(0);
+  await page.getByRole("button",{name:/Запустить за 18/}).click();
+  await expect.poll(()=>submitted.length).toBe(1);
+  expect(quotes[0]).toMatchObject({model:model.key,mode:"text",resolution:"std",duration:3,aspect_ratio:"16:9",generate_audio:false,reference_ids:[]});
+  expect(submitted[0]).toMatchObject({model:model.key,mode:"text",resolution:"std",duration:3,generate_audio:false,quoted_minor:1800});
+});

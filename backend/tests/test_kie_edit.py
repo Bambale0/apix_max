@@ -464,3 +464,64 @@ def test_happyhorse_original_route_receipt_and_source_price(setup,tmp_path,mode,
         job=s.get(GenerationJob,jid);assert job.status=='done' and job.cost_minor==q.cost_minor
         mid=job.result['media_ids'][0]
     assert media.get(uid,mid,'result').data==mp4 and Wallet(store).balance(uid)==10000-q.cost_minor
+
+
+@pytest.mark.parametrize('mode,audio,resolution,retail,vendor',[
+    ('text',False,'std',1800,45.3),
+    ('text',True,'pro',2400,90.6),
+    ('text',None,'4K',3000,226.5),
+    ('image',False,'pro',2400,60.6),
+    ('image',True,'std',1800,68.1),
+])
+def test_kling30_single_shot_audio_specific_receipt_and_source_frame_binding(setup,tmp_path,mode,audio,resolution,retail,vendor):
+    import shutil,subprocess
+    from apix_max.kie_market import KLING30_KEY as key,KLING30_VERSION as version
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):pytest.skip('requires local synthetic video fixture tools')
+    path=tmp_path/'three.mp4';subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10:d=3','-c:v','mpeg4','-y',str(path)],check=True,timeout=10);mp4=path.read_bytes()
+    store,uid,media,a,b,foreign=setup
+    assert stage_local(store,1,key=key)=={'staged':1,'unchanged':0,'enabled':0}
+    assert stage_local(store,1,key=key)=={'staged':0,'unchanged':1,'enabled':0}
+    with store.transaction() as s:
+        row=s.get(CatalogModel,key);spec=row.contract['generation'];assert not row.enabled and spec['resolution_price_minor']=={'std':600,'pro':800,'4K':1000}
+        assert row.contract['candidate_evidence']['upstream_public_kie_silent_credits_per_second']=={'std':'15.1','pro':'20.2','4K':'75.5'}
+        row.enabled=True
+    public=next(m for m in store.catalog('video') if m['key']==key)
+    assert public['modes']==['text','image'] and public['max_refs']==2 and public['aspect_ratio_modes']==['text'] and public['generate_audio_option']
+    svc=GenerationService(store,enabled=True)
+    p=GenerationInput(model=key,mode=mode,prompt='Synthetic scene',duration=3,resolution=resolution,aspect_ratio='16:9' if mode=='text' else None,reference_ids=[] if mode=='text' else [a,b],generate_audio=audio)
+    q=svc.quote(uid,'video',p);assert q.cost_minor==retail
+    for v in (True,False,None):assert svc.quote(uid,'video',p.model_copy(update={'generate_audio':v})).cost_minor==retail
+    for changes in ({'resolution':'2K'},{'duration':2},{'prompt':'@element_dog'},{'reference_ids':[foreign]},{'reference_ids':[a,b,a]},{'aspect_ratio':'1:1' if mode=='image' else None}):
+        with pytest.raises(GenerationError):svc.quote(uid,'video',p.model_copy(update=changes))
+    jid=svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))['id']
+    uploads=[];created=[];raw=[];echo={};consumed=[vendor];url='https://'+HOST+'/clip.mp4'
+    def api(req):
+        if req.url.host=='kieai.redpandaai.co':
+            assert mode=='image';obj=receipt(req,[PNG,JPEG][len(uploads)]);uploads.append(obj['data']['downloadUrl']);return httpx.Response(200,json=obj)
+        if req.method=='POST':
+            data=json.loads(req.content);created.append(data)
+            expected={'prompt':p.prompt,'duration':'3','mode':resolution,'sound':audio is not False,'multi_shots':False}
+            if mode=='text':expected['aspect_ratio']='16:9'
+            else:expected['image_urls']=uploads
+            assert data=={'model':key,'input':expected}
+            return httpx.Response(200,json={'code':200,'data':{'taskId':TASK}})
+        return httpx.Response(200,json={'code':200,'data':{'taskId':TASK,'model':key,'state':'success','creditsConsumed':consumed[0],'param':json.dumps({'model':key,'input':{**created[0]['input'],**echo}}),'resultJson':json.dumps({'resultUrls':[url]})}})
+    def download(req):raw.append(str(req.url));return httpx.Response(200,content=mp4)
+    with httpx.Client(transport=httpx.MockTransport(api)) as c,httpx.Client(transport=httpx.MockTransport(download)) as r:
+        adapter=MarketAdapter(c,r,'synthetic',market_routes(),media,result_hosts={HOST},enabled=True,upload_reviewed=True)
+        scope={(key,'video',version)};assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        with store.transaction() as s:job=s.get(GenerationJob,jid);op=job.provider_client_id;payload=job.payload
+        changes=[{'sound':audio is False},{'sound':1 if audio is not False else 0},{'multi_shots':True},{'multi_prompt':[{'duration':3,'prompt':'other'}]},{'kling_elements':[{'name':'foreign'}]},{'duration':3}]
+        if mode=='image':changes.extend([{'image_urls':list(reversed(uploads))},{'aspect_ratio':'16:9'}])
+        else:changes.append({'image_urls':['https://tempfile.redpandaai.co/wrong/ref.png']})
+        for patch in changes:
+            echo.clear();echo.update(patch);assert adapter.poll(task_id=TASK,request_key=op,actor_id=uid,payload=payload).state=='unknown'
+        echo.clear();consumed[0]=1
+        assert adapter.poll(task_id=TASK,request_key=op,actor_id=uid,payload=payload).state=='unknown' and not raw
+        consumed[0]=vendor;echo.update({'multi_prompt':[],'kling_elements':[]})
+        assert cycle_once(store,adapter,scope,recovery=True,now=datetime.now(timezone.utc)+timedelta(seconds=5))['polled_terminal']
+    assert len(uploads)==(2 if mode=='image' else 0) and len(created)==1 and raw==[url]
+    with store.transaction() as s:
+        job=s.get(GenerationJob,jid);assert job.status=='done' and job.cost_minor==retail
+        mid=job.result['media_ids'][0]
+    assert media.get(uid,mid,'result').data==mp4 and Wallet(store).balance(uid)==10000-retail

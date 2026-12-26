@@ -562,7 +562,7 @@ function GenerationScreen({
                     <span className="creation-material-icon"><ImageIcon aria-hidden="true" /></span>
                     <div>
                     <p className="text-xs font-semibold">{kind === "motion" ? "Фото персонажа" : kind === "video" ? `Фото · до ${maxRefs}` : `Референсы · до ${maxRefs}`}</p>
-                    <p className="text-[10px] text-muted-foreground">Фото, стиль или композиция для вашей работы.</p>
+                    <p className="text-[10px] text-muted-foreground">{selectedModel?.native_generation&&selectedModel.key==="kling-3.0/video"?"Первое фото — начальный кадр; второе (необязательно) — конечный кадр.":"Фото, стиль или композиция для вашей работы."}</p>
                     </div>
                   </div>
                   <label className={cn(chipClass(Boolean(remainingRefs) && !referenceUploading), "inline-flex shrink-0 cursor-pointer items-center gap-1.5") }>

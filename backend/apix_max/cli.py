@@ -15,7 +15,7 @@ from .referral_cashout import CashoutService
 from .referral_risk import ReferralRiskService
 from .text_candidates import stage_local as stage_text_local
 from .kie_candidates import stage_local as stage_kie_local
-from .kie_market import EDIT_KEY,GROK_TEXT_KEY,GROK_VIDEO_KEY,GROK_ANIMATE_KEY,KLING_TURBO_TEXT_KEY,KLING_TURBO_IMAGE_KEY,WAN27_TEXT_KEY,WAN27_IMAGE_KEY,WAN27_PHOTO_KEY,WAN27_PHOTO_PRO_KEY,HAPPYHORSE_TEXT_KEY,HAPPYHORSE_IMAGE_KEY
+from .kie_market import EDIT_KEY,GROK_TEXT_KEY,GROK_VIDEO_KEY,GROK_ANIMATE_KEY,KLING_TURBO_TEXT_KEY,KLING_TURBO_IMAGE_KEY,WAN27_TEXT_KEY,WAN27_IMAGE_KEY,WAN27_PHOTO_KEY,WAN27_PHOTO_PRO_KEY,HAPPYHORSE_TEXT_KEY,HAPPYHORSE_IMAGE_KEY,KLING30_KEY
 from .user_admin import UserAdmin
 from .operations_admin import OperationsAdmin
 from .manual_credit import ManualCredit
@@ -23,7 +23,7 @@ from .manual_credit import ManualCredit
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-user-admin", "grant-local-operations-admin", "grant-local-manual-credit-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-kie-contracts", "stage-local-kie-edit-contracts", "stage-local-kie-grok-bundle", "stage-local-kie-grok-video", "stage-local-kie-grok-animate", "stage-local-kie-kling-turbo-text", "stage-local-kie-kling-turbo-image", "stage-local-kie-wan27-text", "stage-local-kie-happyhorse-text", "stage-local-kie-happyhorse-image", "stage-local-kie-wan27-image", "stage-local-kie-wan27-photo", "stage-local-kie-wan27-photo-pro", "stage-local-video-references", "stage-local-image-references", "stage-local-text-contracts", "grant-local-payment-admin", "stage-local-referral-policy", "grant-local-referral-admin", "grant-local-referral-payout-reviewer","grant-local-referral-risk-reviewer"])
+    parser.add_argument("command", choices=["init-local-db", "seed-local-catalog", "grant-local-catalog-admin", "grant-local-user-admin", "grant-local-operations-admin", "grant-local-manual-credit-admin", "grant-local-prompt-moderator", "grant-local-trend-manager", "stage-local-model-contracts", "stage-local-kie-contracts", "stage-local-kie-edit-contracts", "stage-local-kie-grok-bundle", "stage-local-kie-grok-video", "stage-local-kie-grok-animate", "stage-local-kie-kling-turbo-text", "stage-local-kie-kling-turbo-image", "stage-local-kie-wan27-text", "stage-local-kie-kling30-single", "stage-local-kie-happyhorse-text", "stage-local-kie-happyhorse-image", "stage-local-kie-wan27-image", "stage-local-kie-wan27-photo", "stage-local-kie-wan27-photo-pro", "stage-local-video-references", "stage-local-image-references", "stage-local-text-contracts", "grant-local-payment-admin", "stage-local-referral-policy", "grant-local-referral-admin", "grant-local-referral-payout-reviewer","grant-local-referral-risk-reviewer"])
     parser.add_argument("--max-user-id", type=int)
     parser.add_argument("--sponsored-actor-limit",type=int)
     parser.add_argument("--sponsored-global-limit",type=int)
@@ -105,6 +105,9 @@ def main():
     elif args.command=="stage-local-kie-kling-turbo-image":
         if args.max_user_id is None:parser.error("Provide an existing synthetic catalog admin")
         print(stage_kie_local(store,args.max_user_id,key=KLING_TURBO_IMAGE_KEY))
+    elif args.command=="stage-local-kie-kling30-single":
+        if args.max_user_id is None:parser.error("Provide an existing synthetic catalog admin")
+        print(stage_kie_local(store,args.max_user_id,key=KLING30_KEY))
     elif args.command=="stage-local-kie-happyhorse-text":
         if args.max_user_id is None:parser.error("--max-user-id is required")
         print(stage_kie_local(store,args.max_user_id,key=HAPPYHORSE_TEXT_KEY))

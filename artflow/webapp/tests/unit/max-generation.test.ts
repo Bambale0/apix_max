@@ -225,3 +225,14 @@ test("HappyHorse image route retains source frame, no ratio or audio/seed overri
  assert.throws(()=>nativeInput("video",{...draft,seed:42},m,"https://app.example"));
  assert.throws(()=>nativeInput("video",{...draft,wanAudio:false},m,"https://app.example"));
 });
+
+test("Kling 3 single shot keeps ordered first and last frames, sound, and no explicit reference ratio",async()=>{
+ const {nativeInput,nativeVideoDisplayQuote}=await import("../../src/lib/max-generation.ts");
+ const m={key:"kling-3.0/video",display_name:"Kling 3.0",native_generation:true,credits:6,modes:["text","image"],max_refs:2,counts:[1],aspect_ratios:["16:9","9:16","1:1"],aspect_ratio_modes:["text"],resolution_options:["std","pro","4K"],duration_options:[3,4,5],is_per_second:true,generate_audio_option:true,require_billed_duration:true,resolution_credits_per_sec:{std:6,pro:8,"4K":10}};
+ const a="00000000-0000-4000-8000-000000000075",b="00000000-0000-4000-8000-000000000076";
+ const draft={kind:"video",model:m.key,prompt:"Synthetic scene",promptId:null,mode:"image",referenceUrls:[a,b].map(id=>"/api/v1/media/"+id),videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seed:null,grokMode:"normal",wanAudio:false,taskCount:1,duration:3,aspectRatio:"16:9",resolution:"pro",quality:"basic",count:1} as import("../../src/lib/types.ts").GenerationDraft;
+ const input=nativeInput("video",draft,m,"https://app.example");
+ assert.deepEqual(input,{model:m.key,prompt:draft.prompt,mode:"image",count:1,duration:3,resolution:"pro",reference_ids:[a,b],generate_audio:false});
+ assert.equal(nativeVideoDisplayQuote(input,{quote_revision:1,cost_minor:2400,cost_credits:24,balance_credits:100,can_run:true,billable_duration_us:3000000},m).cost_credits,24);
+ assert.deepEqual(nativeInput("video",{...draft,mode:"text",referenceUrls:[],wanAudio:true},m,"https://app.example"),{model:m.key,prompt:draft.prompt,mode:"text",count:1,duration:3,aspect_ratio:"16:9",resolution:"pro",reference_ids:[],generate_audio:true});
+});
