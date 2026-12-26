@@ -632,3 +632,32 @@ def test_pg_market_duplicate_provider_id_cannot_cross_actor_boundary(monkeypatch
         assert s.scalars(select(WalletReservation.status).where(WalletReservation.user_id.in_(users))).all()==['held','held']
         winner.status='unknown'
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_market_upload_claim_once_before_network(monkeypatch):
+    from apix_max.db import CatalogModel,GenerationJob,MarketUploadBinding
+    from apix_max.generation import GenerationService,GenerationInput,SubmitInput
+    from apix_max.kie_market import EDIT_VERSION,strict_json
+    from apix_max.kie_upload import PrivateMarketUpload,UploadConflict
+    from apix_max.media import MediaStore,Output
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'));cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);key='pg-market-edit-'+uuid.uuid4().hex;media=MediaStore(store);svc=GenerationService(store,enabled=True)
+    with store.transaction() as s:
+        uid=store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'QA','',None,'ru')).id
+        s.add(CatalogModel(key=key,kind='image',enabled=True,revision=1,contract={'display_name':'Synthetic','credits_minor':100,'generation':{'verified':True,'modes':['image'],'counts':[1],'max_prompt':1000,'max_refs':3,'reference_kinds':['image'],'pricing':'fixed','provider_route_version':EDIT_VERSION}}))
+    ref=media.create_reference(uid,Output(b'\x89PNG\r\n\x1a\nsynthetic','p.png','image/png'))['id']
+    Wallet(store).credit(uid,'initial',100);p=GenerationInput(model=key,prompt='synthetic',mode='image',reference_ids=[ref]);q=svc.quote(uid,'image',p)
+    job=svc.submit(uid,'image',SubmitInput(**p.model_dump(),request_key=uuid.uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))['id']
+    with store.transaction() as s:
+        row=s.get(GenerationJob,job);row.status='submitting';operation=row.provider_client_id;payload=row.payload
+    upload=PrivateMarketUpload(media,None,'synthetic',strict_json)
+    def attempt(_):
+        try:return bool(upload._files(uid,operation,payload))
+        except UploadConflict:return False
+    with ThreadPoolExecutor(max_workers=8) as pool:assert list(pool.map(attempt,range(8))).count(True)==1
+    with store.transaction() as s:
+        assert s.get(MarketUploadBinding,job).evidence==[]
+        s.get(GenerationJob,job).status='unknown'
+    store.engine.dispose()

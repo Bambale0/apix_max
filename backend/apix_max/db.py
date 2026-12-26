@@ -538,6 +538,13 @@ class MarketTaskClaim(Base):
     job_id:Mapped[int]=mapped_column(ForeignKey("max_generation_jobs.id"),nullable=False,unique=True)
 
 
+class MarketUploadBinding(Base):
+    """Private ordered upload evidence, no upstream URLs or raw media stored."""
+    __tablename__="max_market_upload_bindings"
+    job_id:Mapped[int]=mapped_column(ForeignKey("max_generation_jobs.id"),primary_key=True)
+    evidence:Mapped[list]=mapped_column(JSON,nullable=False)
+
+
 class FeedRewardPolicy(Base):
     __tablename__="max_feed_reward_policy"
     id:Mapped[int]=mapped_column(Integer,primary_key=True)

@@ -18,7 +18,7 @@ def main():
     store=Store(os.environ['APIX_MAX_DATABASE_URL'])
     timeout=httpx.Timeout(30,connect=5)
     with httpx.Client(timeout=timeout,trust_env=False,follow_redirects=False) as api,httpx.Client(timeout=timeout,trust_env=False,follow_redirects=False) as raw:
-        adapter=MarketAdapter(api,raw,token,runtime.routes,MediaStore(store),result_hosts=runtime.result_hosts,enabled=True)
+        adapter=MarketAdapter(api,raw,token,runtime.routes,MediaStore(store),result_hosts=runtime.result_hosts,enabled=True,upload_reviewed=runtime.upload_reviewed)
         print(cycle_once(store,adapter,runtime.scope,dispatch=runtime.live_dispatch,recovery=runtime.live_recovery))
 
 

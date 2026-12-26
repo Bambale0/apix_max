@@ -95,3 +95,10 @@ private original result bytes via separate reviewed CDN hosts; no automatic
 retry/refund on uncertainty or terminal failure without billing proof.
 Separate hard-closed worker and local-only staging. See KIE-MARKET-CONTRACT.md.
 No live provider call, activation, or deployment.
+
+### KIE Market image edit
+Seedream 4.5 Edit: ordered owner-only three source slots, 2K/4K, verified
+binary upload, random temporary URL and filename binding; no public upload
+link, no automatic retry after durable claim. Exact ordered receipt digests
+before paid POST and verified original input echo on status. Separate
+upload review gate remains closed; no production call or deployment.

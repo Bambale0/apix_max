@@ -15,6 +15,7 @@ class KieRuntime:
     reviewed:bool
     dispatch_requested:bool
     recovery_requested:bool
+    upload_reviewed:bool
 
     @classmethod
     def from_env(cls,env):
@@ -27,9 +28,10 @@ class KieRuntime:
             if route is None or route.version!=version or key in selected:raise ValueError('Unknown or duplicate Market route')
             selected[key]=route
         hosts=frozenset(h.strip() for h in env.get('MAX_GENERATION_KIE_RESULT_HOSTS','').split(',') if h.strip())
-        if len(hosts)>20 or any(not reviewed_host(h) or h=='api.kie.ai' for h in hosts):raise ValueError('Exact reviewed CDN hosts required')
-        return cls(MappingProxyType(selected),hosts,bool(selected and hosts and env.get('MAX_GENERATION_KIE_REVIEWED')=='1'),
-            env.get('MAX_GENERATION_KIE_DISPATCH_ENABLED')=='1',env.get('MAX_GENERATION_KIE_RECOVERY_ENABLED')=='1')
+        if len(hosts)>20 or any(not reviewed_host(h) or h in ('api.kie.ai','kieai.redpandaai.co','tempfile.redpandaai.co') for h in hosts):raise ValueError('Exact reviewed CDN hosts required')
+        upload_reviewed=env.get('MAX_GENERATION_KIE_UPLOAD_REVIEWED')=='1'
+        return cls(MappingProxyType(selected),hosts,bool(selected and hosts and env.get('MAX_GENERATION_KIE_REVIEWED')=='1' and (not any(r.references for r in selected.values()) or upload_reviewed)),
+            env.get('MAX_GENERATION_KIE_DISPATCH_ENABLED')=='1',env.get('MAX_GENERATION_KIE_RECOVERY_ENABLED')=='1',upload_reviewed)
 
     @property
     def scope(self):return frozenset((key,r.kind,r.version) for key,r in self.routes.items())

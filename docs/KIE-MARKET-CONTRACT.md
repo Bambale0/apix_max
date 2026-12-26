@@ -34,3 +34,34 @@ Live activation requires account credential/entitlement, exact billing and
 authoritative finality review, CDN allowlist, and approved production release.
 Image edit (private upload transport), other Market models and synchronous
 chat endpoints are separate follow-ups. No server deployment.
+
+## Seedream 4.5 Edit (second offline candidate)
+
+[Official edit contract](https://docs.kie.ai/market/seedream/4-5-edit),
+[model parameter and price page](https://kie.ai/seedream-4-5?model=seedream%2F4.5-edit),
+[binary upload contract](https://docs.kie.ai/file-upload-api/upload-file-stream)
+and [upload quickstart](https://docs.kie.ai/file-upload-api/quickstart),
+reviewed 26 December 2026.
+
+The edit route intersects APIX's three-input source cap with KIE's larger
+cap; 2K/4K, eight ratios, one output, source 150/250 minor credit units,
+public procurement unchanged. Local 20 MiB/file and 48 MiB total, versus
+the upstream documented 30 MB/file. Private originals of the provider's
+documented input types remain unmodified. All slots are validated for
+ownership, purpose, size and digest before outbound upload, preserving
+ordered duplicates. An immutable local job claim is committed before the
+first free upload; an interruption never silently retries. Multipart uses
+opaque random file names and paths, authenticating only to the fixed
+documented upload origin. Verify exact filename, path, byte count, MIME,
+and temporary host against the response before createTask. The documented
+temporary links last up to 24 hours; no user-visible link is created.
+The local job stores only ordered source IDs/digests and upload URL hashes
+before the one paid generation request. Authentication of the response
+echo requires the same ordered URLs (including duplicate input slots).
+The input-upload origin is excluded from result CDN allowlists. A failed
+upload before any paid POST can release the reservation (documented free
+upload), but an ambiguous createTask or terminal generation failure cannot.
+An interrupted upload claim is held for review, not replayed. Separate
+upload review flag and independent hard-disabled live worker gates apply.
+Local command: `stage-local-kie-edit-contracts` with synthetic catalog admin.
+No real provider call or deployment.
