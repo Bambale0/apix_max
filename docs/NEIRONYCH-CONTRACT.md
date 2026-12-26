@@ -229,3 +229,33 @@ explicitly operator-blocklists both. KIE current model-specific official
 docs were not readable/available, so no guessed or blocked live route was
 added. Original source cards/rates remain in the disabled catalog; separate
 verified provider-specific contracts are required. No activation attempt.
+
+## Grok Imagine Video 1.5 image reference revision
+
+Dedicated source runtime `grok-imagine-video-1-5-preview` (not legacy Grok)
+uses 1–15 seconds, 480p/720p and up to seven photos in
+`lena_bot@c310c499:artflow/api/grok15_adapter.py`; exact catalog source variants
+60/100 minor credits per output second. SDK `d27b658` specifies 7/0/0 refs.
+Gateway `ooo@66b7564:app/contracts/registry.py` 324–365, 510–535, 596–617
+accepts seven image references, output seconds with no video input, rejects
+1080p with references; `app/inference/router.py` 231–278 exposes media tickets.
+ArgoLink official https://argolink.io/en/models/grok-imagine-video-1.5
+confirms reference arrays, resolution and output-second charging without
+image surcharge, and **zero-based** provider photo labels `<IMAGE_0>` etc.
+Use intersection of fixed source ratios 1:1,16:9,9:16,3:2,2:3 (no adaptive or
+auto), local 10 MiB/file 48 MiB aggregate, ordered actor-owned image bytes.
+
+Shared quote/transport `ReferencePolicy` validates native one-based
+`@Image N`, rejects raw provider markers and out-of-range references;
+only transport maps to `<IMAGE_(N-1)>`. Stored prompts and native UI do not
+change. Canonical labels, size and byte constraints validated before any
+ticket. Exact billed output seconds required before result download/capture.
+No audio/preset voices, start/end frames, video edit, 1080p, audio toggle,
+legacy Grok routing, or new rates. Explicit disabled local upgrade only,
+versioned, no production key, actual usage verification or deployment.
+
+KIE old Grok text-to-image official https://kie.ai/Grok-imagine documents
+**two** output images per task, not the current Market adapter's one-output
+contract. Do not silently drop extra results or invent one-output rates.
+Qwen 2 pricing depends on aspect ratio (see https://kie.ai/pt/qwen-image-2);
+exact tier evidence still pending. Those source image cards remain disabled.

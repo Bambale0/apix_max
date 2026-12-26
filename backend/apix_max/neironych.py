@@ -177,6 +177,7 @@ class NeironychAdapter:
             files=[self.media.get(actor_id,ref,'reference') for ref in refs] if route.reference_policy is not None else None
             if route.reference_policy is not None:
                 route.reference_policy.check(mode=payload['mode'],prompt=payload['prompt'],duration=payload.get('duration'),refs=[(f.kind,f.size_bytes,f.duration_us) for f in files])
+                body['prompt']=route.reference_policy.provider_prompt(payload['prompt'])
             if refs:
                 if not route.omni_refs or self.upload_transport is None:raise ValueError('Reference upload not configured')
                 if files is None:files=[self.media.get(actor_id,ref,'reference') for ref in refs]

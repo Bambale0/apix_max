@@ -155,3 +155,11 @@ receipt date; current unresolved cohort counts separate. Exact integer
 minor-unit strings, captured generation credits are not rubles, supplier
 profit unavailable. No provider requests, user identities, manual/bonus/
 exchange revenue, or financial action. Bounded consistent snapshots.
+
+### Grok Imagine Video 1.5 references
+Dedicated source 1.5 card, 1–15 seconds, two existing 480p/720p rates,
+five exact fixed ratios. Native typed owner-only seven ordered images,
+conservative per-file/aggregate bounds; canonical labels translate to
+zero-based provider syntax only in transport. Captured output requires
+exact billed seconds; no audio/video/frames/edit or 1080p. Explicit disabled
+local upgrade, no live provider call or deployment.
