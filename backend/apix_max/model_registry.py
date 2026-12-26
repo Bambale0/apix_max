@@ -61,6 +61,8 @@ class ModelRegistry:
                 # Explicitly upgraded offline reference contracts are never overwritten by base staging.
                 if item['key'] in ('wan/3-0-video','wan/3-0-video-prime','kling-4.0/reference-to-video') and old.get('candidate_evidence',{}).get('supersedes')==item['version'] and old.get('candidate_evidence',{}).get('route_version')==item['version'].replace('matched-v2','ref-v3') and old.get('provider',{}).get('version')==old['candidate_evidence']['route_version']:
                     unchanged+=1;continue
+                if item['key'] in ('nano-banana-2','nano-banana-2.1','nano-banana-pro','nano-banana-2-lite') and old.get('candidate_evidence',{}).get('supersedes')==item['version'] and old.get('candidate_evidence',{}).get('route_version')==item['version'].replace('matched-v1','image-edit-v2') and old.get('provider',{}).get('version')==old['candidate_evidence']['route_version']:
+                    unchanged+=1;continue
                 if old.get('generation') or old.get('provider'):raise CatalogConflict('Existing contract needs separate review')
                 spec={**item['generation'],'provider_route_version':item['version']}
                 dimension='quality_price_minor' if spec.get('quality_price_minor') else 'resolution_price_minor'

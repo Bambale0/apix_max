@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping
 from .model_registry import candidate_routes
+from .image_candidates import reviewed_image_candidates
 from .omni_candidates import advanced_candidates,happywan_candidate
 from .text_candidates import text_candidates
 from .neironych import Route
@@ -18,6 +19,7 @@ LIVE_RECOVERY_VERIFIED=False
 
 def route_registry():
     out={(key,route.version):route for key,route in candidate_routes().items()}
+    for key,(_,_,route) in reviewed_image_candidates().items():out[key,route.version]=route
     for key,(_,_,route) in advanced_candidates().items():out[key,route.version]=route
     _,happy=happywan_candidate();out['happywan',happy.version]=happy
     # Text route shape is independent of budget. Real sponsored quota is on
