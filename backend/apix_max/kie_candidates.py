@@ -4,7 +4,7 @@ from sqlalchemy import select
 from .catalog import CatalogDenied,CatalogConflict
 from .db import CatalogAdmin,CatalogModel,CatalogChange,User
 from .generation import VerifiedModel
-from .kie_market import market_routes,SEEDREAM_KEY,EDIT_KEY,GROK_TEXT_KEY,GROK_VIDEO_KEY,GROK_ANIMATE_KEY,KLING_TURBO_TEXT_KEY,KLING_TURBO_IMAGE_KEY,MarketVideoRoute
+from .kie_market import market_routes,SEEDREAM_KEY,EDIT_KEY,GROK_TEXT_KEY,GROK_VIDEO_KEY,GROK_ANIMATE_KEY,KLING_TURBO_TEXT_KEY,KLING_TURBO_IMAGE_KEY,WAN27_TEXT_KEY,MarketVideoRoute
 from .kie_upload import TOTAL_LIMIT
 from .model_registry import SOURCE_COMMIT
 from .wallet import validate_amount
@@ -82,7 +82,7 @@ def stage_video_local(store,max_user_id,*,key=GROK_VIDEO_KEY):
         after={**before,'credits_minor':baseline,'credits':baseline/100,'generation':spec.model_dump(),'provider':mapping,
             'available_in_studio':False,'candidate_evidence':{'route_version':route.version,'status':'offline_candidate','source_catalog_commit':SOURCE_COMMIT,
                 'source_tiers':tiers,'upstream_public_kie_credits_per_second':{r:str(c) for r,c in route.credits_per_second},
-                'notes':'Image normal mode; source-derived single-image ratio, explicit ratio for multiple images; exact billed usage and bounded MP4 duration required.' if policy else ('Text-only; native audio always enabled; exact billed usage and bounded MP4 duration required, live account/CDN unverified.' if key==KLING_TURBO_TEXT_KEY else 'Single source photo; native audio fixed; no explicit ratio or numbered markers; exact billing and bounded original MP4.' if key==KLING_TURBO_IMAGE_KEY else 'Text-only normal mode; exact billed usage and bounded MP4 duration required, live account/CDN unverified.')}}
+                'notes':'Image normal mode; source-derived single-image ratio, explicit ratio for multiple images; exact billed usage and bounded MP4 duration required.' if policy else ('Text-only; native audio always enabled; exact billed usage and bounded MP4 duration required, live account/CDN unverified.' if key==KLING_TURBO_TEXT_KEY else 'Single source photo; native audio fixed; no explicit ratio or numbered markers; exact billing and bounded original MP4.' if key==KLING_TURBO_IMAGE_KEY else 'Text-only Wan API; integer duration and ratio; exact source defaults, no audio URL or seed; exact usage and bounded MP4.' if key==WAN27_TEXT_KEY else 'Text-only normal mode; exact billed usage and bounded MP4 duration required, live account/CDN unverified.')}}
         row.contract=after;row.revision+=1
         s.add(CatalogChange(model_key=key,admin_user_id=actor.id,revision=row.revision,before=before,after=after))
         return {'staged':1,'unchanged':0,'enabled':0}

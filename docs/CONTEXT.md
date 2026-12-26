@@ -197,3 +197,5 @@ local disabled route; native/bot/own recipe/trend conditional ratio support.
 - Kling V3 Turbo T2V offline: exact source 5/7 APIX credits/sec, provider 20.2/25.2 KIE credits/sec, source duration choices 3/5/8/10/15, three aspect ratios, 2500-character cap. Native sound fixed; strict exact provider input and receipt, bounded original MP4, local disabled staging; no live generation or deployment. Kling 2.6 mismatch remains blocked.
 
 - Kling V3 Turbo I2V offline: 1 owner-scoped JPEG/PNG up to 10 MiB, source 3/5 credits/sec, real KIE vendor rates separately 20.2/25.2, original framing and fixed audio. No hidden ratio, unsupported markers, conversion, live upload or deployment. Quote and exact upload binding both enforce the documented route.
+
+- Wan 2.7 T2V offline: 3/5 APIX credits/sec, 16/24 KIE credits/sec, 2/3/5/8/10/12/15 seconds, five ratios, integer provider duration and ratio field, exact source defaults. No audio URL, seed, unsupported marker or live provider action.

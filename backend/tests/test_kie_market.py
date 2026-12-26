@@ -346,3 +346,60 @@ def test_kling_v3_turbo_native_audio_exact_resolution_and_receipt(setup,tmp_path
     assert MediaStore(store).get(uid,media_id,'result').data==mp4 and Wallet(store).balance(uid)==7825
     rt=KieRuntime.from_env({'MAX_GENERATION_KIE_ROUTE_ALLOWLIST':key+'@'+version,'MAX_GENERATION_KIE_RESULT_HOSTS':HOST,'MAX_GENERATION_KIE_REVIEWED':'1','MAX_GENERATION_KIE_DISPATCH_ENABLED':'1'})
     assert rt.scope==frozenset(scope) and not rt.live_dispatch
+
+
+def test_wan27_text_integer_duration_ratio_and_exact_receipt(setup,tmp_path):
+    import shutil,subprocess
+    from apix_max.kie_market import WAN27_TEXT_KEY as key,WAN27_TEXT_VERSION as version
+    from apix_max.generation import GenerationError
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):pytest.skip('requires local synthetic video fixture tools')
+    path=tmp_path/'two.mp4'
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10:d=2','-c:v','mpeg4','-y',str(path)],check=True,timeout=10)
+    mp4=path.read_bytes()
+    store,uid,catalog=setup;scope={(key,'video',version)}
+    assert stage_local(store,1,key=key)=={'staged':1,'unchanged':0,'enabled':0}
+    assert stage_local(store,1,key=key)=={'staged':0,'unchanged':1,'enabled':0}
+    with store.transaction() as s:
+        row=s.get(CatalogModel,key);assert not row.enabled and row.contract['generation']['resolution_price_minor']=={'720p':300,'1080p':500}
+        assert row.contract['candidate_evidence']['upstream_public_kie_credits_per_second']=={'720p':'16','1080p':'24'}
+        row.enabled=True # synthetic only
+    public=next(m for m in store.catalog('video') if m['key']==key)
+    assert public['duration_options']==[2,3,5,8,10,12,15] and not public.get('generate_audio_option')
+    service=GenerationService(store,enabled=True)
+    p=GenerationInput(model=key,prompt='Synthetic scene',duration=2,aspect_ratio='4:3',resolution='1080p')
+    q=service.quote(uid,'video',p);assert q.cost_minor==1000 and q.billable_duration_us==2_000_000
+    assert service.quote(uid,'video',p.model_copy(update={'resolution':'720p'})).cost_minor==600
+    invalid=({'duration':4},{'resolution':'480p'},{'aspect_ratio':'auto'},{'generate_audio':False},{'mode':'image','reference_ids':['x']},{'prompt':'@Audio 1'},{'prompt':'x'*5001},{'count':2})
+    for change in invalid:
+        with pytest.raises(GenerationError):service.quote(uid,'video',p.model_copy(update=change))
+    request=SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor)
+    jid=service.submit(uid,'video',request)['id'];assert Wallet(store).balance(uid)==9000
+    expected={'model':key,'input':{'prompt':p.prompt,'ratio':'4:3','duration':2,'resolution':'1080p','prompt_extend':False,'watermark':False}}
+    url='https://'+HOST+'/clip.mp4';calls=[];raw=[]
+    def data(**changes):return {'code':200,'data':{'taskId':TASK,'model':key,'state':'success','creditsConsumed':48,'param':json.dumps(expected),'resultJson':json.dumps({'resultUrls':[url]}),**changes}}
+    result=[data()]
+    def api(req):
+        calls.append(req)
+        if req.method=='POST':assert json.loads(req.content)==expected;return httpx.Response(200,json={'code':200,'data':{'taskId':TASK}})
+        return httpx.Response(200,json=result[0])
+    def storage(req):assert 'authorization' not in req.headers;raw.append(str(req.url));return httpx.Response(200,content=mp4)
+    with httpx.Client(transport=httpx.MockTransport(api)) as a,httpx.Client(transport=httpx.MockTransport(storage)) as b:
+        adapter=MarketAdapter(a,b,'synthetic',market_routes(),MediaStore(store),result_hosts={HOST},enabled=True)
+        payload={**p.model_dump(),'provider_route_version':version,'billable_duration_us':2_000_000};op=str(uuid4())
+        for change in (*invalid,{'billable_duration_us':3_000_000},{'audio_url':'https://external.test/ref.wav'},{'seed':42}):
+            assert adapter.submit(request_key=op,actor_id=uid,kind='video',payload={**payload,**change}).state=='rejected'
+        assert not calls
+        poll={'task_id':TASK,'request_key':op,'actor_id':uid,'payload':payload}
+        for change in ({'duration':'2'},{'duration':2.0},{'ratio':'16:9'},{'prompt_extend':True},{'prompt_extend':0},{'watermark':True},{'nsfw_checker':False},{'audio_url':'https://external.test/ref.wav'},{'mode':'normal'}):
+            result[0]=data(param=json.dumps({'model':key,'input':{**expected['input'],**change}}));assert adapter.poll(**poll).state=='unknown'
+        result[0]=data(creditsConsumed=32);assert adapter.poll(**poll).state=='unknown' and not raw
+        result[0]=data(param=json.dumps({'model':key,'input':{**expected['input'],'nsfw_checker':True}}))
+        assert cycle_once(store,adapter,scope,dispatch=True)['submitted']
+        assert cycle_once(store,adapter,scope,recovery=True,now=datetime.now(timezone.utc)+timedelta(seconds=5))['polled_terminal']
+    assert raw==[url] and sum(x.method=='POST' for x in calls)==1
+    with store.transaction() as s:
+        j=s.get(GenerationJob,jid);assert j.status=='done' and j.cost_minor==1000
+        media_id=j.result['media_ids'][0]
+    assert MediaStore(store).get(uid,media_id,'result').data==mp4 and Wallet(store).balance(uid)==9000
+    rt=KieRuntime.from_env({'MAX_GENERATION_KIE_ROUTE_ALLOWLIST':key+'@'+version,'MAX_GENERATION_KIE_RESULT_HOSTS':HOST,'MAX_GENERATION_KIE_REVIEWED':'1','MAX_GENERATION_KIE_DISPATCH_ENABLED':'1'})
+    assert rt.scope==frozenset(scope) and not rt.live_dispatch
