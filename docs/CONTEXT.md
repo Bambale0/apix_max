@@ -217,3 +217,10 @@ local disabled route; native/bot/own recipe/trend conditional ratio support.
 - Native MAX catalog price editor: dedicated CatalogAdmin role advertised for authenticated profile; complete tier validation, exact positive minor-unit input, explicit confirmation, optimistic revision, authoritative refresh on uncertain save. Shows pending retail tiers and upstream public price evidence only within authorized admin UI. No model activation, account grant, wallet change, production or paid requests.
 
 - Testable public catalog now shared by text bot /models and Mini App. Read-only list shows reviewed photo/video model names and actual active vs unavailable state; no direct-provider or music offers, no fake price/admission. Text catalog preserves any generation draft; clicking an unavailable category displays that category instead of a dead-end menu. Mini App shows retryable catalog fetch state and only supported photo/video categories.
+
+- Reproducible dedicated Linux test runtime/poller in the repository: explicit
+  opt-in, separate absolute SQLite, verified MAX identity and empty webhook
+  subscriptions, private local API identity, bounded response bodies, durable
+  atomic cursor under exclusive lock, organic events only and existing durable
+  reply idempotency. Paid admission and payment/referral features remain off
+  even if environment flags are accidentally set. No test provider charges.
