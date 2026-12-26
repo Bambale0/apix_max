@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping
-from .kie_market import MarketImageRoute,market_routes
+from .kie_market import MarketImageRoute,MarketVideoRoute,market_routes
 from .payment_runtime import reviewed_host
 
 LIVE_DISPATCH_VERIFIED=False
@@ -10,7 +10,7 @@ LIVE_RECOVERY_VERIFIED=False
 
 @dataclass(frozen=True)
 class KieRuntime:
-    routes:Mapping[str,MarketImageRoute]
+    routes:Mapping[str,MarketImageRoute|MarketVideoRoute]
     result_hosts:frozenset[str]
     reviewed:bool
     dispatch_requested:bool

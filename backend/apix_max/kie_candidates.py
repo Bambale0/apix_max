@@ -4,7 +4,7 @@ from sqlalchemy import select
 from .catalog import CatalogDenied,CatalogConflict
 from .db import CatalogAdmin,CatalogModel,CatalogChange,User
 from .generation import VerifiedModel
-from .kie_market import market_routes,SEEDREAM_KEY,EDIT_KEY,GROK_TEXT_KEY
+from .kie_market import market_routes,SEEDREAM_KEY,EDIT_KEY,GROK_TEXT_KEY,GROK_VIDEO_KEY,MarketVideoRoute
 from .kie_upload import TOTAL_LIMIT
 from .model_registry import SOURCE_COMMIT
 from .wallet import validate_amount
@@ -16,6 +16,7 @@ SOURCE_TIERS={'2K':SEEDREAM_KEY+'__quality=basic','4K':SEEDREAM_KEY+'__quality=h
 def stage_local(store,max_user_id,*,key=SEEDREAM_KEY):
     if store.engine.dialect.name!='sqlite':raise CatalogDenied('Registry staging is local-only')
     route=market_routes()[key]
+    if isinstance(route,MarketVideoRoute):return stage_video_local(store,max_user_id,key=key)
     tiers={tier:key+suffix for tier,suffix in (('2K','__quality=basic'),('4K','__quality=high'))} if route.quality_map else {}
     bundle=route.output_count if route.output_count>1 else None
     modes=['image'] if route.references else ['text']
@@ -46,4 +47,40 @@ def stage_local(store,max_user_id,*,key=SEEDREAM_KEY):
                 'source_tiers':dict(tiers),**({'source_bundle_key':key,'upstream_public_kie_credits_per_task':str(route.public_credits),'upstream_public_usd_per_task':'0.02','outputs_per_task':route.output_count} if bundle else {'upstream_public_kie_credits_per_image':str(route.public_credits),'upstream_public_usd_per_image':'0.0325'}),'notes':'Exact documented output bundle; actual account price/finality and CDN allowlist unverified.' if bundle else 'Documented single-image route; actual account price/finality and CDN allowlist unverified.'}}
         row.contract=after;row.revision+=1
         s.add(CatalogChange(model_key=row.key,admin_user_id=actor.id,revision=row.revision,before=before,after=after))
+        return {'staged':1,'unchanged':0,'enabled':0}
+
+
+
+def stage_video_local(store,max_user_id,*,key=GROK_VIDEO_KEY):
+    if store.engine.dialect.name!='sqlite':raise CatalogDenied('Registry staging is local-only')
+    route=market_routes()[key]
+    if not isinstance(route,MarketVideoRoute):raise CatalogConflict('Unverified video route')
+    tiers={tier:key+'__resolution='+tier for tier,_ in route.credits_per_second}
+    mapping={'provider':'kie-market','upstream_model':route.upstream_model,'endpoint':'video','version':route.version}
+    with store.transaction() as s:
+        actor=s.scalar(select(User).where(User.max_user_id==max_user_id,User.is_blocked.is_(False)))
+        if actor is None or s.get(CatalogAdmin,actor.id) is None:raise CatalogDenied('Catalog admin required')
+        row=s.get(CatalogModel,key)
+        if row is None or row.enabled or row.kind!='video':raise CatalogConflict('Seed disabled source catalog first')
+        old=row.contract
+        if old.get('provider')==mapping and old.get('candidate_evidence',{}).get('route_version')==route.version:
+            current=VerifiedModel.model_validate(old['generation'])
+            if current.provider_route_version!=route.version or current.modes!=['text'] or current.counts!=[1] or current.aspect_ratio!=list(route.ratios) or current.duration!=list(route.durations) or current.resolution!=list(tiers) or current.max_refs!=0 or not current.require_billed_duration:raise CatalogConflict('Existing KIE video contract needs review')
+            return {'staged':0,'unchanged':1,'enabled':0}
+        if old.get('generation') or old.get('provider'):raise CatalogConflict('Existing contract needs separate review')
+        prices={}
+        for tier,tier_key in tiers.items():
+            variant=s.get(CatalogModel,tier_key)
+            if variant is None or variant.enabled or variant.kind!='video':raise CatalogConflict('Source tier missing or active')
+            value=variant.contract.get('credits_minor');validate_amount(value);prices[tier]=value
+        spec=VerifiedModel(verified=True,modes=['text'],counts=[1],max_prompt=route.max_prompt,max_refs=0,reference_kinds=[],
+            pricing='per_second',provider_route_version=route.version,aspect_ratio=list(route.ratios),duration=list(route.durations),
+            resolution=list(tiers),resolution_price_minor=prices,require_billed_duration=True,reject_reference_markers=True)
+        before=deepcopy(old);baseline=min(prices.values())
+        after={**before,'credits_minor':baseline,'credits':baseline/100,'generation':spec.model_dump(),'provider':mapping,
+            'available_in_studio':False,'candidate_evidence':{'route_version':route.version,'status':'offline_candidate','source_catalog_commit':SOURCE_COMMIT,
+                'source_tiers':tiers,'upstream_public_kie_credits_per_second':{r:str(c) for r,c in route.credits_per_second},
+                'notes':'Text-only normal mode; exact billed usage and bounded MP4 duration required, live account/CDN unverified.'}}
+        row.contract=after;row.revision+=1
+        s.add(CatalogChange(model_key=key,admin_user_id=actor.id,revision=row.revision,before=before,after=after))
         return {'staged':1,'unchanged':0,'enabled':0}

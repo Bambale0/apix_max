@@ -1051,3 +1051,36 @@ test("MAX finance-only admin shows exact cash and refund amounts with GET period
   await expect.poll(()=>requests).toEqual(["GET:1","GET:7"]);
   await expect(page.getByText(/Себестоимость поставщиков и прибыль не подтверждены/)).toBeVisible();expect(unwanted).toEqual([]);
 });
+
+test("legacy Grok text video native quote confirms exact output seconds",async({page})=>{
+  const submitted:any[]=[],legacy:string[]=[],quotes:any[]=[];
+  const model={key:"grok-imagine/text-to-video",display_name:"Grok Video",credits:0.6,native_generation:true,require_billed_duration:true,
+    available_in_studio:true,modes:["text"],aspect_ratios:["16:9"],resolution_options:["480p"],duration_options:[6],counts:[1],max_refs:0,is_per_second:true,resolution_credits_per_sec:{"480p":0.6},price_table:{"480p":{"6":3.6}},max_prompt:5000};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/web/**",r=>{legacy.push(r.request().url());return r.fulfill({status:500});});
+  await page.route("**/api/v1/**",async r=>{
+    const path=new URL(r.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:1000,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(path==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/models/video")return r.fulfill({json:[model]});
+    if(path==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:["Grok Video"],music:[]},variants:[],generation_enabled:true}});
+    if(path==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/generate/video/quote"){quotes.push(r.request().postDataJSON());return r.fulfill({json:{quote_revision:4,cost_minor:360,cost_credits:3.6,balance_credits:1000,can_run:true,billable_duration_us:6000000}});}
+    if(path.startsWith("/api/v1/generation-intents/"))return r.fulfill({status:404,json:{error:"not found"}});
+    if(path==="/api/v1/generate/video"&&r.request().method()==="POST"){const body=r.request().postDataJSON();submitted.push(body);return r.fulfill({status:202,json:{id:997,model:model.key,gen_type:"video",status:"pending",native_generation:true,prompt:body.prompt}});}
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await page.getByRole("button",{name:/Оживить фото/}).first().click();
+  await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Synthetic text scene");
+  await page.getByRole("complementary").getByRole("button",{name:"Создать",exact:true}).click();
+  await expect(page.getByRole("button",{name:/Запустить за 3.6/})).toBeVisible();expect(submitted).toHaveLength(0);
+  await page.getByRole("button",{name:/Запустить за 3.6/}).click();await expect.poll(()=>submitted.length).toBe(1);
+  expect(legacy).toEqual([]);expect(quotes[0]).toMatchObject({model:model.key,mode:"text",duration:6,aspect_ratio:"16:9",resolution:"480p",reference_ids:[]});
+  expect(submitted[0]).toMatchObject({model:model.key,mode:"text",duration:6,quoted_minor:360,reference_ids:[]});
+  expect(submitted[0]).not.toHaveProperty("generate_audio");expect(submitted[0]).not.toHaveProperty("grok_mode");
+});
