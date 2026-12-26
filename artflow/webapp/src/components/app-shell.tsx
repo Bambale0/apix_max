@@ -208,7 +208,7 @@ function AppShell({ activeTab, user, children, onTabChange, onBalanceOpen, ux2 =
         </Button>
         {winter && <button type="button" className="winter-profile-button apix-focus-ring" aria-label={en ? "Open profile" : "Открыть профиль"} onClick={() => navigate("profile")}><UserRound size={23} aria-hidden="true" /></button>}
         {!lilac && user.miniapp_ux2_available === true && onNewStudio && <button type="button" className="lilac-launch apix-focus-ring" aria-label="Открыть новую студию APIX" disabled={previewBusy} onClick={onNewStudio}>
-          <Sparkles size={20} /><span><strong>{previewBusy ? "Проверяем доступ…" : "Новая студия APIX"}</strong><small>{en ? "Photos, video and music" : "Фото, видео и музыка"}</small></span><Plus size={18} />
+          <Sparkles size={20} /><span><strong>{previewBusy ? "Проверяем доступ…" : "Новая студия APIX"}</strong><small>{en ? "Photos and video" : "Фото и видео"}</small></span><Plus size={18} />
         </button>}
         {lilac && (!winter || activeTab === "profile") && onExitStudio && <div className="lilac-preview-caption"><span>{en ? "APIX Studio" : "Студия APIX"}</span><button type="button" onClick={onExitStudio}>Обычный интерфейс</button></div>}
       </header>

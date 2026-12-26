@@ -1346,3 +1346,34 @@ test("MAX catalog-only admin prices all pending tiers and never activates model"
   await expect(page.getByRole("button",{name:/Seedream 5.5.*Отключена/})).toBeEnabled();
   expect(writes.length).toBe(2);
 });
+
+test("MAX read-only catalog works before generation and hides unsupported music",async({page})=>{
+  const legacy:string[]=[];let requests=0;
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/web/**",r=>{if(/music|pinterest/.test(r.request().url()))legacy.push(r.request().url());return r.fulfill({status:404});});
+  await page.route("**/api/v1/**",r=>{
+    const p=new URL(r.request().url()).pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(signed);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/catalog"){requests++;if(requests===1)return r.fulfill({status:503,json:{detail:"unavailable"}});return r.fulfill({json:{cards:{image:["Seedream 5.5"],video:["Seedance 2.6 Flash"],music:[]},variants:[],generation_enabled:false}});}
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(p==="/api/v1/models/music")legacy.push(p);
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("button",{name:"Все нейросети",exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Создать музыку",exact:true})).toHaveCount(0);
+  await page.getByRole("button",{name:"Все нейросети",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Нейросети"})).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Не удалось загрузить каталог");
+  await page.getByRole("button",{name:"Повторить загрузку"}).click();
+  await expect(page.getByRole("button",{name:"Seedream 5.5 — готовится к подключению"})).toBeDisabled();
+  await page.getByRole("button",{name:"Видео",exact:true}).click();
+  await expect(page.getByRole("button",{name:"Seedance 2.6 Flash — готовится к подключению"})).toBeDisabled();
+  await expect(page.getByRole("button",{name:"Музыка",exact:true})).toHaveCount(0);
+  expect(legacy).toEqual([]);
+});

@@ -72,17 +72,19 @@ class Catalog:
                     price_rub_minor=price,enabled=False,position=position).on_conflict_do_nothing(index_elements=[CreditPlan.key]))
         return {'cards':sum(map(len,cards.values()))+len(extras),'variants':len(variants)+len(extras),'plans':len(PLANS)}
 
-    def summary(self):
-        with self.store.transaction() as s:
-            result={kind:[] for kind in KINDS}
-            if self.store.model_policy is not None:
-                rows=s.scalars(select(CatalogModel).where(CatalogModel.kind.in_(KINDS)).order_by(CatalogModel.kind,CatalogModel.key)).all()
-                for row in rows:
-                    if row.key in self.store.model_policy.base_keys and self.store.model_listed(row) and row.contract['display_name'] not in result[row.kind]:result[row.kind].append(row.contract['display_name'])
-                return result
-            rows=s.scalars(select(CatalogCard).order_by(CatalogCard.kind,CatalogCard.position)).all()
-            for row in rows: result[row.kind].append(row.display_name)
+    def summary_in(self,s):
+        result={kind:[] for kind in KINDS}
+        if self.store.model_policy is not None:
+            rows=s.scalars(select(CatalogModel).where(CatalogModel.kind.in_(KINDS)).order_by(CatalogModel.kind,CatalogModel.key)).all()
+            for row in rows:
+                if row.key in self.store.model_policy.base_keys and self.store.model_listed(row) and row.contract['display_name'] not in result[row.kind]:result[row.kind].append(row.contract['display_name'])
             return result
+        rows=s.scalars(select(CatalogCard).order_by(CatalogCard.kind,CatalogCard.position)).all()
+        for row in rows: result[row.kind].append(row.display_name)
+        return result
+
+    def summary(self):
+        with self.store.transaction() as s:return self.summary_in(s)
 
     def reference(self,*,generation_enabled=False):
         with self.store.transaction() as s:

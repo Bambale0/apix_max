@@ -172,3 +172,16 @@ def test_dual_mode_photo_options_never_offer_text_ratio_or_4k_in_edit(env):
         assert 'aspect_ratio' not in edit['params']
         text=flow._next(flow._rotate({**d,'params':{}},input_mode='text'))
         assert flow._options(text,'quality')==['1K','2K','4K'] and len(flow._options(text,'aspect_ratio'))==8
+
+def test_read_only_models_does_not_replace_generation_draft(env):
+    store,uid,c=env;quoted=draft_to_quote(env)
+    with store.transaction() as s:
+        before=s.scalar(select(BotFlowState)).data
+    view=send(env,message('/models'))
+    assert 'Каталог APIX MAX' in view['text']
+    with store.transaction() as s:
+        after=s.scalar(select(BotFlowState)).data
+        assert {k:v for k,v in before.items() if k!="last_event"}=={k:v for k,v in after.items() if k!="last_event"}
+        assert after["last_event"]>=before["last_event"]
+        assert s.scalar(select(func.count(GenerationJob.id)))==0
+    assert Wallet(store).balance(uid)==1000

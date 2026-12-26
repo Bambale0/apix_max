@@ -97,6 +97,7 @@ function ServicesScreen({
   onNavigate,
 }: ServicesScreenProps) {
   const copy = t("ru").services;
+  const nativeMax = nativeText !== undefined;
   const [message, setMessage] = useState("");
   const [selectedFileName, setSelectedFileName] = useState("");
   const [selectedVideoFileName, setSelectedVideoFileName] = useState("");
@@ -106,6 +107,7 @@ function ServicesScreen({
   const videoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (nativeMax) return;
     let active = true;
     fetchPinterestServiceInfo()
       .then((info) => {
@@ -120,7 +122,7 @@ function ServicesScreen({
     return () => {
       active = false;
     };
-  }, []);
+  }, [nativeMax]);
 
   const send = () => {
     const value = message.trim();
@@ -138,26 +140,27 @@ function ServicesScreen({
   const services = [
     { title: "Оживить", description: "Image-to-video", icon: Film, tab: "video" as AppTab },
     { title: "Изменить", description: "Edit-модели", icon: ImageIcon, tab: "photo" as AppTab },
-    { title: "Музыка", description: "Suno генерация", icon: Music2, tab: (lilac ? "music" : "services") as AppTab },
-    { title: "Avatar", description: "Фото и аудио", icon: Headphones, tab: "video" as AppTab },
+    { title: "Музыка", legacyOnly: true, description: "Suno генерация", icon: Music2, tab: (lilac ? "music" : "services") as AppTab },
+    { title: "Avatar", legacyOnly: true, description: "Фото и аудио", icon: Headphones, tab: "video" as AppTab },
     { title: "Партнёры", description: "Рефералы", icon: Users, tab: "profile" as AppTab },
     { title: "Помощь", description: "Task ID и ошибки", icon: LifeBuoy, tab: (lilac ? "help" : "profile") as AppTab },
     {
       title: "Pinterest",
+      legacyOnly: true,
       description: pinterestService?.description || "Pinterest AI со своей внешностью",
       icon: Sparkles,
       pinterest: true,
       badge: "Новинка",
       price: pinterestPrice,
     },
-  ];
+  ].filter(service => !nativeMax || !service.legacyOnly);
 
   return (
     <div className="grid gap-3">
       <div className="flex items-center justify-between gap-2 px-0.5">
         <div>
           <div className="flex items-center gap-2"><h1 className="text-lg font-bold tracking-tight sm:text-xl">{copy.title}</h1><Badge variant="outline">AI</Badge></div>
-          <details className="apix-help"><summary>{copy.whatHere}</summary><p className="pb-2">{copy.whatHereText}</p></details>
+          <details className="apix-help"><summary>{copy.whatHere}</summary><p className="pb-2">{nativeMax ? "Фото, видео, помощник и анализ материалов." : copy.whatHereText}</p></details>
         </div>
       </div>
 
@@ -342,7 +345,7 @@ function ServicesScreen({
           </>}
         </section>
 
-        {!lilac && <MusicSunoPanel onBalanceOpen={onBalanceOpen} />}
+        {!nativeMax && !lilac && <MusicSunoPanel onBalanceOpen={onBalanceOpen} />}
       </div>
     </div>
   );
