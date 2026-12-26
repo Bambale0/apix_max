@@ -10,7 +10,7 @@ import json
 import uuid
 from typing import Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator, StrictInt
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, false, func, or_, select, true, update
 from .db import CatalogModel, GenerationJob, MediaObject, Store, User
 from .wallet import Wallet, validate_key, validate_amount, WalletConflict
 from .media import MediaStore, MediaError, MediaMissing, Output
@@ -119,8 +119,21 @@ class Provider(Protocol):
     def recover(self, *, request_key: str, actor_id: int, kind: Kind, payload: dict) -> ProviderOutcome: ...
 
 class GenerationService:
-    def __init__(self,store:Store,*,enabled:bool=False):
+    def __init__(self,store:Store,*,enabled:bool=False,route_scope=None):
         self.store=store; self.wallet=Wallet(store); self.media=MediaStore(store); self.enabled=enabled
+        # None retains the isolated service/test behavior. Every external
+        # worker must supply an explicit (key, kind, immutable route version)
+        # set; an empty set never claims or modifies any job.
+        self.route_scope=None if route_scope is None else frozenset(route_scope)
+        if self.route_scope is not None and (len(self.route_scope)>64 or any(not isinstance(x,tuple) or len(x)!=3 or any(not isinstance(v,str) or not 1<=len(v)<=128 for v in x) for x in self.route_scope)):
+            raise ValueError('Invalid worker route scope')
+
+    def _worker_scope(self):
+        if self.route_scope is None:return true()
+        if not self.route_scope:return false()
+        return or_(*(and_(GenerationJob.model_key==key,GenerationJob.kind==kind,
+            GenerationJob.payload['model'].as_string()==key,GenerationJob.payload['provider_route_version'].as_string()==version)
+            for key,kind,version in sorted(self.route_scope)))
 
     def _quote_in(self,s,user_id,kind,params,*,lock=False):
         if not self.enabled: raise GenerationDisabled('Генерация пока недоступна')
@@ -280,7 +293,7 @@ class GenerationService:
         with self.store.transaction() as s:
             # Lock the job before creating any result object; a competing poll
             # must not create duplicates or settle the wallet twice.
-            row=s.scalar(select(GenerationJob).where(GenerationJob.id==job_id).with_for_update())
+            row=s.scalar(select(GenerationJob).where(GenerationJob.id==job_id,self._worker_scope()).with_for_update())
             if row is None or row.status!=expected:return False
             state=outcome.state; result=None; task_id=None; error=None; completed=None
             if state=='accepted' and isinstance(outcome.task_id,str) and 0<len(outcome.task_id)<=256:
@@ -302,7 +315,7 @@ class GenerationService:
             if task_id is not None:
                 values['provider_task_id']=task_id; values['poll_after']=datetime.now(timezone.utc)
             elif status=='unknown':values['poll_after']=datetime.now(timezone.utc)
-            changed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status==expected).values(**values).returning(GenerationJob.id))
+            changed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status==expected,self._worker_scope()).values(**values).returning(GenerationJob.id))
             if changed is None:return False
             if status=='done' and row.kind in ('image','video','music'):
                 row.result={'media_ids':[self.media.create_in(s,row.user_id,'result',x).id for x in outcome.media]}
@@ -313,11 +326,11 @@ class GenerationService:
     def run_once(self,provider:Provider):
         if not self.enabled: return False
         with self.store.transaction() as s:
-            row=s.scalar(select(GenerationJob).where(GenerationJob.status=='pending').order_by(GenerationJob.id).limit(1))
+            row=s.scalar(select(GenerationJob).where(GenerationJob.status=='pending',self._worker_scope()).order_by(GenerationJob.id).limit(1))
             if row is None:return False
             job_id=row.id; actor_id=row.user_id; kind=row.kind; payload=row.payload
             operation_id=row.provider_client_id or str(uuid.uuid4())
-            claimed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status=='pending').values(status='submitting',claimed_at=datetime.now(timezone.utc),provider_client_id=operation_id).returning(GenerationJob.id))
+            claimed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status=='pending',self._worker_scope()).values(status='submitting',claimed_at=datetime.now(timezone.utc),provider_client_id=operation_id).returning(GenerationJob.id))
             if claimed is None: return False
         # The durable claim commits before external submit; an interrupted
         # submitting job is never automatically selected again.
@@ -326,23 +339,24 @@ class GenerationService:
         self._settle(job_id,'submitting',outcome)
         return True
 
-    def mark_stale_submissions(self, now=None):
+    def mark_stale_submissions(self, now=None, *, stale_after=timedelta(minutes=2)):
         """Never requeue a crash-interrupted submit; keep the held funds."""
         now=now or datetime.now(timezone.utc)
+        if not timedelta(minutes=2)<=stale_after<=timedelta(hours=4):raise ValueError('Invalid stale submission lease')
         with self.store.transaction() as s:
-            changed=s.scalars(update(GenerationJob).where(GenerationJob.status=='submitting',
-                GenerationJob.claimed_at<=now-timedelta(minutes=2)).values(status='unknown',error_code='submission_interrupted',poll_after=now).returning(GenerationJob.id)).all()
+            changed=s.scalars(update(GenerationJob).where(GenerationJob.status=='submitting',self._worker_scope(),
+                GenerationJob.claimed_at<=now-stale_after).values(status='unknown',error_code='submission_interrupted',poll_after=now).returning(GenerationJob.id)).all()
             return len(changed)
 
     def poll_once(self,provider:Provider,*,now=None):
         if not self.enabled:return False
         now=now or datetime.now(timezone.utc)
         with self.store.transaction() as s:
-            row=s.scalar(select(GenerationJob).where(GenerationJob.status=='processing',GenerationJob.provider_task_id.is_not(None),
+            row=s.scalar(select(GenerationJob).where(GenerationJob.status=='processing',self._worker_scope(),GenerationJob.provider_task_id.is_not(None),
                 GenerationJob.poll_after<=now).order_by(GenerationJob.poll_after,GenerationJob.id).limit(1))
             if row is None:return False
             job_id=row.id; task_id=row.provider_task_id; operation_id=row.provider_client_id; actor_id=row.user_id;payload=row.payload
-            changed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status=='processing',GenerationJob.poll_after<=now)
+            changed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status=='processing',self._worker_scope(),GenerationJob.poll_after<=now)
                 .values(poll_after=now+timedelta(seconds=10)).returning(GenerationJob.id).execution_options(synchronize_session=False))
             if changed is None:return False
         # A read-only poll timeout retains processing rather than losing the
@@ -360,11 +374,11 @@ class GenerationService:
         if not self.enabled:return False
         now=now or datetime.now(timezone.utc)
         with self.store.transaction() as s:
-            row=s.scalar(select(GenerationJob).where(GenerationJob.status=='unknown',GenerationJob.provider_client_id.is_not(None),
+            row=s.scalar(select(GenerationJob).where(GenerationJob.status=='unknown',self._worker_scope(),GenerationJob.provider_client_id.is_not(None),
               or_(GenerationJob.poll_after.is_(None),GenerationJob.poll_after<=now)).order_by(GenerationJob.poll_after,GenerationJob.id).limit(1))
             if row is None:return False
             job_id=row.id; operation_id=row.provider_client_id; actor_id=row.user_id; kind=row.kind; payload=row.payload
-            changed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status=='unknown',
+            changed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status=='unknown',self._worker_scope(),
                 or_(GenerationJob.poll_after.is_(None),GenerationJob.poll_after<=now)).values(poll_after=now+timedelta(seconds=30))
                 .returning(GenerationJob.id).execution_options(synchronize_session=False))
             if changed is None:return False

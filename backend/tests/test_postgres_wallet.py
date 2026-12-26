@@ -544,3 +544,36 @@ def test_pg_first_touch_risk_burst_serializes_and_preserves_lineage(monkeypatch)
     new=referred(store,parent)
     with store.transaction() as s:assert s.get(ReferralLineage,new).l1_id==parent
     store.engine.dispose()
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_scoped_generation_worker_claims_once_without_taking_other_versions(monkeypatch):
+    from sqlalchemy import select
+    from apix_max.db import CatalogModel,GenerationJob,WalletReservation
+    from apix_max.generation import GenerationService,GenerationInput,SubmitInput,ProviderOutcome
+    from apix_max.generation_worker import cycle_once
+    from apix_max.media import Output
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'));cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'));command.upgrade(cfg,'head')
+    store=Store(URL);key='pg-scope-'+uuid.uuid4().hex;version='synthetic:v1';wallet=Wallet(store);svc=GenerationService(store,enabled=True)
+    with store.transaction() as s:
+        uid=store.get_or_create(s,Identity(uuid.uuid4().int%(2**62)+1,'QA','',None,'ru')).id
+        s.add(CatalogModel(key=key,kind='image',enabled=True,revision=1,contract={'display_name':'Synthetic','credits_minor':100,'generation':{'verified':True,'modes':['text'],'counts':[1],'max_prompt':1000,'max_refs':0,'reference_kinds':[],'pricing':'fixed','provider_route_version':version}}))
+    wallet.credit(uid,'initial',200);p=GenerationInput(model=key,prompt='synthetic');q=svc.quote(uid,'image',p)
+    older=svc.submit(uid,'image',SubmitInput(**p.model_dump(),request_key='old',quote_revision=q.revision,quoted_minor=q.cost_minor))['id']
+    newer=svc.submit(uid,'image',SubmitInput(**p.model_dump(),request_key='new',quote_revision=q.revision,quoted_minor=q.cost_minor))['id']
+    with store.transaction() as s:
+        row=s.get(GenerationJob,older);row.payload={**row.payload,'provider_route_version':'synthetic:old'}
+    calls=[]
+    class Mock:
+        def submit(self,**params):
+            calls.append(params['request_key']);return ProviderOutcome('done',media=(Output(b'synthetic','original.png','image/png'),))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results=list(pool.map(lambda _:cycle_once(store,Mock(),{(key,'image',version)},dispatch=True)['submitted'],range(8)))
+    assert results.count(True)==1 and len(calls)==1
+    with store.transaction() as s:
+        assert s.get(GenerationJob,older).status=='pending' and s.get(GenerationJob,newer).status=='done'
+        states=s.scalars(select(WalletReservation.status).where(WalletReservation.user_id==uid)).all();assert sorted(states)==['captured','held']
+        # The synthetic old version is never handed to a later unscoped test.
+        row=s.get(GenerationJob,older);row.status='unknown'
+    store.engine.dispose()
