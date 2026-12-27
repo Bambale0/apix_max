@@ -22,8 +22,23 @@ export interface PreviewDraft {
   audio: boolean;
   /** Actor-scoped in-memory only. Never serialized or submitted. */
   localPhotos?: File[];
+  localMedia?: LocalMedia[];
 }
 
+type MediaKind="image"|"video"|"audio";
+type LocalMedia={kind:MediaKind;file:File};
+const mediaKinds:MediaKind[]=["image","video","audio"];
+const markerKind:Record<MediaKind,string>={image:"Image",video:"Video",audio:"Audio"};
+const fileLabel:Record<MediaKind,string>={image:"фото",video:"видео",audio:"аудио"};
+function mediaLimit(model:TestModelPreview,kind:MediaKind) {
+  return model.reference_kinds.includes(kind)?Math.min(model.max_refs,model.reference_limits[kind]??model.max_refs):0;
+}
+function mediaCompatible(model:TestModelPreview,media:LocalMedia[]) {
+  return media.length<=model.max_refs&&mediaKinds.every(k=>media.filter(x=>x.kind===k).length<=mediaLimit(model,k));
+}
+function mediaMode(model:TestModelPreview,media:LocalMedia[]) {
+  return (["video","image","audio"] as MediaKind[]).find(k=>media.some(x=>x.kind===k)&&model.modes.includes(k))??(media.some(x=>x.kind==="audio")&&model.audio_requires_visual&&model.modes.includes("image")?"image":undefined);
+}
 const modes: Record<string,string> = {text:"Текст", image:"Фото", video:"Видео", audio:"Аудио"};
 const refs: Record<string,string> = {image:"Фото",video:"Видео",audio:"Аудио",file:"Файлы"};
 function first<T>(value:T|undefined, options:T[], fallback:T):T {
@@ -37,7 +52,8 @@ function qualities(model:TestModelPreview,mode:string) {
 }
 export function normalizePreview(model:TestModelPreview, previous?:Partial<PreviewDraft>):PreviewDraft {
   const localPhotos=model.kind==="image"?previous?.localPhotos??[]:[];
-  const mode=localPhotos.length>0&&model.modes.includes("image")? "image":first(previous?.mode,model.modes,"text");
+  const localMedia=model.kind==="video"?previous?.localMedia??[]:[];
+  const mode=localPhotos.length>0&&model.modes.includes("image")? "image":mediaMode(model,localMedia)??first(previous?.mode,model.modes,"text");
   return {
     model:model.key,mode,prompt:previous?.prompt??"",
     aspectRatio:first(previous?.aspectRatio,ratios(model,mode),""),
@@ -45,7 +61,7 @@ export function normalizePreview(model:TestModelPreview, previous?:Partial<Previ
     resolution:first(previous?.resolution,model.resolutions,""),
     duration:first(previous?.duration,model.durations,0),
     count:first(previous?.count,model.counts,1),audio:model.generate_audio_option ? previous?.audio??true : true,
-    ...(localPhotos.length?{localPhotos}:{}),
+    ...(localPhotos.length?{localPhotos}:{}),...(localMedia.length?{localMedia}:{}),
   };
 }
 function Group({label,children,className}:{label:string;children:ReactNode;className?:string}) {
@@ -70,6 +86,15 @@ function LocalPhoto({file,index,onRemove}:{file:File;index:number;onRemove:()=>v
   </div>;
 }
 
+function LocalVideoReference({item,label,onRemove}:{item:LocalMedia;label:string;onRemove:()=>void}) {
+  const [url,setUrl]=useState("");
+  useEffect(()=>{const next=URL.createObjectURL(item.file);setUrl(next);return ()=>URL.revokeObjectURL(next);},[item.file]);
+  return <div className="relative min-w-0 overflow-hidden rounded-lg border bg-card/60 p-1">
+    {url&&(item.kind==="image"?<img src={url} alt={label} className="aspect-square w-full object-cover"/>:item.kind==="video"?<video src={url} aria-label={label} controls playsInline muted preload="metadata" className="aspect-video w-full rounded"/>:<audio src={url} aria-label={label} controls preload="metadata" className="w-full"/> )}
+    <div className="flex items-center justify-between gap-1"><span className="text-xs">{label} · локально</span><button type="button" className="apix-focus-ring rounded-full bg-background/90 p-1" aria-label={`Удалить ${label}`} onClick={onRemove}><X className="size-4"/></button></div>
+  </div>;
+}
+
 export function ModelPreviewScreen({kind,models,draft,onChange}:{kind:"image"|"video";models:TestModelPreview[];draft?:PreviewDraft;onChange:(draft:PreviewDraft)=>void}) {
   const [localNotice,setLocalNotice]=useState("");
   const model=models.find(m=>m.key===draft?.model)??models[0];
@@ -78,17 +103,37 @@ export function ModelPreviewScreen({kind,models,draft,onChange}:{kind:"image"|"v
   const value=normalizePreview(model,draft),more=value.prompt.length>model.max_prompt;
   const set=(patch:Partial<PreviewDraft>)=>onChange(normalizePreview(model,{...value,...patch}));
   const photos=value.localPhotos??[];
+  const media=value.localMedia??[];
+  const parkedMedia=!mediaCompatible(model,media);
   const photoLimit=model.kind==="image"&&model.modes.includes("image")&&model.reference_kinds.includes("image")?Math.min(model.max_refs,model.reference_limits.image??model.max_refs):0;
   const parked=photos.length>photoLimit;
   const selectModel=(next:TestModelPreview)=>{
     const limit=next.modes.includes("image")&&next.reference_kinds.includes("image")?Math.min(next.max_refs,next.reference_limits.image??next.max_refs):0;
     if(kind==="image"&&photos.length>limit){setLocalNotice("У выбранной модели меньше слотов. Уберите лишние локальные фото; исходный черновик сохранён.");return;}
+    if(kind==="video"&&!mediaCompatible(next,media)){setLocalNotice("Типы или число референсов не подходят новой модели. Материалы и промпт сохранены.");return;}
     setLocalNotice("");onChange(normalizePreview(next,value));
   };
   const addLocal=(files:File[])=>{
     if(!files.length)return;
     if(photos.length+files.length>photoLimit){setLocalNotice("Превышен лимит референсов; ни одно фото не удалено.");return;}
     setLocalNotice("");set({localPhotos:[...photos,...files],mode:"image"});
+  };
+  const addMedia=(kind:MediaKind,files:File[])=>{
+    if(!files.length)return;
+    const next=[...media,...files.map(file=>({kind,file}))];
+    if(!mediaCompatible(model,next)){setLocalNotice("Превышен лимит референсов; ни один материал не удалён.");return;}
+    setLocalNotice("");set({localMedia:next});
+  };
+  const removeMedia=(remove:(item:LocalMedia,index:number)=>boolean)=>{
+    const remaining=media.filter((item,index)=>!remove(item,index));
+    for(const k of mediaKinds){
+      const original=media.filter(x=>x.kind===k),kept=remaining.filter(x=>x.kind===k);
+      const changedAt=original.findIndex((x,i)=>x!==kept[i])+1;
+      if(changedAt>0&&Array.from(value.prompt.matchAll(/(?:^|[^\w@])@?(image|video|audio)[ _]*([1-9][0-9]*)(?!\w)/gi)).some(m=>m[1].toLowerCase()===k&&Number(m[2])>=changedAt)){
+        setLocalNotice("Сначала уберите из промпта ярлыки удаляемых или перенумерованных референсов.");return;
+      }
+    }
+    setLocalNotice("");set({localMedia:remaining});
   };
   const ratioOptions=ratios(model,value.mode),qualityOptions=qualities(model,value.mode);
   const durationIndex=Math.max(0,model.durations.indexOf(value.duration));
@@ -108,7 +153,7 @@ export function ModelPreviewScreen({kind,models,draft,onChange}:{kind:"image"|"v
             {models.map(m=><option key={m.key} value={m.key}>{m.display_name}</option>)}
           </Select>
         </label>
-        <Group label="Режим" className="creation-modes">{model.modes.map(mode=><button type="button" key={mode} aria-label={modes[mode]??mode} aria-pressed={value.mode===mode} className="creation-mode apix-focus-ring" onClick={()=>{if(kind==="image"&&mode==="text"&&photos.length){setLocalNotice("Сначала уберите локальные фото, чтобы перейти к текстовому режиму.");return;}setLocalNotice("");set({mode});}}>
+        <Group label="Режим" className="creation-modes">{model.modes.map(mode=><button type="button" key={mode} aria-label={modes[mode]??mode} aria-pressed={value.mode===mode} className="creation-mode apix-focus-ring" onClick={()=>{if(kind==="image"&&mode==="text"&&photos.length){setLocalNotice("Сначала уберите локальные фото, чтобы перейти к текстовому режиму.");return;}if(kind==="video"&&media.length&&mode!==mediaMode(model,media)){setLocalNotice("Материалы определяют текущий режим. Сначала уберите несовместимые референсы.");return;}setLocalNotice("");set({mode});}}>
           <span className="creation-mode-art"><CreationModeGlyph mode={mode}/></span><span className="creation-mode-copy"><strong>{modes[mode]??mode}</strong><small>{creationModeHint(mode)}</small></span>{value.mode===mode&&<Check className="creation-mode-check" aria-hidden="true"/>}
         </button>)}</Group>
         <label className="creation-prompt-field grid min-w-0 gap-1 text-xs font-medium">Промпт
@@ -116,9 +161,26 @@ export function ModelPreviewScreen({kind,models,draft,onChange}:{kind:"image"|"v
           <span className="text-[10px] text-muted-foreground">{value.prompt.length.toLocaleString("ru-RU")} / {model.max_prompt.toLocaleString("ru-RU")}</span>
           {more&&<span role="alert">Промпт длиннее лимита новой модели. Текст сохранён.</span>}
         </label>
-        {kind==="video"&&value.mode!=="text"&&model.max_refs>0&&<div className="grid gap-2"><p className="text-xs font-medium">Референсы (до {model.max_refs})</p>
-          <div className="flex flex-wrap gap-1.5">{model.reference_kinds.map(k=><Badge key={k} variant="outline">{refs[k]??k}: до {model.reference_limits[k]??model.max_refs}</Badge>)}</div>
-          <Button type="button" variant="outline" disabled><Upload/>Добавить материалы (тест)</Button><p className="text-[10px] text-muted-foreground">Файлы не отправляются на сервер.</p>
+        {kind==="video"&&(model.max_refs>0||media.length>0)&&<div className="grid gap-2">
+          <div className="flex items-center justify-between gap-2"><p className="text-xs font-medium">Референсы (локально) · {media.length}/{model.max_refs}</p>
+          {media.length>0&&<Button variant="ghost" size="sm" onClick={()=>removeMedia(()=>true)}>Очистить материалы</Button>}</div>
+          {mediaKinds.map(k=>{
+            const selected=media.map((item,index)=>({item,index})).filter(x=>x.item.kind===k);
+            const limit=mediaLimit(model,k);
+            if(!limit&&!selected.length)return null;
+            return <div key={k} className="grid gap-1.5">
+              <div className="flex items-center justify-between gap-1"><Badge variant="outline">{refs[k]}: {selected.length}/{limit}</Badge>
+                {k==="audio"&&selected.length>0&&<Button variant="ghost" size="sm" onClick={()=>removeMedia(item=>item.kind==="audio")}>Обнулить аудиореференсы</Button>}</div>
+              {selected.length>0&&<div className={cn("grid gap-2",k==="image"?"grid-cols-3":"grid-cols-1")}>{selected.map(({item,index},n)=><LocalVideoReference key={index} item={item} label={`@${markerKind[k]} ${n+1}`} onRemove={()=>removeMedia((_,i)=>i===index)}/>)}</div>}
+              {limit>0&&<label className="apix-focus-ring relative flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed p-2 text-xs font-medium focus-within:ring-2 focus-within:ring-primary"><Upload className="size-4"/>Добавить {fileLabel[k]} (локально)
+                <input type="file" aria-label={`Добавить ${fileLabel[k]} (локально)`} accept={k+"/*"} multiple className="absolute inset-0 w-full cursor-pointer opacity-0" onChange={event=>{addMedia(k,Array.from(event.target.files??[]));event.target.value="";}}/>
+              </label>}
+            </div>;
+          })}
+          {parkedMedia&&<p role="alert" className="text-xs">Материалы сохранены локально, но новая модель не поддерживает все типы или слоты.</p>}
+          {model.audio_requires_visual&&media.some(x=>x.kind==="audio")&&!media.some(x=>x.kind==="image"||x.kind==="video")&&<p role="alert" className="text-xs">Для аудио нужен визуальный референс.</p>}
+          {model.key.startsWith("kling-4")&&<p className="text-xs text-muted-foreground">Отдельные первый/последний кадры, персонажи и голоса не подтверждены этим маршрутом.</p>}
+          <p className="text-[10px] text-muted-foreground">Файлы остаются в текущей MAX-сессии; ярлыки показаны как в боте. Длительность и провайдер не проверялись. Отправка закрыта.</p>
         </div>}
         {kind==="image"&&(photoLimit>0||photos.length>0)&&<div className="grid gap-2">
           <div className="flex items-center justify-between gap-2"><p className="text-xs font-medium">Референсы (локально) · {photos.length}/{photoLimit}</p>{photos.length>0&&<Button variant="ghost" size="sm" onClick={()=>{setLocalNotice("");set({localPhotos:[]});}}>Очистить фото</Button>}</div>

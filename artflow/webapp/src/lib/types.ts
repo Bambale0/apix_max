@@ -46,6 +46,7 @@ export interface TestModelPreview {
   reference_kinds: string[];
   reference_limits: Record<string,number>;
   generate_audio_option: boolean;
+  audio_requires_visual?: boolean;
   fixed_bundle_outputs: number | null;
 }
 

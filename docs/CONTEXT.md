@@ -249,3 +249,5 @@ local Chromium launcher is installed without its binary, so CI must run them.
 - Native media card parity: dedicated test poller, revocable feed/trend aliases and owner-only results, official reviewed MAX upload hosts, bounded unchanged bytes, ordered attachments, exact Mini App fallback, no paid call. See MAX-UX-PARITY.md.
 
 - Model-first photo parity: source-order model picker, direct editable controls and quick Nano Banana switcher; explicit test reference slots on bot and local in-memory photo selection in Mini App; preserve prompt/parameters across switching and analysis return, no quote/upload/admission.
+
+- Task-first video parity: exact Neironych controls for all 13 video IDs, direct HappyWan settings/long prompt, typed numbered test slots and protected audio reset, local image/video/audio Mini App preview, no paid admission. Unsupported source routes remain closed.

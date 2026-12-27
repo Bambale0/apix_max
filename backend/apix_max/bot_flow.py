@@ -260,6 +260,9 @@ class BotFlow:
         if d.get('photo_editor'):
             from .photo_editor import render
             return render(self,None,d,credits,notice)
+        if d.get('video_editor'):
+            from .video_editor import render
+            return render(self,None,d,credits,notice)
         if step=='pinterest':return self._render_pinterest(d,notice)
         if step=='cashout':return self._cash_view(d,credits,notice)
         if step=='payment':return body(prefix+'Пополнение: откройте актуальный счёт кнопкой.',[[button('Баланс','apix:menu:balance')],[self._control(d,'pay_exit','Назад')]],self.username)
@@ -327,6 +330,9 @@ class BotFlow:
         if d:return d,self._render(d,credits,'У вас уже есть черновик. Завершите или отмените его.')
         if kind=='image' and self.model_preview_enabled:
             from .photo_editor import start
+            return start(self,s,credits)
+        if kind=='video' and self.model_preview_enabled:
+            from .video_editor import start
             return start(self,s,credits)
         active=self._selectable(s,kind)
         if analysis_mode:active=[(row,spec) for row,spec in active if analysis_mode in spec.modes]
@@ -671,11 +677,17 @@ class BotFlow:
         if d.get('preview') and d.get('kind')=='image' and not d.get('photo_editor'):
             from .photo_editor import upgrade
             d=upgrade(self,s,d)
-        if d and d.get('input_mode','text')!='text' and not d.get('photo_editor'):d=self._summary(s,user,d)
+        if d.get('preview') and d.get('kind')=='video' and not d.get('video_editor'):
+            from .video_editor import upgrade
+            d=upgrade(self,s,d)
+        if d and d.get('input_mode','text')!='text' and not (d.get('photo_editor') or d.get('video_editor')):d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
         if d.get('photo_editor') and (name in ('text','/prompt','/quote','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:")):
             from .photo_editor import handle as photo_handle
             return photo_handle(self,s,user,d,event)
+        if d.get('video_editor') and (name in ('text','/prompt','/quote','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:") ) :
+            from .video_editor import handle as video_handle
+            return video_handle(self,s,user,d,event)
         if d.get('step')=='payment':return self._pay_handle(s,user,event,d)
         if d.get('step')=='cashout':return self._cash_handle(s,user,event,d)
         if d.get('step')=='pinterest' and (name in ('text','/prompt','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:")):
