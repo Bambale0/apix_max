@@ -18,7 +18,7 @@ from .bot import parse_command
 from .db import Store
 from .worker import MAX_API, drain_once
 from .card_preview import UPLOAD_HOSTS
-from .max_results import MaxResultTransport
+from .max_results import MaxResultTransport, materialize_once, drain_result_once
 from .max_media import MaxMediaTransport, import_once
 from .preview_reference import download_hosts
 
@@ -94,7 +94,7 @@ def bounded_json(client, method, url, *, limit, **kwargs):
 class TestPoller:
     __test__ = False
 
-    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False, reference_worker=None):
+    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False, reference_worker=None, preprod_results=False):
         if local_api not in (LOCAL_API, 'http://127.0.0.1:8000'):
             raise ValueError('Local webhook must use the dedicated service or loopback')
         self.settings, self.store, self.client, self.cursor = settings, store, client, cursor
@@ -103,6 +103,8 @@ class TestPoller:
         self.marker = read_marker(cursor)
         self.reference_worker=reference_worker
         self.reference_future=None
+        self.preprod_results=preprod_results
+        self.result_future=None
         self.card_preview_transport = MaxResultTransport(client,settings.bot_token,upload_hosts=UPLOAD_HOSTS,enabled=True) if card_previews else None
 
     def import_reference(self):
@@ -114,6 +116,12 @@ class TestPoller:
                 if result=='idle':break
                 states.append(result)
             return ",".join(states) if states else "idle"
+
+    def deliver_results(self):
+        with httpx.Client(timeout=httpx.Timeout(30,connect=5),trust_env=False,follow_redirects=False,verify=os.environ.get('SSL_CERT_FILE') or True) as client:
+            hosts={'image':('iu.oneme.ru',),'video':('omub.okcdn.ru',),'audio':('omu.okcdn.ru',),'file':('fu.oneme.ru',)}
+            transport=MaxResultTransport(client,self.settings.bot_token,upload_hosts=hosts,enabled=True)
+            return (materialize_once(self.store,enabled=True),drain_result_once(self.store,transport,enabled=True))
 
     def ready(self):
         info = bounded_json(self.client, 'GET', MAX_API+'/me', limit=65536, headers=self.auth)
@@ -174,6 +182,13 @@ class TestPoller:
                     if status!='idle': print('Reference import state',status,flush=True)
                 except Exception as error: print('Reference import held:',type(error).__name__,flush=True)
             self.reference_future=self.reference_worker.submit(self.import_reference)
+        if self.preprod_results and self.reference_worker and (self.result_future is None or self.result_future.done()):
+            if self.result_future is not None:
+                try:
+                    status=self.result_future.result()
+                    if status!=('idle','idle'):print('Result delivery state',status,flush=True)
+                except Exception as error:print('Result delivery held:',type(error).__name__,flush=True)
+            self.result_future=self.reference_worker.submit(self.deliver_results)
 
 
 def main():
@@ -188,11 +203,11 @@ def main():
     cursor = Path(os.environ.get('MAX_TEST_CURSOR', '/data/poll-marker.json'))
     if not cursor.is_absolute() or not cursor.parent.is_dir():
         raise ValueError('Dedicated persistent cursor directory required')
-    with exclusive_cursor(cursor), ThreadPoolExecutor(max_workers=1) as reference_worker, httpx.Client(timeout=httpx.Timeout(40, connect=5), follow_redirects=False, trust_env=False, verify=os.environ.get('SSL_CERT_FILE') or True) as client:
+    with exclusive_cursor(cursor), ThreadPoolExecutor(max_workers=2) as reference_worker, httpx.Client(timeout=httpx.Timeout(40, connect=5), follow_redirects=False, trust_env=False, verify=os.environ.get('SSL_CERT_FILE') or True) as client:
         from .model_policy import NeironychOnly
         store=Store(settings.database_url);store.model_policy=NeironychOnly()
         poller = TestPoller(settings, store, client, cursor,
-                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True,reference_worker=reference_worker)
+                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True,reference_worker=reference_worker,preprod_results=os.environ.get("MAX_DEDICATED_PREPROD")=="1")
         last_check = None
         while True:
             try:

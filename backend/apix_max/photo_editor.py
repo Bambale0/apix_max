@@ -15,7 +15,7 @@ MODE={'text':'По описанию','image':'По фото'}
 
 def models(bot,s):
     ranks={key:i for i,key in enumerate(ORDER)}
-    return sorted(bot._selectable(s,'image'),key=lambda pair:(ranks.get(pair[0].key,len(ranks)),pair[0].label.lower(),pair[0].key))
+    return sorted(bot._selectable(s,'image'),key=lambda pair:(ranks.get(pair[0].key,len(ranks)),bot._label(pair[0]).lower(),pair[0].key))
 
 def match(bot,s,key):
     return next(((row,spec) for row,spec in models(bot,s) if row.key==key),None)
@@ -55,20 +55,20 @@ def _configure(bot,s,d,key,*,fast=False,requested_mode=None,refs=None,step='phot
             default='1:1' if field=='aspect_ratio' and '1:1' in values else 1 if field=='count' and 1 in values else values[0]
             selected_params[field]=prev if type(prev) is type(values[0]) and prev in values else default
         if field in old and old[field]!=selected_params.get(field):changed.append(FIELDS[field].split(' ',1)[1])
-    state=bot._rotate(d,step=step,photo_editor=True,preview=True,kind='image',model=row.key,label=bot._label(row),
+    state=bot._rotate(d,step=step,photo_editor=True,preview=bot.model_preview_enabled,kind='image',model=row.key,label=bot._label(row),
         input_mode=mode,params=selected_params,prompt=prompt,planned_refs=slots,max_prompt=spec.max_prompt,
         fast=fast,quote=None,draft_id=d.get('draft_id') or str(uuid4()),replace_prompt=False)
     state.pop('field',None);state.pop('field_choices',None);state.pop('models',None);state.pop('page',None);state.pop('more',None)
     return state,('Несовместимые параметры обновлены: '+', '.join(changed)+'.') if changed else ''
 
 def start(bot,s,credits):
-    d=bot._state('photo_models',kind='image',preview=True,photo_editor=True,prompt='',planned_refs=0,params={})
+    d=bot._state('photo_models',kind='image',preview=bot.model_preview_enabled,photo_editor=True,prompt='',planned_refs=0,params={})
     return d,render(bot,s,d,credits)
 
 def upgrade(bot,s,d):
     """Existing test drafts from the wizard become a composer without losing text."""
     if d.get('step')=='model' and not d.get('model'):
-        return bot._state('photo_models',kind='image',photo_editor=True,preview=True,prompt='',planned_refs=0,params={})
+        return bot._state('photo_models',kind='image',photo_editor=True,preview=bot.model_preview_enabled,prompt='',planned_refs=0,params={})
     if not d.get('model'):return d
     prior={**d,'input_mode':'image' if d.get('input_mode')=='reference' else d.get('input_mode'),'planned_refs':0}
     new,_=_configure(bot,s,prior,d['model'])
@@ -85,20 +85,20 @@ def _rows(items,n):
 def render(bot,s,d,credits,notice=''):
     from .bot_flow import body,home_balance
     control=lambda action,label:bot._control(d,action,label)
-    prefix=(notice+'\n\n' if notice else '')+(('🧪 Тестовый режим: файлы и настройки доступны, запуск закрыт.' if bot.preview_reference_hosts else '🧪 Тестовый режим: настройки доступны, файлы и запуск закрыты.')+'\n\n')
+    prefix=(notice+'\n\n' if notice else '')+('🧪 Предпрод: реальные генерации и списания только после подтверждения.\n\n' if bot.native_paid_enabled else (('🧪 Тестовый режим: файлы и настройки доступны, запуск закрыт.' if bot.preview_reference_hosts else '🧪 Тестовый режим: настройки доступны, файлы и запуск закрыты.')+'\n\n'))
     step=d['step']
     if step=='photo_models':
         rows=[[control('photo_model:'+row.key,bot._label(row))] for row,_ in models(bot,s)]
         rows.append([control('photo_fast','🍌 nana banano · быстрый режим')])
         rows.append([control('photo_back','← К задаче' if d.get('model') else '🏠 Главное меню')])
-        return body(prefix+f'🖼 Создание фото\n💋 Баланс: {home_balance(credits)}\n\nШаг 1. Выберите модель.\nПосле выбора откроется экран задачи с промптом, референсами и параметрами. Стоимость не установлена в тесте.',rows,bot.username,append_app=False)
+        return body(prefix+f'🖼 Создание фото\n💋 Баланс: {home_balance(credits)}\n\nШаг 1. Выберите модель.\nПосле выбора откроется экран задачи с промптом, референсами и параметрами. Стоимость будет показана перед запуском.',rows,bot.username,append_app=False)
     pair=match(bot,s,d.get('model'))
     if not pair:return body(prefix+'Модель недоступна.',[[control('photo_models','🧠 Сменить модель')],[control('cancel','Отменить черновик')]],bot.username)
     row,spec=pair
     params=d['params'];mode=d['input_mode'];slots=d['planned_refs'];limit=ref_limit(spec)
     if step=='photo_options':
         field=d['field'];values=choices(spec,field,mode,slots)
-        text=prefix+row.label+' · '+FIELDS[field]
+        text=prefix+bot._label(row)+' · '+FIELDS[field]
         buttons=[control('photo_set:'+field+':'+str(i),('✅ ' if params.get(field)==v else '')+_label(field,v)) for i,v in enumerate(values)]
         return body(text,_rows(buttons,3 if field=='aspect_ratio' else 2)+[[control('photo_back','← Назад')]],bot.username,append_app=False)
     if step=='photo_refs':
@@ -106,17 +106,17 @@ def render(bot,s,d,credits,notice=''):
             rows=[[control('photo_ref_status','Проверить файлы')]]
             if slots:rows.append([control('photo_ref_remove','➖ Убрать последнее фото'),control('photo_ref_clear','Очистить референсы')])
             rows.append([control('photo_back','← Назад')])
-            return body(prefix+f'📎 Референсы · {row.label}\nФото: {slots}/{limit} · загружено: {d.get("ref_ready",0)}\n'+d.get('media_summary','Пока нет референсов.')+'\nПришлите фото в чат.',rows,bot.username,append_app=False)
+            return body(prefix+f'📎 Референсы · {bot._label(row)}\nФото: {slots}/{limit} · загружено: {d.get("ref_ready",0)}\n'+d.get('media_summary','Пока нет референсов.')+'\nПришлите фото в чат.',rows,bot.username,append_app=False)
         rows=[]
         if limit:
             if slots<limit:rows.append([control('photo_ref_add','➕ Добавить тестовый слот')])
             if slots:rows.append([control('photo_ref_remove','➖ Убрать последний слот'),control('photo_ref_clear','Очистить слоты')])
         rows.append([control('photo_back','← Назад')])
-        return body(prefix+f'📎 Референсы · {row.label}\nТестовые слоты: {slots}/{limit}\nФайлов загружено: 0. Слоты нужны только для проверки настройки. Фото, ссылки и токены не сохраняются.'+
+        return body(prefix+f'📎 Референсы · {bot._label(row)}\nТестовые слоты: {slots}/{limit}\nФайлов загружено: 0. Слоты нужны только для проверки настройки. Фото, ссылки и токены не сохраняются.'+
             ('\nМодель работает только по описанию.' if not limit else ''),rows,bot.username,append_app=False)
     if step=='photo_mode':
         rows=[[control('photo_mode_set:'+m,('✅ ' if m==mode else '')+MODE[m])] for m in spec.modes if m in MODE]
-        return body(prefix+row.label+' · Режим',rows+[[control('photo_back','← Назад')]],bot.username,append_app=False)
+        return body(prefix+bot._label(row)+' · Режим',rows+[[control('photo_back','← Назад')]],bot.username,append_app=False)
     prompt=d.get('prompt','')
     suffix=('\n'+prompt[:350]+('…' if len(prompt)>350 else '')) if prompt else ' — не задан'
     info=f'🎨 {bot._label(row)}\n\n📝 Отправьте описание. Можно несколькими сообщениями.\n'
@@ -141,7 +141,7 @@ def render(bot,s,d,credits,notice=''):
     if not d.get('fast'):rows.append([control('photo_fast','🍌 nana banano · быстрый режим')])
     rows.append([control('photo_replace','✏️ Изменить промпт'),control('photo_clear','Очистить промпт')])
     rows.append([control('photo_analysis:image','📸 Промпт по фото'),control('photo_analysis:video','🎬 Промпт по видео')])
-    rows.append([control('photo_check','Проверить настройки')])
+    rows.append([control('photo_check','Проверить цену' if bot.native_paid_enabled else 'Проверить настройки')])
     rows.append([control('photo_home','← Назад'),control('cancel','Отменить черновик')])
     return body(prefix+info,rows,bot.username,append_app=False)
 
@@ -240,6 +240,9 @@ def handle(bot,s,user,d,event):
             if not d.get('prompt','').strip():return rejected('Введите описание.')
             if mode=='image' and not slots:return rejected('Пришлите фото в чат.' if bot.preview_reference_hosts else 'Добавьте тестовый слот референса. Файлы не загружаются.')
             if bot.preview_reference_hosts and d.get('ref_ready',0)!=slots:return rejected('Дождитесь загрузки всех файлов или удалите непринятые.')
+            if bot.native_paid_enabled:
+                draft={**d,'step':'prompt','preview':False,'aspect_ratio_min_refs':spec.aspect_ratio_min_refs,'quote':None}
+                return bot._quote(s,user,draft)
             # Recompute using current contract and existing valid values, never a quote.
             state,notice=_configure(bot,s,d,row.key,fast=d.get('fast',False),requested_mode=mode,refs=slots,step='photo_review')
             return changed(state,notice)

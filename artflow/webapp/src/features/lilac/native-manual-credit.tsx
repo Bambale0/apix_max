@@ -10,8 +10,8 @@ type Pending={key:string;attempted:boolean};
 const REASONS={correction:"Корректировка",support:"Поддержка",promotional:"Промо",reversal:"Отмена ручного начисления"};
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 function parseAmount(value:string){const m=/^([+-]?)(\d{1,11})(?:[.,](\d{1,2}))?$/.exec(value.trim());if(!m)throw Error("Введите сумму с точностью до двух знаков.");const n=(Number(m[2])*100+Number((m[3]||"").padEnd(2,"0")))*(m[1]==="-"? -1:1);if(!Number.isSafeInteger(n)||!n||Math.abs(n)>1e12)throw Error("Недопустимая сумма.");return n;}
-export function NativeManualCredit({api,actor}:{api:MiniAppApi;actor:number}){
-  const [target,setTarget]=useState(""),[delta,setDelta]=useState(""),[reason,setReason]=useState("correction"),[intent,setIntent]=useState<Intent|null>(null),[pending,setPending]=useState<Pending|null>(null),[rows,setRows]=useState<Intent[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
+export function NativeManualCredit({api,actor,preprodOwnerId}:{api:MiniAppApi;actor:number;preprodOwnerId?:string}){
+  const [target,setTarget]=useState(preprodOwnerId||""),[delta,setDelta]=useState(""),[reason,setReason]=useState("correction"),[intent,setIntent]=useState<Intent|null>(null),[pending,setPending]=useState<Pending|null>(null),[rows,setRows]=useState<Intent[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[notice,setNotice]=useState("");
   const ref=useRef<Pending|null>(null),active=useRef(false),auth=useRef(""),controller=useRef<AbortController|null>(null),lock=useRef(false);
   const storageKey="apix:max:manual-credit:"+actor;
   const safe=()=>active.current&&readStudioActor()===actor&&!!auth.current&&auth.current===readMaxInitData();
@@ -49,10 +49,10 @@ export function NativeManualCredit({api,actor}:{api:MiniAppApi;actor:number}){
     if(v.status==="applied")setNotice("Корректировка учтена один раз. Не является оплатой.");
     await history(signal);
   });
-  const clear=()=>{if(ref.current?.attempted&&(!intent||intent.status==="prepared"))return;persist(null);setIntent(null);setTarget("");setDelta("");setReason("correction");setNotice("");setError("");};
-  return <div className="lilac-page"><header className="lilac-title"><p>Управление APIX MAX · тестовый контур</p><h1>Ручная корректировка кредитов</h1><span>Ручные кредиты не являются оплатой.</span></header>
+  const clear=()=>{if(ref.current?.attempted&&(!intent||intent.status==="prepared"))return;persist(null);setIntent(null);setTarget(preprodOwnerId||"");setDelta("");setReason("correction");setNotice("");setError("");};
+  return <div className="lilac-page"><header className="lilac-title"><p>Управление APIX MAX · тестовый контур</p><h1>Ручная корректировка кредитов</h1><span>Ручные кредиты не являются оплатой.{preprodOwnerId?" Реальная генерация расходует средства отдельного API-ключа.":""}</span></header>
     {!pending&&<section className="lilac-panel grid gap-2"><form onSubmit={e=>{e.preventDefault();preview();}} className="grid gap-2">
-      <label>Точный MAX ID<input aria-label="MAX ID получателя" inputMode="numeric" className="block rounded-lg border p-2 w-full bg-background" value={target} disabled={busy} onChange={e=>setTarget(e.target.value)}/></label>
+      <label>Точный MAX ID<input aria-label="MAX ID получателя" inputMode="numeric" className="block rounded-lg border p-2 w-full bg-background" value={target} disabled={busy||!!preprodOwnerId} onChange={e=>setTarget(e.target.value)}/></label>
       <label>Изменение кредитов (+ или −)<input aria-label="Сумма корректировки" inputMode="decimal" className="block rounded-lg border p-2 w-full bg-background" value={delta} disabled={busy} onChange={e=>setDelta(e.target.value)} placeholder="10 или -10"/></label>
       <label>Причина<select aria-label="Причина корректировки" className="block rounded-lg border p-2 w-full bg-background" value={reason} disabled={busy} onChange={e=>setReason(e.target.value)}>{Object.entries(REASONS).map(([v,label])=><option key={v} value={v}>{label}</option>)}</select></label>
       <Button type="submit" disabled={busy||!target.trim()||!delta.trim()}>Рассчитать корректировку</Button>

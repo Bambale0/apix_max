@@ -17,7 +17,7 @@ def models(bot,s,scenario=None):
     ranks={key:i for i,key in enumerate(ORDER)}
     rows=bot._selectable(s,'video')
     if scenario in SCENARIOS:rows=[(r,p) for r,p in rows if scenario in p.modes]
-    return sorted(rows,key=lambda pair:(ranks.get(pair[0].key,len(ranks)),pair[0].label.lower(),pair[0].key))
+    return sorted(rows,key=lambda pair:(ranks.get(pair[0].key,len(ranks)),bot._label(pair[0]).lower(),pair[0].key))
 
 def match(bot,s,key):
     return next(((r,p) for r,p in models(bot,s) if r.key==key),None)
@@ -68,19 +68,19 @@ def configure(bot,s,d,key,*,requested_mode=None,slots=None,step='video_edit'):
             prev=old.get(field)
             params[field]=prev if type(prev) is type(vals[0]) and prev in vals else default
         if field in old and old[field]!=params.get(field):changed.append(FIELDS[field])
-    state=bot._rotate(d,video_editor=True,step=step,preview=True,kind='video',model=key,label=bot._label(row),input_mode=mode,
+    state=bot._rotate(d,video_editor=True,step=step,preview=bot.model_preview_enabled,kind='video',model=key,label=bot._label(row),input_mode=mode,
         planned_video_refs=refs,params=params,prompt=prompt,max_prompt=spec.max_prompt,quote=None,
         draft_id=d.get('draft_id') or str(uuid4()),replace_prompt=False,long_prompt=bool(d.get('long_prompt') and spec.max_prompt>4000))
     for k in ('field','field_choices','models','page','more'):state.pop(k,None)
     return state,'Несовместимые параметры обновлены: '+', '.join(changed)+'.' if changed else ''
 
 def start(bot,s,credits):
-    d=bot._state('video_home',kind='video',video_editor=True,preview=True,prompt='',planned_video_refs={},params={})
+    d=bot._state('video_home',kind='video',video_editor=True,preview=bot.model_preview_enabled,prompt='',planned_video_refs={},params={})
     return d,render(bot,s,d,credits)
 
 def upgrade(bot,s,d):
     if d.get('step')=='model' and not d.get('model'):
-        new=bot._state('video_models',kind='video',video_editor=True,preview=True,prompt='',planned_video_refs={},params={})
+        new=bot._state('video_models',kind='video',video_editor=True,preview=bot.model_preview_enabled,prompt='',planned_video_refs={},params={})
         return new
     if not d.get('model'):return d
     prior={**d,'input_mode':'text' if d.get('input_mode')=='text' else 'reference','planned_video_refs':{}}
@@ -92,7 +92,7 @@ def _rows(items,n):return [items[i:i+n] for i in range(0,len(items),n)]
 def render(bot,s,d,credits,notice=''):
     from .bot_flow import body,home_balance
     control=lambda action,label:bot._control(d,action,label)
-    prefix=(notice+'\n\n' if notice else '')+(('🧪 Тестовый режим: файлы и настройки доступны, запуск закрыт.' if bot.preview_reference_hosts else '🧪 Тестовый режим: настройки доступны, загрузка и запуск закрыты.')+'\n\n')
+    prefix=(notice+'\n\n' if notice else '')+('🧪 Предпрод: реальные генерации и списания только после подтверждения.\n\n' if bot.native_paid_enabled else (('🧪 Тестовый режим: файлы и настройки доступны, запуск закрыт.' if bot.preview_reference_hosts else '🧪 Тестовый режим: настройки доступны, загрузка и запуск закрыты.')+'\n\n'))
     step=d['step']
     if step=='video_home':
         rows=[]
@@ -104,7 +104,7 @@ def render(bot,s,d,credits,notice=''):
         scenario=d.get('scenario')
         rows=[[control('video_model:'+r.key,bot._label(r))] for r,_ in models(bot,s,scenario)]
         rows.append([control('video_home','← К сценариям'),control('video_back','← К задаче' if d.get('model') else '🏠 Главное меню')])
-        return body(prefix+f'🎬 Выберите модель\n💋 Баланс: {home_balance(credits)}\nТариф в тесте не установлен.',rows,bot.username,append_app=False)
+        return body(prefix+f'🎬 Выберите модель\n💋 Баланс: {home_balance(credits)}\nЦена будет показана перед запуском.',rows,bot.username,append_app=False)
     pair=match(bot,s,d.get('model'))
     if pair is None:return body(prefix+'Модель недоступна.',[[control('video_models','🧠 Сменить модель')],[control('cancel','Отменить черновик')]],bot.username)
     row,spec=pair
@@ -121,7 +121,7 @@ def render(bot,s,d,credits,notice=''):
             if i+1<len(vals):steps.append(control('video_duration_step:1','+1 с'))
             rows.append(steps)
         rows+=_rows(buttons,4 if field=='duration' else 3)+[[control('video_back','← Назад')]]
-        return body(prefix+row.label+' · '+FIELDS[field],rows,bot.username,append_app=False)
+        return body(prefix+bot._label(row)+' · '+FIELDS[field],rows,bot.username,append_app=False)
     if step=='video_refs':
         rows=[];lines=[]
         for k in ORDERED_KINDS:
@@ -143,8 +143,8 @@ def render(bot,s,d,credits,notice=''):
     if step=='video_mode':
         rows=[[control('video_mode_set:text',('✅ ' if mode=='text' else '')+'По описанию')]] if 'text' in spec.modes else []
         if caps:rows.append([control('video_mode_set:reference',('✅ ' if mode=='reference' else '')+'С референсами')])
-        return body(prefix+row.label+' · Режим',rows+[[control('video_back','← Назад')]],bot.username,append_app=False)
-    text=f'🎬 {row.label}\n\nРежим: '+('По описанию' if mode=='text' else 'С референсами')
+        return body(prefix+bot._label(row)+' · Режим',rows+[[control('video_back','← Назад')]],bot.username,append_app=False)
+    text=f'🎬 {bot._label(row)}\n\nРежим: '+('По описанию' if mode=='text' else 'С референсами')
     text+='\n'+'\n'.join(f'{FIELDS[k]}: {display(k,v)}' for k,v in params.items() if k!='count')
     if caps:text+='\n📎 '+' · '.join(f'{KIND[k]} {slots.get(k,0)}/{v}' for k,v in caps.items())+(f' · файлов загружено: {d.get("ref_ready",0)}\n'+d.get('media_summary','') if bot.preview_reference_hosts else ' · файлов загружено: 0')
     if row.key.startswith(('bytedance/seedance','seedance-')):text+='\nВ подтверждённом маршруте Seedance доступны только фотореференсы.'
@@ -168,7 +168,7 @@ def render(bot,s,d,credits,notice=''):
     if caps:rows.append([control('video_refs','📎 Референсы')])
     if spec.max_prompt>4000:rows.append([control('video_long','Длинный промпт')])
     rows.append([control('video_replace','✏️ Изменить промпт'),control('video_clear','Очистить промпт')])
-    rows.append([control('video_models','🧠 Сменить модель'),control('video_check','Проверить настройки')])
+    rows.append([control('video_models','🧠 Сменить модель'),control('video_check','Проверить цену' if bot.native_paid_enabled else 'Проверить настройки')])
     rows.append([control('video_return_home','← Назад'),control('cancel','Отменить черновик')])
     return body(prefix+text,rows,bot.username,append_app=False)
 
@@ -286,6 +286,9 @@ def handle(bot,s,user,d,event):
                 return reject('Для аудио нужен визуальный референс.')
             error=_marker_error(spec,d['prompt'],slots)
             if error:return reject(error)
+            if bot.native_paid_enabled:
+                draft={**d,'step':'prompt','preview':False,'quote':None}
+                return bot._quote(s,user,draft)
             state,notice=configure(bot,s,d,row.key,requested_mode=mode,slots=slots,step='video_review')
             return changed(state,notice)
     return reject('Выберите актуальную кнопку.')

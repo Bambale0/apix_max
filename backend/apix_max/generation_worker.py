@@ -14,11 +14,11 @@ from .neironych import NeironychAdapter
 from .upload_tickets import UploadTicketTransport
 
 
-def cycle_once(store:Store,provider:Provider,scope,*,dispatch=False,recovery=False,now=None):
+def cycle_once(store:Store,provider:Provider,scope,*,dispatch=False,recovery=False,now=None,owner_scope=None):
     scope=frozenset(scope)
     result={'submitted':False,'polled_terminal':False,'recovered':False,'stale_marked':0}
     if not scope or not (dispatch or recovery):return result
-    svc=GenerationService(store,enabled=True,route_scope=scope)
+    svc=GenerationService(store,enabled=True,route_scope=scope,owner_scope=owner_scope)
     if recovery:
         # A multi-file ticket+PUT can take much longer than a text call; never
         # mark an actually running submission stale after only two minutes.

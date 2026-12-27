@@ -1415,7 +1415,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         throw new Error("Модель этого задания сейчас недоступна. Выберите другую идею; черновики сохранены.");
       }} />;
       if (activeTab === "help") return <LilacHelp api={api} onNavigate={setActiveTab} />;
-      if (activeTab === "owner" && (data.user.user_admin === true||data.user.operations_admin === true||data.user.manual_credit_admin === true||data.user.finance_admin === true||data.user.catalog_admin === true)) return <NativeAdminHome key={data.user.id} api={api} actor={data.user.id} users={data.user.user_admin===true} operations={data.user.operations_admin===true} manual={data.user.manual_credit_admin===true} finance={data.user.finance_admin===true} catalog={data.user.catalog_admin===true} />;
+      if (activeTab === "owner" && (data.user.user_admin === true||data.user.operations_admin === true||data.user.manual_credit_admin === true||data.user.finance_admin === true||data.user.catalog_admin === true)) return <NativeAdminHome key={data.user.id} api={api} actor={data.user.id} users={data.user.user_admin===true} operations={data.user.operations_admin===true} manual={data.user.manual_credit_admin===true} finance={data.user.finance_admin===true} catalog={data.user.catalog_admin===true} preprodOwnerId={data.user.preprod_owner===true?data.user.max_user_id:undefined} />;
       if (activeTab === "owner" && data.user.is_admin === true) return <LilacOwner key={data.user.id} api={api} ownerId={data.user.id} systemPanel={<LilacAdminSystemPanel api={api} ownerId={data.user.id} />} />;
       if (activeTab === "account") return <LilacAccountEditor key={data.user.id} api={api} ownerId={data.user.id} onSaved={() => void refreshCore()} />;
     }

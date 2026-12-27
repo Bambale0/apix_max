@@ -144,30 +144,34 @@ class Provider(Protocol):
     def recover(self, *, request_key: str, actor_id: int, kind: Kind, payload: dict) -> ProviderOutcome: ...
 
 class GenerationService:
-    def __init__(self,store:Store,*,enabled:bool=False,route_scope=None):
+    def __init__(self,store:Store,*,enabled:bool=False,route_scope=None,owner_scope=None):
         self.store=store; self.wallet=Wallet(store); self.media=MediaStore(store); self.enabled=enabled
         # None retains the isolated service/test behavior. Every external
         # worker must supply an explicit (key, kind, immutable route version)
         # set; an empty set never claims or modifies any job.
+        self.owner_scope=owner_scope
+        if owner_scope is not None and (type(owner_scope) is not int or owner_scope<1):raise ValueError("Invalid owner scope")
         self.route_scope=None if route_scope is None else frozenset(route_scope)
         if self.route_scope is not None and (len(self.route_scope)>64 or any(not isinstance(x,tuple) or len(x)!=3 or any(not isinstance(v,str) or not 1<=len(v)<=128 for v in x) for x in self.route_scope)):
             raise ValueError('Invalid worker route scope')
 
     def _worker_scope(self):
-        if self.route_scope is None:return true()
+        actor=true() if self.owner_scope is None else GenerationJob.user_id==self.owner_scope
+        if self.route_scope is None:return actor
         if not self.route_scope:return false()
-        return or_(*(and_(GenerationJob.model_key==key,GenerationJob.kind==kind,
+        return and_(actor,or_(*(and_(GenerationJob.model_key==key,GenerationJob.kind==kind,
             GenerationJob.payload['model'].as_string()==key,GenerationJob.payload['provider_route_version'].as_string()==version)
-            for key,kind,version in sorted(self.route_scope)))
+            for key,kind,version in sorted(self.route_scope))))
 
     def _quote_in(self,s,user_id,kind,params,*,lock=False):
-        if not self.enabled: raise GenerationDisabled('Генерация пока недоступна')
+        if not self.enabled or self.owner_scope is not None and user_id!=self.owner_scope: raise GenerationDisabled('Генерация пока недоступна')
         model=s.scalar(select(CatalogModel).where(CatalogModel.key==params.model).with_for_update(read=getattr(params,"quoted_minor",1)>0) if lock else select(CatalogModel).where(CatalogModel.key==params.model))
         if model is None or model.kind!=kind or not model.enabled or not self.store.model_allowed(model):
             raise GenerationDisabled('Модель пока недоступна')
         try:
             spec=VerifiedModel.model_validate(model.contract.get('generation'));config=spec.model_dump()
         except ValidationError as exc:raise GenerationDisabled('Контракт модели не подтверждён') from exc
+        if self.route_scope is not None and (model.key,kind,spec.provider_route_version) not in self.route_scope:raise GenerationDisabled('Модель пока недоступна')
         if (config['fixed_bundle_outputs'] is not None or config['task_price_for_counts']) and kind!='image':raise GenerationError('Неподдерживаемый пакет результатов')
         if params.mode not in config.get('modes',[]) or params.count not in config.get('counts',[]):
             raise GenerationError('Неподдерживаемые параметры')
