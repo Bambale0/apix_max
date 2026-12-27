@@ -97,3 +97,23 @@ def test_native_video_quote_remains_confirm_only(env):
     confirm=send(bot,callback(choose(page,'Запустить')))
     assert 'принята' in confirm['text']
     with store.transaction() as s: row=s.scalar(select(GenerationJob));assert row.model_key=='happywan' and row.payload['provider_route_version']==ctx.runtime.routes['happywan'].version
+
+
+def test_native_admin_owner_self_credit_idempotent(env):
+    store,uid,c,ctx=env;bot=store,uid,c
+    home=send(bot,message('/menu'))
+    admin=send(bot,callback(choose(home,'👑 Админ-панель')))
+    assert 'Панель администратора' in admin['text']
+    assert all(b['type']=='callback' for row in admin['attachments'][0]['payload']['buttons'] for b in row)
+    credit=send(bot,callback(choose(admin,'💰 Начислить тестовые кредиты')))
+    preview=send(bot,callback(choose(credit,'+100 кр.')))
+    assert '100.00' in preview['text']
+    assert Wallet(store).balance(uid)==0
+    confirm=choose(preview,'✅ Подтвердить')
+    assert send(bot,callback(confirm,uid=2)) is None
+    press=callback(confirm)
+    assert 'учтено' in send(bot,press)['text']
+    assert send(bot,press) is None
+    assert 'учтено' in send(bot,callback(confirm))['text']
+    assert Wallet(store).balance(uid)==10000
+    assert 'Панель администратора' in send(bot,message('/admin'))['text']

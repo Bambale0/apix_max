@@ -137,7 +137,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     from .native_content import NativeContent
     content=NativeContent(settings.bot_username,feed,trends,library,previews_enabled=native_card_previews_enabled)
     pinterest= PinterestService(store,generations,enabled=pinterest_enabled,private_recipe=pinterest_private_recipe)
-    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles,model_preview_enabled=test_model_preview_enabled,content=content,preview_reference_hosts=preview_reference_hosts,native_paid_enabled=bool(preprod_context))
+    from .native_admin import NativeAdmin
+    admin_panel=NativeAdmin(store,settings.bot_username,manual_credit,operations,finance,user_admin)
+    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles,model_preview_enabled=test_model_preview_enabled,content=content,preview_reference_hosts=preview_reference_hosts,native_paid_enabled=bool(preprod_context),admin_panel=admin_panel)
     if test_model_preview_enabled:
         from .model_preview import media_preview_shapes
         preview_profiles = media_preview_shapes(bot_flow.previews)

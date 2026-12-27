@@ -65,7 +65,7 @@ def menu(username,credits,notice='',*,admin=False,has_draft=False,native_section
         [button('👑 Тренды','apix:menu:trends') if 'trends' in native_sections else app_button(username,'👑 Тренды','trends'),button('📌 Pinterest','apix:menu:pinterest')],
         [button('💳 Пополнить','apix:menu:balance'),button('☰ Ещё','apix:menu:more')],
     ])
-    if admin:rows.append([button('🧪 Тест','apix:menu:test'),app_button(username,'👑 Админ-панель','owner')])
+    if admin:rows.append([button('🧪 Тест','apix:menu:test'),button('👑 Админ-панель','apix:menu:admin')])
     if language=='en':
         text=('✨ <b>APIX — your AI creative studio</b>\n\n'
               'Create images, animate photos, generate video with sound and turn rough ideas into strong prompts.\n\n'
@@ -112,7 +112,7 @@ def more_hub(username,*,admin=False,native_sections=(),language='ru'):
     rows=[[button('📚 Библиотека промптов','apix:menu:library') if 'library' in native_sections else app_button(username,'📚 Библиотека промптов','library'),button('👥 Партнёрка','apix:menu:referrals')],
           [button('⚙️ Настройки','apix:menu:settings'),button('❓ Как пользоваться','apix:menu:help')],
           [app_button(username)]]
-    if admin:rows.append([app_button(username,'👑 Админ-панель','owner')])
+    if admin:rows.append([button('👑 Админ-панель','apix:menu:admin')])
     rows.append([home_button()])
     if language=='en':
         text=('☰ <b>Tools and features</b>\n\n📚 <b>Prompt library</b> — ready ideas and reusable templates.\n'
@@ -127,9 +127,10 @@ from .referral_cashout import CashoutQuote,CashoutSubmit
 from .referrals import ReferralError
 
 class BotFlow:
-    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None,admin_roles=(CatalogAdmin,),model_preview_enabled=False,content=None,preview_reference_hosts=(),native_paid_enabled=False):
+    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None,admin_roles=(CatalogAdmin,),model_preview_enabled=False,content=None,preview_reference_hosts=(),native_paid_enabled=False,admin_panel=None):
         self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments;self.referrals=referrals;self.cashouts=cashouts;self.admin_roles=admin_roles
         self.content=content
+        self.admin_panel=admin_panel
         self.native_sections=content.sections if content else ()
         self.pinterest_preview=None
         from .max_media import MaxMediaTransport
@@ -705,6 +706,9 @@ class BotFlow:
             d=refresh(self,s,user,d)
         if d and d.get('input_mode','text')!='text' and not (d.get('photo_editor') or d.get('video_editor')):d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
+        if name=='/admin' or name=='callback' and (value=='apix:menu:admin' or value.startswith('apix:admin:')):
+            if not self._admin(s,user) or self.admin_panel is None:return d,self._unavailable('Доступ ограничен.')
+            return d,self.admin_panel.handle(s,user,event)
         if d.get('photo_editor') and d.get('step') not in ('confirm','prompt') and (name in ('text','/prompt','/quote','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:")):
             from .photo_editor import handle as photo_handle
             return photo_handle(self,s,user,d,event)
