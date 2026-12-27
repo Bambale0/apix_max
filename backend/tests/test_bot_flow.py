@@ -214,7 +214,7 @@ def test_telegram_home_parity_and_admin_authority(env):
     admin=send(env,message('/menu'))
     assert [[b['text'] for b in row] for row in rows(admin)]==[expected[0],['✨ Новая студия APIX'],*expected[1:],['🧪 Тест','👑 Админ-панель']]
     assert rows(admin)[1][0]['payload']=='section_studio'
-    assert rows(admin)[-1][1]['payload']=='section_owner'
+    assert rows(admin)[-1][1]['payload']=='apix:menu:admin'
     assert 'Каталог моделей' in [b['text'] for row in rows(send(env,callback(choose(admin,'🧪 Тест')))) for b in row]
     with store.transaction() as s:
         assert s.scalar(select(func.count(GenerationJob.id)))==0

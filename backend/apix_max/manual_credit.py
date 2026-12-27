@@ -4,6 +4,7 @@ No environment or production app factory setting activates actual admission.
 Explicit local/CI injection only. Admin corrections are not cash funding.
 """
 from datetime import datetime,timedelta,timezone
+from contextlib import nullcontext
 from typing import Literal
 from uuid import UUID,uuid4
 from pydantic import BaseModel,ConfigDict,Field
@@ -97,12 +98,12 @@ class ManualCredit:
             'status':status,
             'expires_at':utc(intent.expires_at).isoformat(),'applied_at':utc(applied.created_at).isoformat() if applied else None}
 
-    def preview(self,actor,body:ManualPreview,now=None):
+    def preview(self,actor,body:ManualPreview,now=None,*,session=None):
         stamp=now or datetime.now(timezone.utc)
         try:
             if str(UUID(body.request_key))!=body.request_key or not 1<=int(body.target_max_id)<2**63:raise ValueError
         except ValueError:raise ManualConflict('Недопустимый идентификатор') from None
-        with self.store.transaction() as s:
+        with (self.store.transaction() if session is None else nullcontext(session)) as s:
             self._require(s,actor)
             target=s.scalar(select(User).where(User.max_user_id==int(body.target_max_id)))
             if target is None:raise ManualMissing('Пользователь не найден')
@@ -143,10 +144,10 @@ class ManualCredit:
             self._lock(s,row.target_id)
             return self._view(s,row,now or datetime.now(timezone.utc),locked=True)
 
-    def apply(self,actor,iid,body:ManualConfirm,now=None):
+    def apply(self,actor,iid,body:ManualConfirm,now=None,*,session=None):
         if body.confirmed is not True:raise ManualDenied('Требуется подтверждение')
         stamp=now or datetime.now(timezone.utc)
-        with self.store.transaction() as s:
+        with (self.store.transaction() if session is None else nullcontext(session)) as s:
             self._require(s,actor);row=self._own(s,actor,iid)
             target=self._lock(s,row.target_id)
             stamp=now or datetime.now(timezone.utc)
