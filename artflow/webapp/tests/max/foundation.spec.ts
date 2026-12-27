@@ -1400,12 +1400,13 @@ for (const [section,heading,admin] of [
       if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:false}});
       if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
       if(p==="/api/v1/prompts")return r.fulfill({json:{items:[],total:0}});
-      if(p==="/api/v1/trends/categories")return r.fulfill({json:{items:[],total:0}});
+      if(p==="/api/v1/trend-categories")return r.fulfill({json:{items:[],has_more:false,next_cursor:null}});
       return r.fulfill({json:[]});
     });
     // Signed SDK data, not a crafted direct URL, carries the launch section.
     await page.goto("/app/");
     await expect(page.getByRole("heading",{name:heading,exact:true})).toBeVisible({timeout:15000});
+    if(section==="trends")await expect.poll(()=>calls.includes("GET /api/v1/trend-categories")).toBe(true);
     expect(calls.some(c=>c.startsWith("POST /api/v1/generate")||c.startsWith("POST /api/v1/payments"))).toBe(false);
   });
 }
