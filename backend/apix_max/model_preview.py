@@ -73,6 +73,7 @@ def media_preview_shapes(rows):
             reference_kinds=spec.reference_kinds,
             reference_limits=spec.reference_limits,
             generate_audio_option=spec.generate_audio_option,
+            audio_requires_visual=bool(spec.reference_policy and spec.reference_policy.audio_requires_visual),
             fixed_bundle_outputs=spec.fixed_bundle_outputs,
         ))
     return result

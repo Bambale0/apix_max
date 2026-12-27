@@ -37,21 +37,17 @@ def test_preview_browsing_never_creates_jobs_or_media(tmp_path):
         hub = send(env,callback(choose(start,'✨ Создать')))
         video = send(env,callback(choose(hub,'🎬 Видео')))
         assert 'Тестовый режим' in video['text']
+        video = send(env,callback(choose(video,'🧠 Все модели вручную')))
         assert all(r.label in labels(video) for r, _ in reviewed_previews() if r.kind=='video')
-        mode = send(env,callback(choose(video,'HappyWan')))
-        assert 'С референсами' in labels(mode)
-        page = send(env,callback(choose(mode,'С референсами')))
-        for label in ('9:16','720p','12 с','Со звуком'):
-            if label in labels(page):
-                page = send(env,callback(choose(page,label)))
-        # Every option must be reachable; use first current parameter if the model adds controls.
-        for _ in range(10):
-            if 'Проверить настройки' in labels(page):
-                break
-            options = page['attachments'][0]['payload']['buttons'][0]
-            page = send(env,callback(options[0]['payload']))
+        page = send(env,callback(choose(video,'HappyWan')))
+        page = send(env,callback(choose(page,'PRO · референсы')))
+        page = send(env,callback(choose(page,'Длительность · 5 с')))
+        page = send(env,callback(choose(page,'12 с')))
+        page = send(env,callback(choose(page,'📎 Референсы')))
+        page = send(env,callback(choose(page,'➕ Фото (слот)')))
+        page = send(env,callback(choose(page,'← Назад')))
         assert 'Проверить настройки' in labels(page)
-        assert 'Загрузка файлов' in page['text']
+        assert 'файлов загружено: 0' in page['text']
         page = send(env,message('caption',attachments=[{'type':'image','payload':{'url':'https://external.invalid/photo'}}]))
         assert 'файл не загружен' in page['text']
         page = send(env,message('Тестовое описание'))
@@ -109,7 +105,7 @@ def test_miniapp_preview_is_price_free_and_cannot_submit(tmp_path):
         assert {k for r in rows for k in r}=={
             'key','kind','name','display_name','modes','aspect_ratios','aspect_ratio_modes',
             'aspect_ratio_min_refs','quality','quality_by_mode','resolutions','durations','counts',
-            'max_prompt','max_refs','reference_kinds','reference_limits','generate_audio_option','fixed_bundle_outputs'
+            'max_prompt','max_refs','reference_kinds','reference_limits','generate_audio_option','fixed_bundle_outputs','audio_requires_visual'
         }
         happywan=next(r for r in rows if r['key']=='happywan')
         assert {'image','video','audio'}==set(happywan['reference_kinds'])
