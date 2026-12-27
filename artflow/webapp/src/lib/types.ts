@@ -389,7 +389,7 @@ export interface GenerationDraft {
 }
 
 export interface StartTarget {
-  kind: "ref" | "profile" | "feed" | "remix" | "prompt" | "task" | "trend";
+  kind: "ref" | "profile" | "feed" | "remix" | "prompt" | "task" | "trend" | "section";
   value: string;
 }
 
