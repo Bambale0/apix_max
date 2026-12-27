@@ -127,11 +127,13 @@ from .referral_cashout import CashoutQuote,CashoutSubmit
 from .referrals import ReferralError
 
 class BotFlow:
-    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None,admin_roles=(CatalogAdmin,),model_preview_enabled=False,content=None):
+    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None,admin_roles=(CatalogAdmin,),model_preview_enabled=False,content=None,preview_reference_hosts=()):
         self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments;self.referrals=referrals;self.cashouts=cashouts;self.admin_roles=admin_roles
         self.content=content
         self.native_sections=content.sections if content else ()
         self.pinterest_preview=None
+        from .max_media import MaxMediaTransport
+        self.preview_reference_hosts=MaxMediaTransport._hosts(preview_reference_hosts) if model_preview_enabled else frozenset()
         self.model_preview_enabled=model_preview_enabled
         if model_preview_enabled:
             from .model_preview import reviewed_previews
@@ -680,6 +682,9 @@ class BotFlow:
         if d.get('preview') and d.get('kind')=='video' and not d.get('video_editor'):
             from .video_editor import upgrade
             d=upgrade(self,s,d)
+        if self.preview_reference_hosts and d.get('preview') and (d.get('photo_editor') or d.get('video_editor')):
+            from .preview_reference import refresh
+            d=refresh(self,s,user,d)
         if d and d.get('input_mode','text')!='text' and not (d.get('photo_editor') or d.get('video_editor')):d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
         if d.get('photo_editor') and (name in ('text','/prompt','/quote','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:")):
@@ -702,7 +707,10 @@ class BotFlow:
         if name in ('/start','/resume'):return d,self._render(d,credits) if d else self._home(s,user,d)
         if name in ('/balance','/topup'):return d,self._render(d,credits,'Баланс: '+balance(credits)+' · Пополнение пока недоступно.')
         if name=='/cancel':
-            self._cancel_media(s,user,d)
+            if self.preview_reference_hosts and d.get('preview'):
+                from .preview_reference import remove
+                remove(self,s,user,d)
+            else:self._cancel_media(s,user,d)
             if d.get('return_photo'):
                 restored=self._rotate(d['return_photo']);return restored,self._render(restored,credits,'Черновик фото сохранён.')
             return {},self._home(s,user,notice='Черновик отменён.')

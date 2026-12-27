@@ -251,3 +251,5 @@ local Chromium launcher is installed without its binary, so CI must run them.
 - Model-first photo parity: source-order model picker, direct editable controls and quick Nano Banana switcher; explicit test reference slots on bot and local in-memory photo selection in Mini App; preserve prompt/parameters across switching and analysis return, no quote/upload/admission.
 
 - Task-first video parity: exact Neironych controls for all 13 video IDs, direct HappyWan settings/long prompt, typed numbered test slots and protected audio reset, local image/video/audio Mini App preview, no paid admission. Unsupported source routes remain closed.
+
+- Hotfix native reference acceptance (baseline #74): isolated real MAX attachment origin i.oneme.ru verified by bounded read; real image refs accepted in both photo/video composers with modeled limits, private queue/status and no debit/job. Existing preview-only and production modes unchanged; other storage hosts require explicit review. Mini App remains local-only.
