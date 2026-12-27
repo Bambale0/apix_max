@@ -1,4 +1,5 @@
 """Independent, disabled-by-default catalog and audited price configuration."""
+from contextlib import nullcontext
 import json
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -115,8 +116,8 @@ class Catalog:
             rows=s.scalars(select(CatalogModel).order_by(CatalogModel.kind,CatalogModel.key)).all()
             return [{'key':r.key,'kind':r.kind,'contract':r.contract,'enabled':r.enabled,'revision':r.revision} for r in rows if self.store.model_listed(r)]
 
-    def change_price(self,actor_id,key,change:PriceChange):
-        with self.store.transaction() as s:
+    def change_price(self,actor_id,key,change:PriceChange,*,session=None):
+        with (self.store.transaction() if session is None else nullcontext(session)) as s:
             if s.get(CatalogAdmin,actor_id) is None: raise CatalogDenied('Permission denied')
             row=s.get(CatalogModel,key)
             if row is None or not self.store.model_listed(row) or row.revision!=change.expected_revision: raise CatalogConflict('Catalog changed or missing')

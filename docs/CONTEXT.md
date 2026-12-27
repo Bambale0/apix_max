@@ -258,3 +258,6 @@ local Chromium launcher is installed without its binary, so CI must run them.
 
 ## 2026-12-27 Native administrator panel
 - Baseline #76, 475e4a7b. User requested administration inside the MAX bot, not an app-only link. Native admin entry and /admin render actual role-gated catalog, queue, user counts and finance views. Owner-only preproduction test-credit presets use existing audited preview/confirm, wallet and role checks in one webhook transaction. No generation/payment action or unrelated Telegram changes. Existing Mini App admin remains available; price editing, moderation, and other complex admin operations are not ported in this slice.
+
+## 2026-12-27 Native admin actions
+- Baseline #77. Add native catalog selection and explicit /adminprice preview/confirm for active reviewed models; all tier rates required in sorted order, positive prices only, revision guards and existing immutable price audit. Add recent-user directory and explicit block/unblock with revision and protected-account checks. Pending prompt moderation requires own role, complete text (no truncated/cover-only decision), separate confirmation and existing service state checks. No new role grants, provider overrides, broadcasting, merchant or payouts. Long/cover-bearing moderation and additional advanced admin policy screens remain unported; no paid probes.

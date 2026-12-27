@@ -706,7 +706,7 @@ class BotFlow:
             d=refresh(self,s,user,d)
         if d and d.get('input_mode','text')!='text' and not (d.get('photo_editor') or d.get('video_editor')):d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
-        if name=='/admin' or name=='callback' and (value=='apix:menu:admin' or value.startswith('apix:admin:')):
+        if name in ('/admin','/adminprice') or name=='callback' and (value=='apix:menu:admin' or value.startswith('apix:admin:')):
             if not self._admin(s,user) or self.admin_panel is None:return d,self._unavailable('Доступ ограничен.')
             return d,self.admin_panel.handle(s,user,event)
         if d.get('photo_editor') and d.get('step') not in ('confirm','prompt') and (name in ('text','/prompt','/quote','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:")):
