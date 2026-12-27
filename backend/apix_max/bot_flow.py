@@ -43,7 +43,7 @@ def home_button():return button('🏠 На главную','apix:menu:home')
 def home_balance(minor):
     return f'{minor//100}.{minor%100:02d}'.rstrip('0').rstrip('.')
 
-def menu(username,credits,notice='',*,admin=False,has_draft=False,native_sections=()):
+def menu(username,credits,notice='',*,admin=False,has_draft=False,native_sections=(),language='ru'):
     # Source: lena_bot@c310c499 artflow/bot/ui/main_menu.py.
     # MAX's catalog remains Neironych-only; do not promise unavailable music.
     text=(
@@ -66,9 +66,23 @@ def menu(username,credits,notice='',*,admin=False,has_draft=False,native_section
         [button('💳 Пополнить','apix:menu:balance'),button('☰ Ещё','apix:menu:more')],
     ])
     if admin:rows.append([button('🧪 Тест','apix:menu:test'),app_button(username,'👑 Админ-панель','owner')])
+    if language=='en':
+        text=('✨ <b>APIX — your AI creative studio</b>\n\n'
+              'Create images, animate photos, generate video with sound and turn rough ideas into strong prompts.\n\n'
+              '😊 <b>App</b> — the full visual workspace with models, references, feed and payments.\n'
+              '✨ <b>Create</b> — a quick guided flow inside the bot.\n'
+              '🤖 <b>AI Assistant</b> — describe the goal and let APIX help choose the path.\n\n'
+              f'💋 Balance: <b>{home_balance(credits)} credits</b>. The exact price is shown before every launch.'
+              + ('\n\n'+escape(notice[:300]) if notice else '')
+              + ('\n\n🔥 You have an active draft. Continue it or start a new work.' if has_draft else '\n\nChoose where to start 👇'))
+        translations={'😊 Приложение':'😊 App','✨ Новая студия APIX':'✨ New APIX Studio','🔥 Продолжить':'🔥 Continue','🆕 Новая работа':'🆕 New work',
+                      '✨ Создать':'✨ Create','🤖 AI-ассистент':'🤖 AI Assistant','📂 Мои работы':'📂 My work','🔥 Лента идей':'🔥 Ideas feed','👑 Тренды':'👑 Trends',
+                      '💳 Пополнить':'💳 Top up','☰ Ещё':'☰ More','🧪 Тест':'🧪 Test','👑 Админ-панель':'👑 Admin panel'}
+        for row in rows:
+            for item in row:item['text']=translations.get(item['text'],item['text'])
     return body(text,rows,username,append_app=False,formatted=True)
 
-def create_hub(username):
+def create_hub(username,language='ru'):
     text=('✨ <b>Что будем создавать?</b>\n\nВыбери не нейросеть, а нужный результат — подходящие модели и параметры появятся дальше.\n\n'
           '🖼 <b>Изображение</b> — создание и редактура фото, работа с референсами.\n'
           '🎬 <b>Видео</b> — текст, оживление фотографий, референсы и звук.\n'
@@ -78,9 +92,17 @@ def create_hub(username):
     rows=[[button('🖼 Изображение','apix:menu:image'),button('🎬 Видео','apix:menu:video')],
           [button('📸 Промпт по фото','apix:menu:photo_prompt'),button('🎬 Промпт по видео','apix:menu:video_prompt')],
           [button('🤖 Подобрать через AI','apix:menu:assistant')],[home_button()]]
+    if language=='en':
+        text=('✨ <b>What are we creating?</b>\n\nChoose the result, then pick the model and settings.\n\n'
+              '🖼 <b>Image</b> — create or edit images using references.\n🎬 <b>Video</b> — text, photo animation, references and sound.\n'
+              '📸 <b>Prompt from photo</b> — image analysis.\n🎬 <b>Prompt from video</b> — scene and motion analysis.\n'
+              '🤖 <b>Choose with AI</b> — help selecting the right workflow.\n\nPrice and final settings are shown before launch.')
+        labels={'🖼 Изображение':'🖼 Image','🎬 Видео':'🎬 Video','📸 Промпт по фото':'📸 Prompt from photo','🎬 Промпт по видео':'🎬 Prompt from video','🤖 Подобрать через AI':'🤖 Choose with AI','🏠 На главную':'🏠 Home'}
+        for row in rows:
+            for item in row:item['text']=labels.get(item['text'],item['text'])
     return body(text,rows,username,append_app=False,formatted=True)
 
-def more_hub(username,*,admin=False,native_sections=()):
+def more_hub(username,*,admin=False,native_sections=(),language='ru'):
     text=('☰ <b>Инструменты и возможности APIX</b>\n\n'
           '📚 <b>Библиотека промптов</b> — готовые идеи и шаблоны.\n'
           '👥 <b>Партнёрская программа</b> — приглашения и начисления при доступности.\n'
@@ -88,10 +110,16 @@ def more_hub(username,*,admin=False,native_sections=()):
           '❓ <b>Как пользоваться</b> — инструкция по работе с APIX.\n\n'
           'Приложение также доступно прямо отсюда.')
     rows=[[button('📚 Библиотека промптов','apix:menu:library') if 'library' in native_sections else app_button(username,'📚 Библиотека промптов','library'),button('👥 Партнёрка','apix:menu:referrals')],
-          [app_button(username,'⚙️ Настройки','settings'),button('❓ Как пользоваться','apix:menu:help')],
+          [button('⚙️ Настройки','apix:menu:settings'),button('❓ Как пользоваться','apix:menu:help')],
           [app_button(username)]]
     if admin:rows.append([app_button(username,'👑 Админ-панель','owner')])
     rows.append([home_button()])
+    if language=='en':
+        text=('☰ <b>Tools and features</b>\n\n📚 <b>Prompt library</b> — ready ideas and reusable templates.\n'
+              '👥 <b>Partners</b> — invitations and rewards when available.\n⚙️ <b>Settings</b> — language and profile.\n❓ <b>How it works</b> — help with APIX.')
+        labels={'📚 Библиотека промптов':'📚 Prompt library','👥 Партнёрка':'👥 Partners','⚙️ Настройки':'⚙️ Settings','❓ Как пользоваться':'❓ How it works','😊 Приложение':'😊 App','👑 Админ-панель':'👑 Admin panel','🏠 На главную':'🏠 Home'}
+        for row in rows:
+            for item in row:item['text']=labels.get(item['text'],item['text'])
     return body(text,rows,username,append_app=False,formatted=True)
 
 from .payments import PaymentQuote, PaymentSubmit, PaymentError, email_address, now
@@ -103,6 +131,7 @@ class BotFlow:
         self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments;self.referrals=referrals;self.cashouts=cashouts;self.admin_roles=admin_roles
         self.content=content
         self.native_sections=content.sections if content else ()
+        self.pinterest_preview=None
         self.model_preview_enabled=model_preview_enabled
         if model_preview_enabled:
             from .model_preview import reviewed_previews
@@ -111,12 +140,67 @@ class BotFlow:
     def _admin(self,s,user):
         return not user.is_blocked and any(s.get(role,user.id) is not None for role in self.admin_roles)
     def _home(self,s,user,d=None,notice=''):
-        return menu(self.username,user.credits_minor,notice,admin=self._admin(s,user),has_draft=bool(d),native_sections=self.native_sections)
+        return menu(self.username,user.credits_minor,notice,admin=self._admin(s,user),has_draft=bool(d),native_sections=self.native_sections,language=user.language)
     def _unavailable(self,text):
         return body(text,[[home_button()]],self.username,append_app=False)
     def _help(self):
         return body('❓ Как пользоваться APIX\n\n1. Нажмите «Создать» и выберите нужный результат.\n2. Выберите модель и параметры, добавьте описание и референсы.\n3. Перед запуском проверьте цену. Готовые работы находятся в «Моих работах».',
                     [[button('Каталог моделей','apix:menu:catalog')],[button('✨ Создать','apix:menu:create')],[home_button()]],self.username,append_app=False)
+    def _settings(self,user,notice=''):
+        en=user.language=='en'
+        label='🇬🇧 English' if en else '🇷🇺 Русский'
+        text=('⚙️ <b>Settings</b>\n\nHere you can change the interface language.\n\n🌍 Language: ' if en else '⚙️ <b>Настройки</b>\n\nЗдесь можно изменить язык интерфейса.\n\n🌍 Язык: ')+label
+        if notice:text+='\n\n'+escape(notice)
+        return body(text,[[button(('✅ ' if not en else '')+'🇷🇺 Русский','apix:lang:ru')],
+            [button(('✅ ' if en else '')+'🇬🇧 English','apix:lang:en')],[app_button(self.username,'App settings' if en else 'Настройки приложения','settings')],
+            [button('◀ Back' if en else '◀ Назад','apix:menu:more')]],self.username,append_app=False,formatted=True)
+    def _pinterest_start(self,s,user,d):
+        if not self.pinterest_preview:return d,self._unavailable('📌 Pinterest\n\nСценарий Pinterest пока не подключён в MAX. Генерация не запускается.')
+        if d and d.get('step')!='pinterest':return d,self._render(d,user.credits_minor,'У вас уже есть черновик. Завершите или отмените его.')
+        d=d or self._state('pinterest',preview=True,phase='scene')
+        return d,self._render_pinterest(d)
+    def _render_pinterest(self,d,notice=''):
+        if not self.pinterest_preview:return self._unavailable('Тест Pinterest закрыт.')
+        phase=d['phase'];rows=[];text=(notice+'\n\n' if notice else '')+'📌 Pinterest · тестовый режим\n\n'
+        text+='Загрузка файлов и платный запуск закрыты. Можно проверить шаги настройки.\n\n'
+        if phase=='scene':
+            text+='РЕФЕРЕНС\nФото, которое повторяем: сцена, свет и поза.'
+            rows=[[self._control(d,'pin_next','Пропустить загрузку (тест)')]]
+        elif phase=='identity':
+            text+='ТЫ\nВаше основное фото. Внешность берётся с него.'
+            rows=[[self._control(d,'pin_next','Пропустить загрузку (тест)')]]
+        elif phase=='extra':
+            text+=f"Дополнительные ракурсы помогают сохранить лицо и пропорции. До {self.pinterest_preview['max_identity_angles']} фото. Файлы не загружены."
+            rows=[[self._control(d,'pin_add','➕ Добавить фото')],[self._control(d,'pin_next','➡️ Продолжить')],[self._control(d,'pin_clear','🗑 Убрать дополнительные фото')]]
+        elif phase=='height':text+='Рост:\nВведите число от 120 до 230 см.'
+        elif phase=='weight':text+='Вес:\nВведите число от 30 до 250 кг.'
+        elif phase=='review':
+            text+=f"РЕФЕРЕНС: не загружен\nТЫ: не загружен\n\nРост: {d['height']} см\nВес: {d['weight']} кг\n\nТариф не рассчитан. Запуск закрыт."
+            rows=[[self._control(d,'pin_edit','Изменить рост и вес')]]
+        rows+=[[app_button(self.username,'Открыть Pinterest в приложении','pinterest')],self._cancel_row(d),[home_button()]]
+        return body(text,rows,self.username,append_app=False)
+    def _pinterest_event(self,s,user,d,event):
+        if event.name=='attachment':return d,self._render_pinterest(d,'Файл не загружен и не использован; локальные превью можно выбрать в приложении.')
+        if event.name in ('text','/prompt'):
+            phase=d['phase'];value=event.value.strip()
+            if phase in ('height','weight'):
+                low,high=(120,230) if phase=='height' else (30,250)
+                if re.fullmatch(r'[0-9]{2,3}',value) and low<=int(value)<=high:
+                    d=self._rotate(d,**{phase:int(value),'phase':'weight' if phase=='height' else 'review'})
+                    return d,self._render_pinterest(d)
+                return d,self._render_pinterest(d,f'Введите целое число от {low} до {high}.')
+            return d,self._render_pinterest(d,'Продолжите кнопкой.')
+        parts=event.value.split(':')
+        if len(parts)!=3 or parts[1]!=d.get('nonce'):return d,self._render_pinterest(d,'Кнопка устарела.')
+        action=parts[2];phase=d['phase']
+        if action=='cancel':return {},self._home(s,user,notice='Черновик отменён.')
+        if action=='pin_next' and phase in ('scene','identity','extra'):
+            d=self._rotate(d,phase={'scene':'identity','identity':'extra','extra':'height'}[phase])
+            return d,self._render_pinterest(d)
+        if action in ('pin_add','pin_clear') and phase=='extra':return d,self._render_pinterest(d,'Дополнительные фото не загружены.')
+        if action=='pin_edit' and phase=='review':
+            d=self._rotate(d,phase='height');return d,self._render_pinterest(d)
+        return d,self._render_pinterest(d,'Запуск в тестовом режиме закрыт.')
     def _active(self,s,kind):
         if not self.generation.enabled:return []
         result=[]
@@ -173,6 +257,7 @@ class BotFlow:
         if not d:return menu(self.username,credits,notice,native_sections=self.native_sections)
         prefix=(notice+'\n') if notice else ''
         step=d['step']
+        if step=='pinterest':return self._render_pinterest(d,notice)
         if step=='cashout':return self._cash_view(d,credits,notice)
         if step=='payment':return body(prefix+'Пополнение: откройте актуальный счёт кнопкой.',[[button('Баланс','apix:menu:balance')],[self._control(d,'pay_exit','Назад')]],self.username)
         if d.get('preview'):prefix+='🧪 Тестовый режим: выбор и настройки доступны, запуск и списания закрыты.\n\n'
@@ -576,6 +661,10 @@ class BotFlow:
         name=event.name;value=event.value;credits=user.credits_minor
         if d.get('step')=='payment':return self._pay_handle(s,user,event,d)
         if d.get('step')=='cashout':return self._cash_handle(s,user,event,d)
+        if d.get('step')=='pinterest' and (name in ('text','/prompt','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:")):
+            return self._pinterest_event(s,user,d,event)
+        if name=='/pinterest':return self._pinterest_start(s,user,d)
+        if name=='/settings':return d,self._settings(user)
         if name in ('/exchange','/withdraw'):return self._cash_start(s,user,d,'exchange' if name=='/exchange' else 'withdrawal')
         if self.payments and (name in ('/balance','/topup') or (name=='callback' and value=='apix:menu:balance')):
             if self.payments.enabled or self.payments.active_in(s,user.id):return self._pay_begin(s,user,d)
@@ -613,14 +702,15 @@ class BotFlow:
             if target in MENU:return self._start(s,target,d,credits)
             if target=='home':return d,self._home(s,user,d)
             if target=='resume':return d,self._render(d,credits) if d else self._home(s,user,d)
-            if target=='new':return d,self._render(d,credits,'Чтобы начать новую работу, отмените текущий черновик.') if d else create_hub(self.username)
-            if target=='create':return d,create_hub(self.username)
-            if target=='more':return d,more_hub(self.username,admin=self._admin(s,user),native_sections=self.native_sections)
+            if target=='new':return d,self._render(d,credits,'Чтобы начать новую работу, отмените текущий черновик.') if d else create_hub(self.username,user.language)
+            if target=='create':return d,create_hub(self.username,user.language)
+            if target=='more':return d,more_hub(self.username,admin=self._admin(s,user),native_sections=self.native_sections,language=user.language)
             if target in self.native_sections:return d,self.content.start(s,user,target)
             if target=='photo_prompt':return self._start(s,'analysis',d,credits,analysis_mode='image')
             if target=='video_prompt':return self._start(s,'analysis',d,credits,analysis_mode='video')
             if target=='help':return d,self._help()
-            if target=='pinterest':return d,self._unavailable('📌 Pinterest\n\nСценарий Pinterest пока не подключён в MAX. Генерация не запускается.')
+            if target=='pinterest':return self._pinterest_start(s,user,d)
+            if target=='settings':return d,self._settings(user)
             if target=='test':
                 if not self._admin(s,user):return d,self._unavailable('Доступ ограничен.')
                 return d,body('🧪 Тест APIX MAX\nДоступность моделей и режимов проверяется в каталоге. Без подтверждения платная задача не запускается.',[[button('Каталог моделей','apix:menu:catalog')],[home_button()]],self.username,append_app=False)
@@ -632,6 +722,8 @@ class BotFlow:
             if target=='referral_history':return d,self._cash_result(s,user)
             if target=='balance':return d,self._unavailable('💳 Пополнение пока недоступно.\nБаланс: '+balance(credits))
             return d,None
+        if parts[1]=='lang' and len(parts)==3 and parts[2] in ('ru','en'):
+            user.language=parts[2];return d,self._settings(user,'Language changed.' if user.language=='en' else 'Язык изменён.')
         if parts[1]=='content' and self.content:return d,self.content.callback(s,user,parts,content_context)
         if parts[1]=='cashcancel' and self.cashouts and len(parts)==3:
             try:

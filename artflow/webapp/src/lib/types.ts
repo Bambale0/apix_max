@@ -51,6 +51,7 @@ export interface TestModelPreview {
 
 export interface UserProfile {
   test_model_previews?: TestModelPreview[];
+  pinterest_preview?:boolean;
   catalog_admin?:boolean;
   user_admin?:boolean;
   operations_admin?:boolean;
@@ -144,6 +145,7 @@ export interface ModelInfo {
 }
 
 export interface GenerationTask {
+  service_id?:string;
   native_generation?: boolean;
   publication_allowed?: boolean;
   library_allowed?:boolean;

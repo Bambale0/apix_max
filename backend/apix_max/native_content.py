@@ -13,6 +13,7 @@ from .feed import FeedError
 from .trends import TrendMissing
 from .generation import GenerationDisabled
 from .library import LibraryError
+from .private_recipe import is_service_recipe
 from .db import LibraryPrompt,FeedPublication,GenerationJob,CatalogModel
 from sqlalchemy import select
 
@@ -188,7 +189,7 @@ class NativeContent:
             if s.get(FeedPublication,job.id):
                 rows.append([hint(self.username,'Открыть публикацию','feedview',job.id)])
             else:rows.append([button('📤 Опубликовать в ленте',f'apix:content:publish:{job.id}')])
-        if self.library.enabled and job.repeat_source_id is None and job.trend_source_id is None and job.payload.get('prompt'):
+        if self.library.enabled and not is_service_recipe(job) and job.repeat_source_id is None and job.trend_source_id is None and job.payload.get('prompt'):
             try:self.library._model(s,job.model_key)
             except LibraryError:pass
             else:
@@ -237,7 +238,7 @@ class NativeContent:
                     with s.begin_nested():self.feed.publish_in(s,user.id,ident)
                     return self.feed_page(s,user,'mine',0,exact=self.feed.item_in(s,user.id,ident),notice='Работа опубликована.')
                 if action=='fromjob':
-                    if not self.library.enabled or job.repeat_source_id is not None or job.trend_source_id is not None or not job.payload.get('prompt'):raise ValueError('Промпт недоступен')
+                    if not self.library.enabled or is_service_recipe(job) or job.repeat_source_id is not None or job.trend_source_id is not None or not job.payload.get('prompt'):raise ValueError('Промпт недоступен')
                     self.library._model(s,job.model_key)
                     nonce=self._prepare(context,'fromjobconfirm',ident)
                     return body('Отправить промпт этой работы на модерацию? После одобрения текст станет доступен другим пользователям.',

@@ -4,6 +4,7 @@ import uuid
 from sqlalchemy import select
 from pydantic import ValidationError
 from .db import GenerationJob,MediaObject
+from .private_recipe import is_service_recipe
 from .generation import GenerationInput,GenerationMissing,GenerationError
 from .media import MediaStore,MediaError,MediaMissing,Output
 from .media_probe import duration_us
@@ -41,7 +42,7 @@ class OwnMedia:
             row=self._job(s,user_id,job_id)
             # An inherited prompt is NOT the viewer's own prompt, even if the
             # repeat's rendered result belongs to them. Never expose it.
-            if row.repeat_source_id is not None or row.trend_source_id is not None or row.kind not in ('image','video'):raise GenerationMissing('Рецепт недоступен')
+            if is_service_recipe(row) or row.repeat_source_id is not None or row.trend_source_id is not None or row.kind not in ('image','video'):raise GenerationMissing('Рецепт недоступен')
             fields=set(GenerationInput.model_fields)-{'conversation'}
             try:value=GenerationInput.model_validate({k:v for k,v in row.payload.items() if k in fields})
             except (ValidationError,AttributeError) as exc:raise GenerationMissing('Рецепт недоступен') from exc

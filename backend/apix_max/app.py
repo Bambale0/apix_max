@@ -33,6 +33,7 @@ from .trends import TrendService,TrendDraft,TrendChange,TrendRevision,TrendMissi
 from .library import LibraryService,PromptSubmission,Review,LibraryError,LibraryDenied,LibraryMissing,LibraryDisabled,LibraryConflict
 from .media import MediaStore, MediaMissing, MediaError, Output
 from .own_media import OwnMedia
+from .pinterest import PinterestService,PinterestInput,PinterestSubmit,preview_info as pinterest_preview_info,MODEL as PINTEREST_MODEL
 from .media_upload import MediaUploads,UploadInit,UploadConflict,UploadExpired,UploadQuota,CHUNK_BYTES
 from .user_admin import UserAdmin,UserAdminDenied,UserAdminMissing,UserAdminConflict,AccessChange
 from .operations_admin import OperationsAdmin,OperationsDenied,OperationsConflict
@@ -67,7 +68,9 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False, pinterest_enabled:bool=False, pinterest_private_recipe:str|None=None) -> FastAPI:
+    if pinterest_enabled and (not generation_enabled or not synthetic_model_catalog or settings is None or store is None or store.engine.dialect.name!="sqlite"):
+        raise ValueError("Pinterest admission is verified only in explicit synthetic local tests")
     if test_model_preview_enabled and (not bot_flows_enabled or generation_enabled or bot_media_enabled or synthetic_model_catalog or settings is None or store is None or store.engine.dialect.name!="sqlite"):
         raise ValueError("Model preview requires an isolated, non-billable SQLite test runtime")
     if manual_credit_test_enabled and (settings is None or store is None):raise ValueError("Manual credit requires explicit synthetic test settings/store")
@@ -127,12 +130,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     trends = TrendService(store,generations,enabled=trends_enabled)
     from .native_content import NativeContent
     content=NativeContent(settings.bot_username,feed,trends,library)
+    pinterest= PinterestService(store,generations,enabled=pinterest_enabled,private_recipe=pinterest_private_recipe)
     bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles,model_preview_enabled=test_model_preview_enabled,content=content)
     if test_model_preview_enabled:
         from .model_preview import media_preview_shapes
         preview_profiles = media_preview_shapes(bot_flow.previews)
+        pinterest_spec=next((sp for row,sp in bot_flow.previews if row.key==PINTEREST_MODEL),None)
+        pinterest_preview=pinterest_preview_info(pinterest_spec) if pinterest_spec else None
+        bot_flow.pinterest_preview=pinterest_preview if pinterest_preview and pinterest_preview['preview_only'] else None
     else:
         preview_profiles = None
+        pinterest_preview = None
     app = FastAPI(title="APIX MAX", docs_url=None, redoc_url=None, openapi_url=None)
 
     if lava_refund_inbox is None:
@@ -187,7 +195,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/me")
     def me(user: User = Depends(current_user)):
-        return {**profile(user),**({"test_model_previews":preview_profiles} if preview_profiles is not None else {}),"catalog_admin":catalog.granted(user.id),"user_admin":user_admin.granted(user.id),"operations_admin":operations.granted(user.id),"finance_admin":finance.granted(user.id),"manual_credit_admin":manual_credit.granted(user.id),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id),"referral_risk_reviewer":risk_service.granted(user.id)}
+        return {**profile(user),**({"test_model_previews":preview_profiles,"pinterest_preview":bool(pinterest_preview and pinterest_preview["preview_only"])} if preview_profiles is not None else {}),"catalog_admin":catalog.granted(user.id),"user_admin":user_admin.granted(user.id),"operations_admin":operations.granted(user.id),"finance_admin":finance.granted(user.id),"manual_credit_admin":manual_credit.granted(user.id),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id),"referral_risk_reviewer":risk_service.granted(user.id)}
 
     def user_admin_call(fn,*args):
         try:return fn(*args)
@@ -302,6 +310,30 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             raise HTTPException(403, "Доступ ограничен") from None
         except CatalogConflict:
             raise HTTPException(409, "Каталог изменился. Обновите данные") from None
+
+    @app.get("/api/v1/services/pinterest")
+    def pinterest_info(_user: User=Depends(current_user)):
+        if pinterest_preview and pinterest_preview['preview_only']:return pinterest_preview
+        if not pinterest.enabled:raise HTTPException(404,"Pinterest пока недоступен")
+        try:
+            with store.transaction() as s:return pinterest.info(s)
+        except GenerationDisabled as exc:raise HTTPException(503,str(exc)) from None
+
+    @app.post("/api/v1/services/pinterest/quote")
+    def pinterest_quote(data:PinterestInput,user:User=Depends(current_user)):
+        try:
+            q=pinterest.quote(user.id,data)
+            return {"quote_revision":q.revision,"cost_minor":q.cost_minor,"cost_credits":q.cost_minor/100,"can_run":q.balance_minor>=q.cost_minor}
+        except GenerationDisabled as exc:raise HTTPException(503,str(exc)) from None
+        except GenerationError as exc:raise HTTPException(422,str(exc)) from None
+
+    @app.post("/api/v1/services/pinterest/run",status_code=202)
+    def pinterest_run(data:PinterestSubmit,user:User=Depends(current_user)):
+        try:return {"ok":True,"task":pinterest.run(user.id,data)}
+        except GenerationDisabled as exc:raise HTTPException(503,str(exc)) from None
+        except (GenerationConflict,WalletConflict) as exc:raise HTTPException(409,str(exc)) from None
+        except InsufficientCredits:raise HTTPException(402,"Недостаточно кредитов") from None
+        except (GenerationError,ValueError) as exc:raise HTTPException(422,str(exc)) from None
 
     @app.get("/api/v1/models/{kind}")
     def models(kind: Literal["image", "video", "music", "analysis", "assistant"], _user: User = Depends(current_user)):

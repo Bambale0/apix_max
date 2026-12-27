@@ -47,6 +47,7 @@ import { revokePaymentAccess, subscribePaymentAccessRevoked } from "@/lib/topup-
 import { isInsufficientCreditError } from "@/lib/credit-recovery";
 import { creditErrorToast } from "@/lib/credit-error-toast";
 import { SettingsScreen } from "@/features/settings-screen";
+import { openPinterestService } from "@/features/pinterest-service-runner";
 import { TrendsScreen } from "@/features/trends-screen";
 import { openTrendRunner } from "@/features/trend-runner";
 import { ApiError, FEED_PAGE_SIZE, MAX_HISTORY_ITEMS, MiniAppApi } from "@/lib/api";
@@ -503,6 +504,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         if (section === "owner") { setActiveTab(allowed ? "owner" : "profile"); return; }
         if (section === "library") { setLibraryTarget(null); setActiveTab(bootstrap.user.native_library_enabled ? "library" : "ideas"); return; }
         if (section === "studio") { setActiveTab("home"); return; }
+        if(section==="pinterest"){setActiveTab("services");if(bootstrap.user.pinterest_preview)openPinterestService();return;}
         if (section === "feed" || section === "trends" || section === "settings") setActiveTab(section);
         return;
       }
@@ -1362,12 +1364,12 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const screen = (() => {
     if (activeTab === "billing" && api) return <LilacBilling key={data.user.id} api={api} user={data.user} onTopup={() => setBalanceOpen(true)} />;
     if (lilac && api) {
-      if (activeTab === "home") return <LilacHome api={api} winter={winter} data={data} drafts={[imageDraft, videoDraft, motionDraft]} testDrafts={ownerPreview??undefined} onNavigate={navigateStudio} onResume={setActiveTab} onTask={openTask} onFeedItem={item => {
+      if (activeTab === "home") return <LilacHome api={api} winter={winter} data={data} drafts={[imageDraft, videoDraft, motionDraft]} testDrafts={ownerPreview??undefined} onPinterest={data.user.pinterest_preview?()=>openPinterestService():undefined} onNavigate={navigateStudio} onResume={setActiveTab} onTask={openTask} onFeedItem={item => {
         if (latestActor.current !== data.user.id) return;
         setHomeFeedSelection({ owner: data.user.id, item });
         setActiveTab("feed");
       }} />;
-      if (activeTab === "create") return <LilacCreate onNavigate={navigateStudio} testMode={testPreviews!==undefined} />;
+      if (activeTab === "create") return <LilacCreate onNavigate={navigateStudio} testMode={testPreviews!==undefined} onPinterest={data.user.pinterest_preview?()=>openPinterestService():undefined}/>;
       if (activeTab === "ideas") return <><LilacIdeas onNavigate={setActiveTab} />{data.user.trend_manager&&<NativeTrendManager api={api} imageModels={data.imageModels} videoModels={data.videoModels} onChanged={()=>void loadTrends()}/>}</>;
       if (activeTab === "assistant") return <div className="lilac-page">{nativeTextPanel("assistant")}</div>;
       if (activeTab === "music") return <div className="lilac-page"><header className="lilac-title"><h1>Модель недоступна</h1><span>Выберите фото или видео в каталоге APIX MAX.</span></header><Button onClick={() => setActiveTab("models")}>Каталог моделей</Button></div>;

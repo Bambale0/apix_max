@@ -1541,3 +1541,41 @@ test("native trend view uses exact published metadata without loading a repeat p
   await expect(dialog).toContainText("Запуск в тестовом режиме закрыт.");
   expect(calls.filter(p=>p.includes("native-plan")||p.includes("native-run")||p.includes("generate"))).toEqual([]);
 });
+
+test("MAX Pinterest preview opens from the native signed menu and keeps reference files local",async({page})=>{
+  const raw=signed+"&start_param=section_pinterest";
+  const writes:string[]=[];
+  const info={id:"pinterest",title:"Pinterest AI",description:"Повторяй Pinterest-сцены со своей внешностью",model:"nano-banana-pro",quality:"2K",price_credits:null,preview_only:true,available:false,max_identity_angles:2,height_min_cm:120,height_max_cm:230,weight_min_kg:30,weight_max_kg:250};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(value=>{(window as any).WebApp={initData:value,BackButton:{onClick(){},offClick(){}}};},raw);
+  await page.route("**/api/**",r=>{
+    const p=new URL(r.request().url()).pathname;
+    if(r.request().method()!=="GET"&&(/pinterest|media\/reference|generate|upload/.test(p)))writes.push(p);
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false,pinterest_preview:true,test_model_previews:[]}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/services/pinterest"){expect(r.request().headers()["x-max-init-data"]).toBe(raw);return r.fulfill({json:info});}
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  const dialog=page.getByRole("dialog",{name:"Повтори фото с Pinterest"});
+  await expect(dialog).toBeVisible({timeout:15000});
+  await expect(dialog.getByRole("button",{name:"Запуск закрыт"})).toBeDisabled();
+  const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9UG1sAAAAASUVORK5CYII=","base64");
+  await dialog.getByLabel("Загрузить референс Pinterest").setInputFiles({name:"scene.png",mimeType:"image/png",buffer:png});
+  await dialog.getByLabel("Загрузить ваше фото").setInputFiles({name:"identity.png",mimeType:"image/png",buffer:png});
+  await expect(dialog.getByText("Выбрано локально",{exact:true})).toHaveCount(2);
+  await dialog.getByLabel("Добавить дополнительные ракурсы").setInputFiles([{name:"angle1.png",mimeType:"image/png",buffer:png},{name:"angle2.png",mimeType:"image/png",buffer:png}]);
+  await expect(dialog.getByLabel("Удалить ракурс 1")).toBeVisible();
+  await expect(dialog.getByLabel("Добавить дополнительные ракурсы")).toHaveCount(0);
+  await dialog.getByLabel("Рост",{exact:true}).fill("119");
+  await expect(dialog.getByText("Рост должен быть от 120 до 230 см.")).toBeVisible();
+  await dialog.getByLabel("Рост",{exact:true}).fill("170");
+  await dialog.getByLabel("Вес",{exact:true}).fill("65");
+  await expect(dialog.getByText("Тестовые настройки готовы. Фото не отправлены.")).toBeVisible();
+  await expect(dialog.getByRole("button",{name:"Запуск закрыт"})).toBeDisabled();
+  await expect(dialog.getByText("0 💋",{exact:true})).toHaveCount(0);
+  expect(writes).toEqual([]);
+});

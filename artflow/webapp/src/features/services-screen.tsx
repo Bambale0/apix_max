@@ -107,7 +107,6 @@ function ServicesScreen({
   const videoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (nativeMax) return;
     let active = true;
     fetchPinterestServiceInfo()
       .then((info) => {
@@ -134,7 +133,7 @@ function ServicesScreen({
   const pinterestPrice = pinterestLoading
     ? "…"
     : pinterestService
-      ? formatKisses(pinterestService.price_credits, { compact: true })
+      ? pinterestService.preview_only?"Тест":pinterestService.price_credits!=null?formatKisses(pinterestService.price_credits, { compact: true }):"—"
       : "—";
 
   const services = [
@@ -146,7 +145,7 @@ function ServicesScreen({
     { title: "Помощь", description: "Task ID и ошибки", icon: LifeBuoy, tab: (lilac ? "help" : "profile") as AppTab },
     {
       title: "Pinterest",
-      legacyOnly: true,
+      legacyOnly: !(pinterestService?.preview_only||pinterestService?.available),
       description: pinterestService?.description || "Pinterest AI со своей внешностью",
       icon: Sparkles,
       pinterest: true,
@@ -167,7 +166,7 @@ function ServicesScreen({
       <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-7">
         {services.map(({ title, description, icon: Icon, tab, pinterest, badge, price }) => {
           const serviceTitle = pinterest
-            ? `${description}${pinterestLoading ? " · цена загружается" : pinterestService ? ` · запуск ${pinterestPrice}` : " · откройте для повторной проверки"}`
+            ? `${description}${pinterestLoading ? " · цена загружается" : pinterestService ? pinterestService.preview_only?" · тестовый режим":` · запуск ${pinterestPrice}` : " · откройте для повторной проверки"}`
             : description;
           return (
             <button

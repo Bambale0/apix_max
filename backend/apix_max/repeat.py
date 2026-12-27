@@ -31,8 +31,10 @@ class RepeatMissing(GenerationError):
     pass
 
 
+from .private_recipe import is_service_recipe
+
 def source_eligible(s,job,store=None):
-    if job.status!='done' or job.kind not in ('image','video') or job.payload.get('mode') not in ('text','image'):
+    if is_service_recipe(job) or job.status!='done' or job.kind not in ('image','video') or job.payload.get('mode') not in ('text','image'):
         return False
     model=s.get(CatalogModel,job.model_key)
     if not model or not model.enabled or store is not None and not store.model_allowed(model) or not isinstance(model.contract.get('generation'),dict) or model.contract['generation'].get('verified') is not True:

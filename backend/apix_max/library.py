@@ -8,6 +8,7 @@ from pydantic import BaseModel,ConfigDict,Field
 from sqlalchemy import select,func
 from .db import CatalogModel, GenerationJob, LibraryPrompt, LibraryTag, LibraryReaction, PromptModerator, MediaObject, User
 from .feed import PUBLIC_TYPES
+from .private_recipe import is_service_recipe
 
 class LibraryError(ValueError): pass
 class LibraryMissing(LibraryError): pass
@@ -89,7 +90,7 @@ class LibraryService:
         self._require()
         job=s.scalar(select(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.user_id==actor).with_for_update())
         if job is None:raise LibraryMissing('Работа не найдена')
-        if job.repeat_source_id is not None or job.trend_source_id is not None or job.status!='done':raise LibraryError('Нельзя публиковать закрытый промпт')
+        if is_service_recipe(job) or job.repeat_source_id is not None or job.trend_source_id is not None or job.status!='done':raise LibraryError('Нельзя публиковать закрытый промпт')
         self._model(s,job.model_key)
         text=job.payload.get('prompt')
         if not isinstance(text,str) or not text.strip():raise LibraryError('Промпт недоступен')
