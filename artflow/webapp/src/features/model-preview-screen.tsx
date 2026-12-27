@@ -1,0 +1,115 @@
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Select } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { AspectRatioGlyph, CreationModeGlyph, creationModeHint } from "@/components/creation-controls";
+import { Check, Film, ImageIcon, Layers2, SlidersHorizontal, Upload } from "lucide-react";
+import { cn } from "@/lib/utils";
+import type { TestModelPreview } from "@/lib/types";
+import type { ReactNode } from "react";
+
+/** Local, actor-scoped preview only. No MediaStore, API, quote or submit callbacks. */
+export interface PreviewDraft {
+  model: string;
+  mode: string;
+  prompt: string;
+  aspectRatio: string;
+  quality: string;
+  resolution: string;
+  duration: number;
+  count: number;
+  audio: boolean;
+}
+
+const modes: Record<string,string> = {text:"Текст", image:"Фото", video:"Видео", audio:"Аудио"};
+const refs: Record<string,string> = {image:"Фото",video:"Видео",audio:"Аудио",file:"Файлы"};
+function first<T>(value:T|undefined, options:T[], fallback:T):T {
+  return value !== undefined && options.includes(value) ? value : options[0] ?? fallback;
+}
+function ratios(model:TestModelPreview,mode:string) {
+  return !model.aspect_ratio_modes.length || model.aspect_ratio_modes.includes(mode) ? model.aspect_ratios : [];
+}
+function qualities(model:TestModelPreview,mode:string) {
+  return Object.keys(model.quality_by_mode).length ? model.quality_by_mode[mode] ?? [] : model.quality;
+}
+export function normalizePreview(model:TestModelPreview, previous?:Partial<PreviewDraft>):PreviewDraft {
+  const mode=first(previous?.mode,model.modes,"text");
+  return {
+    model:model.key,mode,prompt:previous?.prompt??"",
+    aspectRatio:first(previous?.aspectRatio,ratios(model,mode),""),
+    quality:first(previous?.quality,qualities(model,mode),""),
+    resolution:first(previous?.resolution,model.resolutions,""),
+    duration:first(previous?.duration,model.durations,0),
+    count:first(previous?.count,model.counts,1),audio:model.generate_audio_option ? previous?.audio??true : true,
+  };
+}
+function Group({label,children,className}:{label:string;children:ReactNode;className?:string}) {
+  return <div className={cn("apix-parameter-group grid min-w-0 gap-1",className)} role="group" aria-label={label}>
+    <p className="text-xs font-medium">{label}</p><div className="apix-parameter-chips flex min-w-0 flex-wrap gap-1.5">{children}</div>
+  </div>;
+}
+function Chips<T extends string|number|boolean>({label,values,value,onChange,format}:{label:string;values:T[];value:T;onChange:(v:T)=>void;format?:(v:T)=>string}) {
+  if(!values.length)return null;
+  return <Group label={label}>{values.map(v=><button type="button" key={String(v)} aria-pressed={value===v}
+    className={cn("apix-focus-ring min-h-8 rounded-lg border px-2.5 text-xs font-semibold transition",value===v?"border-primary/45 bg-primary/15 text-primary":"border-border bg-card/45 text-muted-foreground")}
+    onClick={()=>onChange(v)}>{format?format(v):String(v)}</button>)}</Group>;
+}
+
+export function ModelPreviewScreen({kind,models,draft,onChange}:{kind:"image"|"video";models:TestModelPreview[];draft?:PreviewDraft;onChange:(draft:PreviewDraft)=>void}) {
+  const model=models.find(m=>m.key===draft?.model)??models[0];
+  const title=kind==="image"?"Фото":"Видео",Icon=kind==="image"?ImageIcon:Film;
+  if(!model)return <div className="lilac-panel" role="status">Нет доступных настроек для теста.</div>;
+  const value=normalizePreview(model,draft),more=value.prompt.length>model.max_prompt;
+  const set=(patch:Partial<PreviewDraft>)=>onChange(normalizePreview(model,{...value,...patch}));
+  const ratioOptions=ratios(model,value.mode),qualityOptions=qualities(model,value.mode);
+  const durationIndex=Math.max(0,model.durations.indexOf(value.duration));
+  const visibleDurations=model.durations.length>10?model.durations.filter(n=>n===model.durations[0]||n===model.durations[model.durations.length-1]||n%5===0||n===value.duration):model.durations;
+  return <div className="apix-generation-layout creation-editor grid min-w-0 gap-3" data-creation-kind={kind} data-testid="model-preview-editor">
+    <div className="creation-editor-scroll"><div className="apix-generation-main grid min-w-0 gap-2.5">
+      <div className="apix-generation-titlebar flex min-w-0 items-center justify-between gap-2 px-0.5">
+        <div className="flex items-center gap-2"><span className="apix-generation-icon grid size-8 shrink-0 place-items-center rounded-lg bg-primary/12 text-primary"><Icon className="size-4"/></span><div>
+          <h1 className="apix-generation-title text-lg font-bold tracking-tight sm:text-xl">{title}</h1>
+          <p className="apix-generation-subtitle text-[11px] text-muted-foreground">{kind==="image"?"Опишите идею или добавьте свои фото.":"Создайте сцену по описанию или своим материалам."}</p>
+        </div></div><Badge variant="outline">Тест</Badge>
+      </div>
+      <p className="ux2-inline-notice text-xs" role="status">Тестовый режим. Настройки доступны, загрузка, расчёт цены и запуск закрыты.</p>
+      <Card className="apix-generation-card creation-idea-panel min-w-0 overflow-hidden"><CardContent className="apix-generation-card-content grid min-w-0 gap-2.5">
+        <label className="creation-model-field grid min-w-0 gap-1 text-xs font-medium">Модель
+          <Select aria-label="Модель" value={model.key} onChange={event=>{const next=models.find(m=>m.key===event.target.value);if(next)onChange(normalizePreview(next,value));}}>
+            {models.map(m=><option key={m.key} value={m.key}>{m.display_name}</option>)}
+          </Select>
+        </label>
+        <Group label="Режим" className="creation-modes">{model.modes.map(mode=><button type="button" key={mode} aria-label={modes[mode]??mode} aria-pressed={value.mode===mode} className="creation-mode apix-focus-ring" onClick={()=>set({mode})}>
+          <span className="creation-mode-art"><CreationModeGlyph mode={mode}/></span><span className="creation-mode-copy"><strong>{modes[mode]??mode}</strong><small>{creationModeHint(mode)}</small></span>{value.mode===mode&&<Check className="creation-mode-check" aria-hidden="true"/>}
+        </button>)}</Group>
+        <label className="creation-prompt-field grid min-w-0 gap-1 text-xs font-medium">Промпт
+          <Textarea className="apix-prompt-input min-h-24" value={value.prompt} placeholder="Сцена, стиль, свет, движение, детали" maxLength={Math.max(model.max_prompt,value.prompt.length)} aria-invalid={more||undefined} onChange={e=>set({prompt:e.target.value})}/>
+          <span className="text-[10px] text-muted-foreground">{value.prompt.length.toLocaleString("ru-RU")} / {model.max_prompt.toLocaleString("ru-RU")}</span>
+          {more&&<span role="alert">Промпт длиннее лимита новой модели. Текст сохранён.</span>}
+        </label>
+        {value.mode!=="text"&&model.max_refs>0&&<div className="grid gap-2"><p className="text-xs font-medium">Референсы (до {model.max_refs})</p>
+          <div className="flex flex-wrap gap-1.5">{model.reference_kinds.map(k=><Badge key={k} variant="outline">{refs[k]??k}: до {model.reference_limits[k]??model.max_refs}</Badge>)}</div>
+          <Button type="button" variant="outline" disabled><Upload/>Добавить материалы (тест)</Button><p className="text-[10px] text-muted-foreground">Файлы не отправляются на сервер.</p>
+        </div>}
+      </CardContent></Card>
+      <Card className="apix-generation-card creation-output-panel min-w-0 overflow-hidden"><CardHeader className="apix-generation-card-header pb-2"><CardTitle className="creation-settings-title"><SlidersHorizontal aria-hidden="true"/>Параметры</CardTitle></CardHeader>
+        <CardContent className="apix-generation-card-content grid min-w-0 gap-3">
+          {ratioOptions.length>0&&<Group label="Формат" className="creation-ratios">{ratioOptions.map(r=><button type="button" key={r} aria-label={r} aria-pressed={value.aspectRatio===r} className="creation-ratio apix-focus-ring" onClick={()=>set({aspectRatio:r})}><AspectRatioGlyph ratio={r}/><span>{r}</span></button>)}</Group>}
+          {model.aspect_ratio_min_refs>0&&ratioOptions.length>0&&<p className="text-xs text-muted-foreground">Формат применяется от {model.aspect_ratio_min_refs} референсов; одно фото сохраняет свой формат.</p>}
+          <Chips label="Качество" values={qualityOptions} value={value.quality} onChange={quality=>set({quality})}/>
+          {model.fixed_bundle_outputs?<p className="text-sm">{model.fixed_bundle_outputs} изображения за одну задачу</p>:<Chips label="Результатов в задаче" values={model.counts} value={value.count} onChange={count=>set({count})}/>}
+          {model.durations.length>0&&<div className="apix-parameter-group grid min-w-0 gap-1.5"><div className="flex items-center justify-between gap-2"><p className="text-xs font-medium">Длительность</p><Badge variant="outline">{value.duration} сек</Badge></div>
+            <input type="range" min={0} max={Math.max(0,model.durations.length-1)} step={1} value={durationIndex} disabled={model.durations.length===1} aria-label="Длительность видео" aria-valuetext={value.duration+" секунд"} className="apix-focus-ring h-8 w-full cursor-pointer accent-primary" onChange={e=>{const duration=model.durations[Number(e.target.value)];if(duration!==undefined)set({duration});}}/>
+            <div className="creation-duration-options flex flex-wrap items-center justify-between gap-1 text-[10px]">{visibleDurations.map(duration=><button key={duration} type="button" aria-pressed={value.duration===duration} className="creation-duration-choice apix-focus-ring min-w-0 rounded px-1 py-0.5" onClick={()=>set({duration})}>{duration} сек</button>)}</div>
+          </div>}
+          <Chips label="Разрешение" values={model.resolutions} value={value.resolution} onChange={resolution=>set({resolution})}/>
+          {model.generate_audio_option&&<Chips label="Звук" values={[true,false]} value={value.audio} format={v=>v?"Со звуком":"Без звука"} onChange={audio=>set({audio})}/>}
+        </CardContent>
+      </Card>
+    </div></div>
+    <aside className="apix-launch-bar xl:sticky xl:top-16 xl:self-start"><Card className="apix-launch-card border-primary/25 bg-popover/95 shadow-xl"><CardContent className="grid gap-2 p-2.5 sm:p-3">
+      <div className="apix-launch-row flex items-center justify-between gap-2"><div className="creation-launch-summary"><Layers2 aria-hidden="true"/><span><strong>{title}</strong><small>{model.display_name}</small></span></div><span className="text-xs">Тариф не рассчитан</span><Button disabled className="apix-submit-button w-full">Запуск закрыт</Button></div>
+    </CardContent></Card></aside>
+  </div>;
+}

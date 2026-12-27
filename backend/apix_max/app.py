@@ -117,6 +117,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     bot_admin_roles=(CatalogAdmin,)+tuple(role for service,role in (
         (user_admin,UserAdminRole),(operations,OperationsAdminRole),(manual_credit,ManualCreditAdminRole),(finance,FinanceAdminRole)) if service.enabled)
     bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles,model_preview_enabled=test_model_preview_enabled)
+    if test_model_preview_enabled:
+        from .model_preview import media_preview_shapes
+        preview_profiles = media_preview_shapes(bot_flow.previews)
+    else:
+        preview_profiles = None
     media = MediaStore(store)
     uploads=MediaUploads(store,max_bytes=int(os.environ.get("MAX_MEDIA_RESUMABLE_MAX_BYTES",str(media.max_bytes))))
     own_media=OwnMedia(store)
@@ -180,7 +185,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/me")
     def me(user: User = Depends(current_user)):
-        return {**profile(user),"catalog_admin":catalog.granted(user.id),"user_admin":user_admin.granted(user.id),"operations_admin":operations.granted(user.id),"finance_admin":finance.granted(user.id),"manual_credit_admin":manual_credit.granted(user.id),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id),"referral_risk_reviewer":risk_service.granted(user.id)}
+        return {**profile(user),**({"test_model_previews":preview_profiles} if preview_profiles is not None else {}),"catalog_admin":catalog.granted(user.id),"user_admin":user_admin.granted(user.id),"operations_admin":operations.granted(user.id),"finance_admin":finance.granted(user.id),"manual_credit_admin":manual_credit.granted(user.id),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id),"referral_risk_reviewer":risk_service.granted(user.id)}
 
     def user_admin_call(fn,*args):
         try:return fn(*args)

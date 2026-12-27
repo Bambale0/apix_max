@@ -52,3 +52,27 @@ def reviewed_previews():
         for key, (label, spec, route) in entries.items()
         if policy.routes.get((key, route.version)) == route
     )
+
+
+def media_preview_shapes(rows):
+    """Allowlist UI controls only. Never serialize VerifiedModel wholesale."""
+    media = [(row, spec) for row, spec in rows if row.kind in ('image', 'video')]
+    result = []
+    for row, spec in media:
+        label = row.label
+        if sum(r.kind == row.kind and r.label == row.label for r, _ in media) > 1:
+            label += ' · ' + ('по фото' if 'image' in spec.modes and 'text' not in spec.modes else 'по описанию')
+        result.append(dict(
+            key=row.key, kind=row.kind, name=row.label, display_name=label,
+            modes=spec.modes, aspect_ratios=spec.aspect_ratio,
+            aspect_ratio_modes=spec.aspect_ratio_modes,
+            aspect_ratio_min_refs=spec.aspect_ratio_min_refs,
+            quality=spec.quality, quality_by_mode=spec.quality_by_mode,
+            resolutions=spec.resolution, durations=spec.duration, counts=spec.counts,
+            max_prompt=spec.max_prompt, max_refs=spec.max_refs,
+            reference_kinds=spec.reference_kinds,
+            reference_limits=spec.reference_limits,
+            generate_audio_option=spec.generate_audio_option,
+            fixed_bundle_outputs=spec.fixed_bundle_outputs,
+        ))
+    return result

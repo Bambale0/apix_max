@@ -27,6 +27,7 @@ import { usePhotoUploads } from "@/lib/use-photo-uploads";
 import { photoUploading } from "@/lib/photo-upload";
 import { appendReferenceUrls, applyDraftPatch, modelSnapshotKey, selectGenerationInputs, referenceMaterials } from "@/lib/reference-selection";
 import { GenerationScreen } from "@/features/generation-screen";
+import { ModelPreviewScreen, normalizePreview, type PreviewDraft } from "@/features/model-preview-screen";
 import { ProfileScreen } from "@/features/profile-screen";
 import {NativeReferrals} from "@/features/native-referrals";
 import { ServicesScreen } from "@/features/services-screen";
@@ -297,6 +298,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const [videoPromptResult, setVideoPromptResult] = useState<VideoPromptResult | null>(null);
   const [referenceUploadingKind, setReferenceUploadingKind] = useState<GenerationDraft["kind"] | null>(null);
   const [videoUploadingKind, setVideoUploadingKind] = useState<GenerationDraft["kind"] | null>(null);
+  const [previewDrafts,setPreviewDrafts]=useState<{owner:number;image?:PreviewDraft;video?:PreviewDraft}|null>(null);
   const [imageDraft, setImageDraft] = useState<GenerationDraft>(() => emptyDraft("image"));
   const [videoDraft, setVideoDraft] = useState<GenerationDraft>(() => emptyDraft("video"));
   const [motionDraft, setMotionDraft] = useState<GenerationDraft>(() => emptyDraft("motion"));
@@ -309,7 +311,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     latestActor.current = null;
     refreshAbortRef.current?.abort();
     setLilac(false); setUx2(false); setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false); setNativeRepeat(null); setNativeTrend(null);
-    setData(null); setApi(null);
+    setData(null); setApi(null); setPreviewDrafts(null);
     publishStudioBalance(null);
     publishStudioActor(null);
     setErrorMessage("Сессия недоступна. Откройте приложение заново из бота."); setMode("locked");
@@ -668,7 +670,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       if (controller.signal.aborted) return;
       const ownerChanged = latestActor.current !== user.id;
       setData(current => current ? { ...current, user, ...(ownerChanged ? { recentTasks: [] } : {}) } : current);
-      if (ownerChanged) { setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false); }
+      if (ownerChanged) { setPreviewDrafts(null); setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false); }
       if (ownerChanged && lilac) { setLilac(false); setUx2(false); setMode("locked"); return; }
       if (user.miniapp_ux2_available !== true) {
         setLilac(false);
@@ -791,6 +793,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const submitGeneration = useCallback(async (kind: "image" | "video" | "motion", confirmed?: VideoConfirmation, shownHappyWanPrice?: number) => {
     if (!api || !data || submitting || submissionLock.current) return;
     const sourceDraft = currentDraft[kind];
+    if(data.user.test_model_previews!==undefined){toast.info("Запуск в тестовом режиме закрыт.");return;}
     const sourceModel=(kind==="image"?data.imageModels:data.videoModels).find(model=>model.key===sourceDraft.model);
     const legacyKling=isKling4(sourceDraft.model)&&!sourceModel?.native_generation;
     if (!legacyKling && sourceDraft.model !== HAPPYWAN && photoQueue.hasPending(kind)) return;
@@ -1297,7 +1300,15 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     return <LockedScreen message={errorMessage} botUsername={botUsername} retrying={retrying} onRetry={() => void initialize()} />;
   }
 
+  const testPreviews=data.user.test_model_previews;
+  const ownerPreview=previewDrafts?.owner===data.user.id?previewDrafts:null;
+  const setTestDraft=(kind:"image"|"video",draft:PreviewDraft)=>{
+    const owner=data.user.id;
+    if(latestActor.current!==owner)return;
+    setPreviewDrafts(current=>({...(current?.owner===owner?current:{owner}),[kind]:draft}));
+  };
   const navigateStudio = (tab: AppTab) => {
+    if(testPreviews!==undefined){setActiveTab(tab);return;}
     // The quick action promises photo-to-video, not a generic text-only form.
     if (tab === "video" && videoDraft.promptId === null && !photoQueue.hasPending()) {
       const current = data.videoModels.find(row => row.key === videoDraft.model);
@@ -1338,16 +1349,20 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const screen = (() => {
     if (activeTab === "billing" && api) return <LilacBilling key={data.user.id} api={api} user={data.user} onTopup={() => setBalanceOpen(true)} />;
     if (lilac && api) {
-      if (activeTab === "home") return <LilacHome api={api} winter={winter} data={data} drafts={[imageDraft, videoDraft, motionDraft]} onNavigate={navigateStudio} onResume={setActiveTab} onTask={openTask} onFeedItem={item => {
+      if (activeTab === "home") return <LilacHome api={api} winter={winter} data={data} drafts={[imageDraft, videoDraft, motionDraft]} testDrafts={ownerPreview??undefined} onNavigate={navigateStudio} onResume={setActiveTab} onTask={openTask} onFeedItem={item => {
         if (latestActor.current !== data.user.id) return;
         setHomeFeedSelection({ owner: data.user.id, item });
         setActiveTab("feed");
       }} />;
-      if (activeTab === "create") return <LilacCreate onNavigate={navigateStudio} />;
+      if (activeTab === "create") return <LilacCreate onNavigate={navigateStudio} testMode={testPreviews!==undefined} />;
       if (activeTab === "ideas") return <><LilacIdeas onNavigate={setActiveTab} />{data.user.trend_manager&&<NativeTrendManager api={api} imageModels={data.imageModels} videoModels={data.videoModels} onChanged={()=>void loadTrends()}/>}</>;
       if (activeTab === "assistant") return <div className="lilac-page">{nativeTextPanel("assistant")}</div>;
       if (activeTab === "music") return <div className="lilac-page"><header className="lilac-title"><h1>Модель недоступна</h1><span>Выберите фото или видео в каталоге APIX MAX.</span></header><Button onClick={() => setActiveTab("models")}>Каталог моделей</Button></div>;
-      if (activeTab === "models") return <LilacModels api={api} imageModels={data.imageModels} videoModels={data.videoModels} onSelect={(model, kind) => {
+      if (activeTab === "models") return <LilacModels api={api} imageModels={data.imageModels} videoModels={data.videoModels} previewModels={testPreviews} onSelectPreview={model=>{
+        if(testPreviews===undefined||latestActor.current!==data.user.id)return;
+        setTestDraft(model.kind,normalizePreview(model,ownerPreview?.[model.kind]));
+        setActiveTab(model.kind==="image"?"photo":"video");
+      }} onSelect={(model, kind) => {
         if (photoQueue.hasPending() || referenceUploadingKind || videoUploadingKind || submitting) { toast.info("Дождитесь завершения текущей операции."); return; }
         if (kind === "music") return;
         const target = kind === "image" ? "image" : model.modes?.includes("motion") ? "motion" : "video";
@@ -1415,6 +1430,10 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
           onRemix={(item, sourceMediaUrl) => void remixFeed(item, sourceMediaUrl)}
         />
       );
+    }
+    if (testPreviews!==undefined && (activeTab==="photo"||activeTab==="video")) {
+      const kind=activeTab==="photo"?"image":"video";
+      return <ModelPreviewScreen key={`${data.user.id}:${kind}`} kind={kind} models={testPreviews.filter(model=>model.kind===kind)} draft={ownerPreview?.[kind]} onChange={draft=>setTestDraft(kind,draft)}/>;
     }
     if (activeTab === "photo") {
       return <GenerationScreen checkReference={ux2 ? checkReference : undefined} ux2={ux2} kind="image" user={data.user} models={data.imageModels} draft={imageDraft} submitting={submitting} referenceUploading={referenceUploadingKind === "image" || photoUploading(imageDraft)} photoUploads={ux2 && imageDraft.promptId === null ? photoQueue.controls("image") : undefined} videoUploading={videoUploadingKind === "image"} onChange={(patch) => setImageDraft((current) => applyDraftPatch(current, patch))} onUploadReferenceFiles={(files) => void uploadReferenceFiles("image", files)} onUploadVideoFile={(file) => void uploadVideoFile("image", file)} onSubmit={() => void submitGeneration("image")} onResetPreset={() => resetPreset("image")} />;

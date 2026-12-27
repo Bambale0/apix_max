@@ -92,3 +92,38 @@ def test_preview_cannot_be_enabled_with_admission(tmp_path):
     for flags in ({'generation_enabled':True},{'bot_media_enabled':True},{'synthetic_model_catalog':True}):
         with pytest.raises(ValueError,match='isolated'):
             create_app(settings,store,bot_flows_enabled=True,test_model_preview_enabled=True,**flags)
+
+
+def test_miniapp_preview_is_price_free_and_cannot_submit(tmp_path):
+    from test_foundation import auth
+    from apix_max.db import MediaObject
+    url='sqlite:///'+str(tmp_path/'miniapp-preview.db')
+    store=Store(url)
+    store.initialize_local_schema()
+    settings=Settings(url,TOKEN,'test_max_bot',SECRET)
+    with TestClient(create_app(settings,store,bot_flows_enabled=True,test_model_preview_enabled=True)) as c:
+        assert c.get('/api/v1/me').status_code==401
+        profile=c.get('/api/v1/me',headers=auth()).json()
+        rows=profile['test_model_previews']
+        assert len(rows)==29
+        assert {k for r in rows for k in r}=={
+            'key','kind','name','display_name','modes','aspect_ratios','aspect_ratio_modes',
+            'aspect_ratio_min_refs','quality','quality_by_mode','resolutions','durations','counts',
+            'max_prompt','max_refs','reference_kinds','reference_limits','generate_audio_option','fixed_bundle_outputs'
+        }
+        happywan=next(r for r in rows if r['key']=='happywan')
+        assert {'image','video','audio'}==set(happywan['reference_kinds'])
+        assert happywan['max_prompt']==20000 and happywan['generate_audio_option']
+        assert c.get('/api/v1/models/image',headers=auth()).json()==[]
+        assert c.get('/api/v1/models/video',headers=auth()).json()==[]
+        body={'model':'happywan','mode':'text','prompt':'Тест','duration':12,'resolution':'720p','aspect_ratio':'9:16','generate_audio':True}
+        assert c.post('/api/v1/generate/video/quote',headers=auth(),json=body).status_code==503
+        resp=c.post('/api/v1/generate/video',headers=auth(),json={**body,'request_key':'preview-forged','quote_revision':1,'quoted_minor':0})
+        assert resp.status_code==503 and resp.json()['error']['details']['admission']=='not_admitted'
+        assert c.put('/api/v1/media/reference',headers=auth(),content=b'fake').status_code==503
+        assert c.get('/api/v1/me',headers=auth()).json()['credits']==0
+        with store.transaction() as s:
+            assert s.scalar(select(func.count()).select_from(GenerationJob))==0
+            assert s.scalar(select(func.count()).select_from(MediaObject))==0
+    with TestClient(create_app(settings,store,bot_flows_enabled=True)) as c:
+        assert 'test_model_previews' not in c.get('/api/v1/me',headers=auth()).json()
