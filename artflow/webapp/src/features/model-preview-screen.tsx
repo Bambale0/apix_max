@@ -76,11 +76,11 @@ export function ModelPreviewScreen({kind,models,draft,onChange}:{kind:"image"|"v
       <p className="ux2-inline-notice text-xs" role="status">Тестовый режим. Настройки доступны, загрузка, расчёт цены и запуск закрыты.</p>
       <Card className="apix-generation-card creation-idea-panel min-w-0 overflow-hidden"><CardContent className="apix-generation-card-content grid min-w-0 gap-2.5">
         <label className="creation-model-field grid min-w-0 gap-1 text-xs font-medium">Модель
-          <Select value={model.key} onChange={event=>{const next=models.find(m=>m.key===event.target.value);if(next)onChange(normalizePreview(next,value));}}>
+          <Select aria-label="Модель" value={model.key} onChange={event=>{const next=models.find(m=>m.key===event.target.value);if(next)onChange(normalizePreview(next,value));}}>
             {models.map(m=><option key={m.key} value={m.key}>{m.display_name}</option>)}
           </Select>
         </label>
-        <Group label="Режим" className="creation-modes">{model.modes.map(mode=><button type="button" key={mode} aria-pressed={value.mode===mode} className="creation-mode apix-focus-ring" onClick={()=>set({mode})}>
+        <Group label="Режим" className="creation-modes">{model.modes.map(mode=><button type="button" key={mode} aria-label={modes[mode]??mode} aria-pressed={value.mode===mode} className="creation-mode apix-focus-ring" onClick={()=>set({mode})}>
           <span className="creation-mode-art"><CreationModeGlyph mode={mode}/></span><span className="creation-mode-copy"><strong>{modes[mode]??mode}</strong><small>{creationModeHint(mode)}</small></span>{value.mode===mode&&<Check className="creation-mode-check" aria-hidden="true"/>}
         </button>)}</Group>
         <label className="creation-prompt-field grid min-w-0 gap-1 text-xs font-medium">Промпт

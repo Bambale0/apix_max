@@ -1461,7 +1461,7 @@ test("MAX dedicated model preview keeps the editor selectable without pricing, u
   const editor=page.getByTestId("model-preview-editor");
   await expect(editor).toBeVisible();
   await expect(editor.getByLabel("Модель",{exact:true})).toHaveValue("happywan");
-  await editor.getByRole("button",{name:"Видео",exact:false}).first().click();
+  await editor.getByRole("button",{name:"Видео",exact:true}).click();
   await expect(editor.getByRole("button",{name:"Добавить материалы (тест)"})).toBeDisabled();
   await editor.getByRole("button",{name:"12 сек",exact:true}).click();
   await expect(editor.getByRole("slider",{name:"Длительность видео"})).toHaveAttribute("aria-valuetext","12 секунд");
