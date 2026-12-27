@@ -3,6 +3,7 @@
 Read-only page-local aggregates; no payment credentials, prompts, media,
 chat IDs, wallet mutation, message send, source account or role changes.
 """
+from contextlib import nullcontext
 from datetime import datetime,timezone
 from typing import Literal
 from pydantic import BaseModel,ConfigDict,Field
@@ -88,9 +89,9 @@ class UserAdmin:
                 .where(PaymentInvoice.user_id.in_(ids),PaymentInvoice.paid_at.is_not(None),PaymentInvoice.status.in_(['paid','refunded'])).group_by(PaymentInvoice.user_id)).all())
             return {'items':[self._card(u,protected,stats,held,paid) for u in rows],'next_before':rows[-1].id if more else None}
 
-    def change(self,actor,target,body:AccessChange):
+    def change(self,actor,target,body:AccessChange,*,session=None):
         if type(target) is not int or not 1<=target<2**31:raise UserAdminMissing("Пользователь не найден")
-        with self.store.transaction() as s:
+        with (self.store.transaction() if session is None else nullcontext(session)) as s:
             self._require(s,actor)
             if actor==target or target in self._protected(s,[target]):raise UserAdminDenied('Служебную учётную запись нельзя ограничить здесь')
             row=s.get(User,target)

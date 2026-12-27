@@ -1,4 +1,5 @@
 """MAX-only opt-in moderated library. User prompts are public only after approval."""
+from contextlib import nullcontext
 from datetime import datetime,timezone
 import hashlib
 import json
@@ -193,9 +194,9 @@ class LibraryService:
             if s.get(PromptModerator,actor) is None:raise LibraryDenied('Доступ ограничен')
             rows=s.scalars(select(LibraryPrompt).where(LibraryPrompt.status==status).order_by(LibraryPrompt.id).limit(100)).all()
             return {'items':[self._view(s,r,actor,moderator=True) for r in rows]}
-    def review(self,actor,prompt_id,action,data):
+    def review(self,actor,prompt_id,action,data,*,session=None):
         self._require()
-        with self.store.transaction() as s:
+        with (self.store.transaction() if session is None else nullcontext(session)) as s:
             if s.get(PromptModerator,actor) is None:raise LibraryDenied('Доступ ограничен')
             row=s.scalar(select(LibraryPrompt).where(LibraryPrompt.id==prompt_id).with_for_update())
             if row is None:raise LibraryMissing('Промпт не найден')
