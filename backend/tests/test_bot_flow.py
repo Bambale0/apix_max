@@ -44,7 +44,8 @@ def choose(body,label):
 
 def draft_to_quote(env):
     start=send(env,message('/start'))
-    selected=send(env,callback(choose(start,'Фото')))
+    create=send(env,callback(choose(start,'✨ Создать')))
+    selected=send(env,callback(choose(create,'🖼 Изображение')))
     assert 'QA Image' in [b['text'] for row in selected['attachments'][0]['payload']['buttons'] for b in row]
     options=send(env,callback(choose(selected,'QA Image')))
     prompt=send(env,callback(choose(options,'9:16')))
@@ -185,3 +186,51 @@ def test_read_only_models_does_not_replace_generation_draft(env):
         assert after["last_event"]>=before["last_event"]
         assert s.scalar(select(func.count(GenerationJob.id)))==0
     assert Wallet(store).balance(uid)==1000
+
+def rows(body):
+    return body['attachments'][0]['payload']['buttons']
+
+
+def test_telegram_home_parity_and_admin_authority(env):
+    from apix_max.db import CatalogAdmin
+    store,uid,c=env
+    expected=[['😊 Приложение'],['✨ Создать','🤖 AI-ассистент'],
+              ['📂 Мои работы','🔥 Лента идей'],['👑 Тренды','📌 Pinterest'],['💳 Пополнить','☰ Ещё']]
+    payload=send(env,message('/start'))
+    assert [[b['text'] for b in row] for row in rows(payload)]==expected
+    assert payload['format']=='html' and '10 кредитов' in payload['text']
+    assert rows(payload)[0][0]=={'type':'open_app','text':'😊 Приложение','web_app':'test_max_bot'}
+    assert rows(payload)[2][1]['payload']=='section_feed'
+    assert rows(payload)[3][0]['payload']=='section_trends'
+    assert 'Доступ ограничен' in send(env,callback('apix:menu:test'))['text']
+    more=send(env,callback(choose(payload,'☰ Ещё')))
+    assert rows(more)[0][0]['payload']=='section_library'
+    assert rows(more)[1][0]['payload']=='section_settings'
+    assert 'Каталог моделей' in [b['text'] for row in rows(send(env,callback(choose(more,'❓ Как пользоваться')))) for b in row]
+    pinterest=send(env,callback(choose(payload,'📌 Pinterest')))
+    assert 'пока не подключён' in pinterest['text']
+    assert send(env,callback(choose(pinterest,'🏠 На главную')))
+    with store.transaction() as s:s.add(CatalogAdmin(user_id=uid))
+    admin=send(env,message('/menu'))
+    assert [[b['text'] for b in row] for row in rows(admin)]==[expected[0],['✨ Новая студия APIX'],*expected[1:],['🧪 Тест','👑 Админ-панель']]
+    assert rows(admin)[1][0]['payload']=='section_studio'
+    assert rows(admin)[-1][1]['payload']=='section_owner'
+    assert 'Каталог моделей' in [b['text'] for row in rows(send(env,callback(choose(admin,'🧪 Тест')))) for b in row]
+    with store.transaction() as s:
+        assert s.scalar(select(func.count(GenerationJob.id)))==0
+        assert s.get(BotFlowState,uid).data=={}
+    assert Wallet(store).balance(uid)==1000
+
+
+def test_home_navigation_never_discards_existing_draft(env):
+    store,uid,_=env
+    quoted=draft_to_quote(env)
+    main=send(env,message('/menu'))
+    assert ['🔥 Продолжить','🆕 Новая работа'] in [[b['text'] for b in row] for row in rows(main)]
+    more=send(env,callback(choose(main,'☰ Ещё')))
+    assert send(env,callback(choose(more,'🏠 На главную')))
+    again=send(env,callback(choose(main,'🔥 Продолжить')))
+    assert 'Промпт: 6001' in again['text']
+    assert choose(again,'Запустить')==choose(quoted,'Запустить')
+    assert Wallet(store).balance(uid)==1000
+    assert 'отмените текущий черновик' in send(env,callback(choose(main,'🆕 Новая работа')))['text']

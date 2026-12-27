@@ -111,7 +111,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     tbank_admin=PaymentAdmin(store,enabled=tbank_runtime.admin_enabled,merchant_ref=tbank_runtime.merchant_ref,
         allow_activation=tbank_runtime.admission_enabled,provider="tbank")
     generations = GenerationService(store, enabled=generation_enabled)
-    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts)
+    from .db import CatalogAdmin,UserAdminRole,OperationsAdminRole,ManualCreditAdminRole,FinanceAdminRole
+    bot_admin_roles=(CatalogAdmin,)+tuple(role for service,role in (
+        (user_admin,UserAdminRole),(operations,OperationsAdminRole),(manual_credit,ManualCreditAdminRole),(finance,FinanceAdminRole)) if service.enabled)
+    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles)
     media = MediaStore(store)
     uploads=MediaUploads(store,max_bytes=int(os.environ.get("MAX_MEDIA_RESUMABLE_MAX_BYTES",str(media.max_bytes))))
     own_media=OwnMedia(store)

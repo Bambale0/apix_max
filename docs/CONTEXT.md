@@ -224,3 +224,20 @@ local disabled route; native/bot/own recipe/trend conditional ratio support.
   atomic cursor under exclusive lock, organic events only and existing durable
   reply idempotency. Paid admission and payment/referral features remain off
   even if environment flags are accidentally set. No test provider charges.
+
+### 27.12: parity of the MAX text menu with APIX Telegram
+Baseline `002e918a`, source `lena_bot@c310c499` main_menu.py and navigation_v2.py,
+owner screenshots confirm real MAX start. Preserve source title, eight user
+entries and two-column order; admin rows require explicit independent MAX role.
+Reuse existing draft, catalog, payment, referral and analysis handlers; add
+Create/More navigation and allowlisted MAX launch payloads for existing native
+feed, trends, library and admin views. Preserve all prior callback IDs and paid
+admission gates; do not advertise music or activate provider routes absent in
+Neironych. Pinterest is a separate source workflow not yet ported: retain the
+entry and explain availability rather than fake a generation. Test webhook
+entry, row ordering, admin denial and read-only routing with actual payloads;
+verify frontend launch targets and run tests before PR and isolated test deploy.
+Local pre-PR verification: 197 Python tests passed (24 PostgreSQL-only skipped),
+227 JS unit tests passed; typecheck and production frontend build succeeded.
+Mobile E2E cases cover signed section navigation and unsigned privilege denial;
+local Chromium launcher is installed without its binary, so CI must run them.

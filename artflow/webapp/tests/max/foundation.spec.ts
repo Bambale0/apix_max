@@ -1377,3 +1377,57 @@ test("MAX read-only catalog works before generation and hides unsupported music"
   await expect(page.getByRole("button",{name:"Музыка",exact:true})).toHaveCount(0);
   expect(legacy).toEqual([]);
 });
+
+for (const [section,heading,admin] of [
+  ["feed","Лента",false],
+  ["trends","Тренды по категориям",false],
+  ["library","Библиотека промптов",false],
+  ["owner","Тарифы моделей",true],
+] as const) {
+  test("MAX signed menu launch opens "+section+" without submitting anything", async ({page}) => {
+    const calls: string[]=[];
+    const raw=signed+"&start_param=section_"+section;
+    await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+    await page.addInitScript(value=>{(window as any).WebApp={initData:value,BackButton:{onClick(){},offClick(){}}};},raw);
+    await page.route("**/api/v1/**",r=>{
+      const p=new URL(r.request().url()).pathname;
+      if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+      if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+      expect(r.request().headers()["x-max-init-data"]).toBe(raw);
+      calls.push(r.request().method()+" "+p);
+      if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false,catalog_admin:admin,native_library_enabled:true,native_trends_enabled:true}});
+      if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+      if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:false}});
+      if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+      if(p==="/api/v1/prompts")return r.fulfill({json:{items:[],total:0}});
+      if(p==="/api/v1/trends/categories")return r.fulfill({json:{items:[],total:0}});
+      return r.fulfill({json:[]});
+    });
+    // Signed SDK data, not a crafted direct URL, carries the launch section.
+    await page.goto("/app/");
+    await expect(page.getByRole("heading",{name:heading,exact:true})).toBeVisible({timeout:15000});
+    expect(calls.some(c=>c.startsWith("POST /api/v1/generate")||c.startsWith("POST /api/v1/payments"))).toBe(false);
+  });
+}
+
+test("forged owner menu hint does not expose admin screens",async({page})=>{
+  const raw=signed+"&start_param=section_owner";
+  let adminCalled=false;
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(value=>{(window as any).WebApp={initData:value,BackButton:{onClick(){},offClick(){}}};},raw);
+  await page.route("**/api/v1/**",r=>{
+    const p=new URL(r.request().url()).pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false,catalog_admin:false}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:[],video:[],music:[]},variants:[],generation_enabled:false}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    if(p.includes("/max-admin/"))adminCalled=true;
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("navigation",{name:"Основная навигация"}).getByRole("tab",{name:"Профиль"})).toHaveAttribute("aria-selected","true");
+  await expect(page.getByRole("heading",{name:"Тарифы моделей"})).toHaveCount(0);
+  expect(adminCalled).toBe(false);
+});

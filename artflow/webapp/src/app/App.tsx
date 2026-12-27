@@ -490,6 +490,20 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       const target = parseStartTarget(raw);
       if (!target) return;
 
+      if (target.kind === "section") {
+        // Navigation only: a signed MAX launch authenticates separately.
+        // Never use a launch hint as a role or as permission to generate.
+        const section = target.value;
+        const allowed = bootstrap.user.is_admin === true || bootstrap.user.user_admin === true ||
+          bootstrap.user.operations_admin === true || bootstrap.user.manual_credit_admin === true ||
+          bootstrap.user.finance_admin === true || bootstrap.user.catalog_admin === true;
+        if (section === "owner") { setActiveTab(allowed ? "owner" : "profile"); return; }
+        if (section === "library") { setLibraryTarget(null); setActiveTab(bootstrap.user.native_library_enabled ? "library" : "ideas"); return; }
+        if (section === "studio") { setActiveTab("home"); return; }
+        if (section === "feed" || section === "trends" || section === "settings") setActiveTab(section);
+        return;
+      }
+
       if (target.kind === "profile") {
         setActiveTab("profile");
         return;
@@ -579,7 +593,9 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       let savedPreview: string | null = null;
       try { savedPreview = tabStorage()?.getItem(previewKey(bootstrap.user.id)) || null; } catch { /* Storage is optional. */ }
       let admitted = false;
-      if (lilacRequested(bootstrap.user, window.location.search)) {
+      const launch = parseStartTarget(readStartParam());
+      const wantsStudioSection = launch?.kind === "section" && ["studio","library","owner"].includes(launch.value);
+      if (lilacRequested(bootstrap.user, window.location.search) || (wantsStudioSection && bootstrap.user.miniapp_ux2_available === true)) {
         try { const admission = await client.request<{ allowed: boolean; ui_version: number }>("/studio/preview", { cache: "no-store" }); admitted = admission.allowed === true && admission.ui_version === 3; }
         catch (error) {
           if (error instanceof ApiError && [401, 403].includes(error.status)) throw error;

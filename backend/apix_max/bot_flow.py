@@ -7,10 +7,11 @@ silently consume attachments or start a provider before confirmation.
 from datetime import datetime,timezone
 import secrets
 import re
+from html import escape
 from uuid import uuid4
 from sqlalchemy import select,update,func
 from pydantic import ValidationError
-from .db import BotFlowState,BotReply,CatalogModel,GenerationJob,BotMediaImport
+from .db import BotFlowState,BotReply,CatalogModel,GenerationJob,BotMediaImport,CatalogAdmin
 from .max_media import attachment_source
 from .max_results import request_result,result_status
 from .generation import GenerationInput,SubmitInput,VerifiedModel,GenerationError,GenerationDisabled,QuoteChanged
@@ -26,18 +27,89 @@ FIELDS={'aspect_ratio':'Формат','quality':'Качество','resolution':
 def balance(minor):return f'{minor//100}.{minor%100:02d} кр.'
 def money(minor):return 'Бесплатно' if minor==0 else balance(minor)
 def button(text,payload):return {'type':'callback','text':str(text)[:128],'payload':payload}
-def body(text,rows,username):
-    return {'text':text[:4000],'attachments':[{'type':'inline_keyboard','payload':{'buttons':rows+[[{'type':'open_app','text':'Открыть студию','web_app':username}]]}}]}
-def menu(username,credits,notice=''):
-    text=('APIX MAX · текстовый бот\nБаланс: '+balance(credits)+'\nВыберите раздел.'+('\n'+notice if notice else ''))
-    return body(text,[[button(label,'apix:menu:'+kind) for kind,label in MENU.items()],[button('Мои работы','apix:menu:works'),button('Баланс','apix:menu:balance')],[button('Партнёрка','apix:menu:referrals')],[button('Каталог моделей','apix:menu:catalog')]],username)
+def app_button(username,label='😊 Приложение',section=None):
+    item={'type':'open_app','text':label,'web_app':username}
+    if section:item['payload']='section_'+section
+    return item
+
+def body(text,rows,username,*,append_app=True,formatted=False):
+    if append_app:rows=rows+[[app_button(username,'Открыть студию')]]
+    result={'text':text[:4000],'attachments':[{'type':'inline_keyboard','payload':{'buttons':rows}}]}
+    if formatted:result['format']='html'
+    return result
+
+def home_button():return button('🏠 На главную','apix:menu:home')
+
+def home_balance(minor):
+    return f'{minor//100}.{minor%100:02d}'.rstrip('0').rstrip('.')
+
+def menu(username,credits,notice='',*,admin=False,has_draft=False):
+    # Source: lena_bot@c310c499 artflow/bot/ui/main_menu.py.
+    # MAX's catalog remains Neironych-only; do not promise unavailable music.
+    text=(
+        '✨ <b>APIX — твоя AI-студия</b>\n\n'
+        'Создавай изображения, оживляй фото, генерируй видео со звуком и превращай сырые идеи в сильные промпты.\n\n'
+        '😊 <b>Приложение</b> — полноценная визуальная студия с моделями, референсами, лентой и оплатой.\n'
+        '✨ <b>Создать</b> — быстрый пошаговый запуск прямо в боте.\n'
+        '🤖 <b>AI-ассистент</b> — опиши задачу обычными словами, и APIX поможет выбрать путь.\n\n'
+        f'💋 На балансе: <b>{home_balance(credits)} кредитов</b>. Точную стоимость покажем до запуска.'
+        + ('\n\n'+escape(notice[:300]) if notice else '')
+        + ('\n\n🔥 У тебя есть активный черновик. Продолжи его или начни новую работу.' if has_draft else '\n\nВыбирай, с чего начнём 👇')
+    )
+    rows=[[app_button(username)]]
+    if admin:rows.append([app_button(username,'✨ Новая студия APIX','studio')])
+    if has_draft:rows.append([button('🔥 Продолжить','apix:menu:resume'),button('🆕 Новая работа','apix:menu:new')])
+    rows.extend([
+        [button('✨ Создать','apix:menu:create'),button('🤖 AI-ассистент','apix:menu:assistant')],
+        [button('📂 Мои работы','apix:menu:works'),app_button(username,'🔥 Лента идей','feed')],
+        [app_button(username,'👑 Тренды','trends'),button('📌 Pinterest','apix:menu:pinterest')],
+        [button('💳 Пополнить','apix:menu:balance'),button('☰ Ещё','apix:menu:more')],
+    ])
+    if admin:rows.append([button('🧪 Тест','apix:menu:test'),app_button(username,'👑 Админ-панель','owner')])
+    return body(text,rows,username,append_app=False,formatted=True)
+
+def create_hub(username):
+    text=('✨ <b>Что будем создавать?</b>\n\nВыбери не нейросеть, а нужный результат — подходящие модели и параметры появятся дальше.\n\n'
+          '🖼 <b>Изображение</b> — создание и редактура фото, работа с референсами.\n'
+          '🎬 <b>Видео</b> — текст, оживление фотографий, референсы и звук.\n'
+          '📸 <b>Промпт по фото</b> — анализ изображения.\n'
+          '🎬 <b>Промпт по видео</b> — анализ движения и сцены.\n'
+          '🤖 <b>Подобрать через AI</b> — помощник для выбора сценария.\n\nСтоимость и итоговые параметры будут показаны до запуска.')
+    rows=[[button('🖼 Изображение','apix:menu:image'),button('🎬 Видео','apix:menu:video')],
+          [button('📸 Промпт по фото','apix:menu:photo_prompt'),button('🎬 Промпт по видео','apix:menu:video_prompt')],
+          [button('🤖 Подобрать через AI','apix:menu:assistant')],[home_button()]]
+    return body(text,rows,username,append_app=False,formatted=True)
+
+def more_hub(username,*,admin=False):
+    text=('☰ <b>Инструменты и возможности APIX</b>\n\n'
+          '📚 <b>Библиотека промптов</b> — готовые идеи и шаблоны.\n'
+          '👥 <b>Партнёрская программа</b> — приглашения и начисления при доступности.\n'
+          '⚙️ <b>Настройки</b> — язык и параметры профиля.\n'
+          '❓ <b>Как пользоваться</b> — инструкция по работе с APIX.\n\n'
+          'Приложение также доступно прямо отсюда.')
+    rows=[[app_button(username,'📚 Библиотека промптов','library'),button('👥 Партнёрка','apix:menu:referrals')],
+          [app_button(username,'⚙️ Настройки','settings'),button('❓ Как пользоваться','apix:menu:help')],
+          [app_button(username)]]
+    if admin:rows.append([app_button(username,'👑 Админ-панель','owner')])
+    rows.append([home_button()])
+    return body(text,rows,username,append_app=False,formatted=True)
 
 from .payments import PaymentQuote, PaymentSubmit, PaymentError, email_address, now
 from .referral_cashout import CashoutQuote,CashoutSubmit
 from .referrals import ReferralError
 
 class BotFlow:
-    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None):self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments;self.referrals=referrals;self.cashouts=cashouts
+    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None,admin_roles=(CatalogAdmin,)):
+        self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments;self.referrals=referrals;self.cashouts=cashouts;self.admin_roles=admin_roles
+    def _admin(self,s,user):
+        return not user.is_blocked and any(s.get(role,user.id) is not None for role in self.admin_roles)
+    def _home(self,s,user,d=None,notice=''):
+        return menu(self.username,user.credits_minor,notice,admin=self._admin(s,user),has_draft=bool(d))
+    def _unavailable(self,text):
+        return body(text,[[home_button()]],self.username,append_app=False)
+    def _help(self):
+        return body('❓ Как пользоваться APIX\n\n1. Нажмите «Создать» и выберите нужный результат.\n2. Выберите модель и параметры, добавьте описание и референсы.\n3. Перед запуском проверьте цену. Готовые работы находятся в «Моих работах».',
+                    [[button('Каталог моделей','apix:menu:catalog')],[button('✨ Создать','apix:menu:create')],[home_button()]],self.username,append_app=False)
     def _active(self,s,kind):
         if not self.generation.enabled:return []
         result=[]
@@ -136,19 +208,20 @@ class BotFlow:
         rows.append([button('Меню / черновик','apix:menu:home')])
         return body('\n'.join(lines),rows,self.username)
 
-    def _start(self,s,kind,d,credits,page=0):
+    def _start(self,s,kind,d,credits,page=0,analysis_mode=None):
         if d:return d,self._render(d,credits,'У вас уже есть черновик. Завершите или отмените его.')
         active=self._active(s,kind)
-        if not active:return {},self._catalog(s,kind) if kind in ('image','video') else menu(self.username,credits,'Модели этого раздела пока недоступны.')
+        if analysis_mode:active=[(row,spec) for row,spec in active if analysis_mode in spec.modes]
+        if not active:return {},self._catalog(s,kind) if kind in ('image','video') else self._unavailable('Модели этого раздела пока недоступны.')
         # Bounded page of verified text models; no truncated option values.
         rows=[{'key':row.key,'label':row.contract.get('display_name',row.key)} for row,_ in active[page*24:(page+1)*24]]
         if not rows:return {},menu(self.username,credits,'Страница больше недоступна.')
-        d=self._state('model',kind=kind,models=rows,page=page,more=len(active)>(page+1)*24)
+        d=self._state('model',kind=kind,models=rows,page=page,more=len(active)>(page+1)*24,analysis_mode=analysis_mode)
         return d,self._render(d,credits)
     def _choose_model(self,s,d,index,credits):
         if d.get('step')!='model' or not 0<=index<len(d['models']):return d,self._render(d,credits,'Выберите доступную модель.')
         selected=d['models'][index]
-        match=next(((r,sp) for r,sp in self._active(s,d['kind']) if r.key==selected['key']),None)
+        match=next(((r,sp) for r,sp in self._active(s,d['kind']) if r.key==selected['key'] and (not d.get('analysis_mode') or d['analysis_mode'] in sp.modes)),None)
         if match is None:return d,self._render(d,credits,'Модель перестала быть доступна.')
         row,spec=match
         options={k:getattr(spec,k) if k!='count' else spec.counts for k in FIELDS if k!='generate_audio'}
@@ -289,7 +362,7 @@ class BotFlow:
         if active:
             state=self._state('payment',resume=resume,pay_step='invoice',invoice_id=active['id'])
             return state,self._pay_view(state,user,active,notice)
-        if not plans:return resume,self._render(resume,user.credits_minor,'Пополнение пока недоступно. Баланс: '+balance(user.credits_minor))
+        if not plans:return resume,self._unavailable('💳 Пополнение пока недоступно.\nБаланс: '+balance(user.credits_minor))
         state=self._state('payment',resume=resume,pay_step='plans',plans=plans[:20])
         return state,self._pay_view(state,user,None,notice)
 
@@ -471,12 +544,13 @@ class BotFlow:
         if name in ('/exchange','/withdraw'):return self._cash_start(s,user,d,'exchange' if name=='/exchange' else 'withdrawal')
         if self.payments and (name in ('/balance','/topup') or (name=='callback' and value=='apix:menu:balance')):
             if self.payments.enabled or self.payments.active_in(s,user.id):return self._pay_begin(s,user,d)
-        if name in ('/start','/menu','/resume','/help'):
-            return d,self._render(d,credits,'Команды: /models, /photo, /video, /assistant, /works, /status, /cancel.' if name=='/help' else '')
+        if name=='/help':return d,self._help()
+        if name=='/menu' or name=='/start' and not d:return d,self._home(s,user,d)
+        if name in ('/start','/resume'):return d,self._render(d,credits) if d else self._home(s,user,d)
         if name in ('/balance','/topup'):return d,self._render(d,credits,'Баланс: '+balance(credits)+' · Пополнение пока недоступно.')
         if name=='/cancel':
             self._cancel_media(s,user,d)
-            return {},menu(self.username,credits,'Черновик отменён.')
+            return {},self._home(s,user,notice='Черновик отменён.')
         if name=='/models':return d,self._catalog(s)
         if name in ('/photo','/video','/assistant','/analysis'):
             return self._start(s,{'/photo':'image','/video':'video','/assistant':'assistant','/analysis':'analysis'}[name],d,credits)
@@ -500,14 +574,25 @@ class BotFlow:
         if parts[1]=='menu':
             target=parts[2]
             if target in MENU:return self._start(s,target,d,credits)
-            if target=='home':return d,self._render(d,credits)
+            if target=='home':return d,self._home(s,user,d)
+            if target=='resume':return d,self._render(d,credits) if d else self._home(s,user,d)
+            if target=='new':return d,self._render(d,credits,'Чтобы начать новую работу, отмените текущий черновик.') if d else create_hub(self.username)
+            if target=='create':return d,create_hub(self.username)
+            if target=='more':return d,more_hub(self.username,admin=self._admin(s,user))
+            if target=='photo_prompt':return self._start(s,'analysis',d,credits,analysis_mode='image')
+            if target=='video_prompt':return self._start(s,'analysis',d,credits,analysis_mode='video')
+            if target=='help':return d,self._help()
+            if target=='pinterest':return d,self._unavailable('📌 Pinterest\n\nСценарий Pinterest пока не подключён в MAX. Генерация не запускается.')
+            if target=='test':
+                if not self._admin(s,user):return d,self._unavailable('Доступ ограничен.')
+                return d,body('🧪 Тест APIX MAX\nДоступность моделей и режимов проверяется в каталоге. Без подтверждения платная задача не запускается.',[[button('Каталог моделей','apix:menu:catalog')],[home_button()]],self.username,append_app=False)
             if target=='catalog':return d,self._catalog(s)
             if target=='works':return d,self._works(s,user)
             if target=='referrals':return d,self._referral_view(s,user)
             if target=='referral_exchange':return self._cash_start(s,user,d,'exchange')
             if target=='referral_withdraw':return self._cash_start(s,user,d,'withdrawal')
             if target=='referral_history':return d,self._cash_result(s,user)
-            if target=='balance':return d,self._render(d,credits,'Баланс: '+balance(credits))
+            if target=='balance':return d,self._unavailable('💳 Пополнение пока недоступно.\nБаланс: '+balance(credits))
             return d,None
         if parts[1]=='cashcancel' and self.cashouts and len(parts)==3:
             try:
@@ -526,7 +611,7 @@ class BotFlow:
         action=parts[2]
         if action=='cancel':
             self._cancel_media(s,user,d)
-            return {},menu(self.username,credits,'Черновик отменён.')
+            return {},self._home(s,user,notice='Черновик отменён.')
         if action=='mode' and len(parts)==4 and d.get('step')=='mode' and parts[3] in d['modes']:
             d=self._next(self._rotate(d,input_mode=parts[3]));return d,self._render(d,credits)
         if action=='media_status' and self.media_enabled and d.get('step') in ('prompt','confirm') and d.get('input_mode','text')!='text':
@@ -544,7 +629,7 @@ class BotFlow:
             for row in self._refs(s,user,d):
                 if row.status=='failed' and row.attempts<3 and row.source:row.status='pending';row.claim_token=None
             d=self._summary(s,user,d);return d,self._render(d,credits)
-        if action=='page' and d.get('step')=='model' and len(parts)==4 and parts[3].isdigit() and abs(int(parts[3])-d.get('page',0))==1:return self._start(s,d['kind'],{},credits,page=int(parts[3]))
+        if action=='page' and d.get('step')=='model' and len(parts)==4 and parts[3].isdigit() and abs(int(parts[3])-d.get('page',0))==1:return self._start(s,d['kind'],{},credits,page=int(parts[3]),analysis_mode=d.get('analysis_mode'))
         if action=='model' and len(parts)==4 and parts[3].isdigit():return self._choose_model(s,d,int(parts[3]),credits)
         if action=='option' and len(parts)==4 and parts[3].isdigit() and d.get('step')=='option':
             field=d['field'];choices=self._options(d,field);index=int(parts[3])

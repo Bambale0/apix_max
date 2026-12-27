@@ -63,6 +63,8 @@ export function parseStartTarget(rawValue: string): StartTarget | null {
   const value = String(rawValue || "").trim();
   const compound = /^remix_([1-9][0-9]{0,17})__ref_([A-Za-z0-9_-]{1,32})$/.exec(value);
   if (compound) return { kind: "remix", value: compound[1] };
+  const section = /^section_(feed|trends|library|settings|studio|owner)$/.exec(value);
+  if (section) return { kind: "section", value: section[1] };
   const separator = value.indexOf("_");
   if (separator < 1) return null;
   const kind = value.slice(0, separator) as StartTarget["kind"];

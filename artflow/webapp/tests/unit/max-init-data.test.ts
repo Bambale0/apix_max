@@ -28,3 +28,11 @@ test("MAX links and start targets do not leave for Telegram", () => {
   assert.deepEqual(parseStartTarget("remix_42__ref_abcd"), { kind: "remix", value: "42" });
   assert.equal(parseStartTarget("feed_../42"), null);
 });
+
+test("MAX bot sections are exact allowlisted navigation hints", () => {
+  for (const section of ["feed","trends","library","settings","studio","owner"]) {
+    assert.deepEqual(parseStartTarget("section_"+section),{kind:"section",value:section});
+  }
+  for(const bad of ["section_../owner","section_task_12","section_unknown","section_owner__ref_admin"])
+    assert.equal(parseStartTarget(bad),null);
+});
