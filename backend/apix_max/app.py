@@ -68,14 +68,17 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False, pinterest_enabled:bool=False, pinterest_private_recipe:str|None=None, native_card_previews_enabled:bool=False, preview_reference_hosts:tuple=()) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False, pinterest_enabled:bool=False, pinterest_private_recipe:str|None=None, native_card_previews_enabled:bool=False, preview_reference_hosts:tuple=(), preprod_context=None) -> FastAPI:
     if native_card_previews_enabled and (not bot_flows_enabled or settings is None or store is None or store.engine.dialect.name!="sqlite"):
         raise ValueError("Native card previews require an explicit isolated MAX runtime")
     if pinterest_enabled and (not generation_enabled or not synthetic_model_catalog or settings is None or store is None or store.engine.dialect.name!="sqlite"):
         raise ValueError("Pinterest admission is verified only in explicit synthetic local tests")
     if test_model_preview_enabled and (not bot_flows_enabled or generation_enabled or bot_media_enabled or synthetic_model_catalog or settings is None or store is None or store.engine.dialect.name!="sqlite"):
         raise ValueError("Model preview requires an isolated, non-billable SQLite test runtime")
-    if preview_reference_hosts and not test_model_preview_enabled:raise ValueError("Reference preview requires isolated non-billable runtime")
+    if preprod_context is not None:
+        from .preprod_runtime import Preprod
+        if not isinstance(preprod_context,Preprod) or not generation_enabled or test_model_preview_enabled or settings is None or store is None or store.engine.dialect.name!="sqlite":raise ValueError("Invalid isolated preproduction context")
+    if preview_reference_hosts and not (test_model_preview_enabled or preprod_context):raise ValueError("Reference preview requires isolated runtime")
     if manual_credit_test_enabled and (settings is None or store is None):raise ValueError("Manual credit requires explicit synthetic test settings/store")
     if synthetic_model_catalog and (settings is None or store is None or store.engine.dialect.name!="sqlite"):
         raise ValueError("Synthetic model catalog requires explicit local SQLite test settings/store")
@@ -83,9 +86,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     store = store or Store(settings.database_url)
     from .model_policy import NeironychOnly
     store.model_policy=None if synthetic_model_catalog else NeironychOnly()
-    catalog = Catalog(store)
+    catalog = Catalog(store,preprod_context=preprod_context)
     # No environment flag or live factory can activate manual credit admission.
-    manual_credit=ManualCredit(store,enabled=manual_credit_test_enabled)
+    manual_credit=ManualCredit(store,enabled=manual_credit_test_enabled,preprod_owner_id=preprod_context.owner_id if preprod_context else None)
     user_admin=UserAdmin(store,enabled=(os.environ.get("MAX_USER_ADMIN_ENABLED")=="1") if user_admin_enabled is None else user_admin_enabled)
     operations=OperationsAdmin(store,enabled=(os.environ.get("MAX_OPERATIONS_ADMIN_ENABLED")=="1") if operations_admin_enabled is None else operations_admin_enabled)
     finance=FinanceAdmin(store,enabled=(os.environ.get("MAX_FINANCE_ADMIN_ENABLED")=="1") if finance_admin_enabled is None else finance_admin_enabled)
@@ -118,7 +121,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     payment_admin=PaymentAdmin(store,enabled=payment_admin_enabled,merchant_ref=payment_merchant_ref,allow_activation=bool(payments_enabled))
     tbank_admin=PaymentAdmin(store,enabled=tbank_runtime.admin_enabled,merchant_ref=tbank_runtime.merchant_ref,
         allow_activation=tbank_runtime.admission_enabled,provider="tbank")
-    generations = GenerationService(store, enabled=generation_enabled)
+    generations = GenerationService(store, enabled=generation_enabled,route_scope=preprod_context.runtime.scope if preprod_context else None,owner_scope=preprod_context.owner_id if preprod_context else None)
     from .db import CatalogAdmin,UserAdminRole,OperationsAdminRole,ManualCreditAdminRole,FinanceAdminRole
     bot_admin_roles=(CatalogAdmin,)+tuple(role for service,role in (
         (user_admin,UserAdminRole),(operations,OperationsAdminRole),(manual_credit,ManualCreditAdminRole),(finance,FinanceAdminRole)) if service.enabled)
@@ -134,7 +137,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     from .native_content import NativeContent
     content=NativeContent(settings.bot_username,feed,trends,library,previews_enabled=native_card_previews_enabled)
     pinterest= PinterestService(store,generations,enabled=pinterest_enabled,private_recipe=pinterest_private_recipe)
-    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles,model_preview_enabled=test_model_preview_enabled,content=content,preview_reference_hosts=preview_reference_hosts)
+    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles,model_preview_enabled=test_model_preview_enabled,content=content,preview_reference_hosts=preview_reference_hosts,native_paid_enabled=bool(preprod_context))
     if test_model_preview_enabled:
         from .model_preview import media_preview_shapes
         preview_profiles = media_preview_shapes(bot_flow.previews)
@@ -175,6 +178,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             identity = verify_launch(x_max_init_data, settings.bot_token)
         except InvalidLaunch:
             raise HTTPException(401, "Откройте приложение через MAX") from None
+        if preprod_context and identity.max_user_id!=preprod_context.owner_max_id:raise HTTPException(403,"Доступ ограничен")
         with store.transaction() as session:
             user = store.get_or_create(session, identity,referral_enabled=referrals_enabled,referral_risk_enabled=referral_risk_enabled)
             if user.is_blocked:
@@ -198,7 +202,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/me")
     def me(user: User = Depends(current_user)):
-        return {**profile(user),**({"test_model_previews":preview_profiles,"pinterest_preview":bool(pinterest_preview and pinterest_preview["preview_only"])} if preview_profiles is not None else {}),"catalog_admin":catalog.granted(user.id),"user_admin":user_admin.granted(user.id),"operations_admin":operations.granted(user.id),"finance_admin":finance.granted(user.id),"manual_credit_admin":manual_credit.granted(user.id),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id),"referral_risk_reviewer":risk_service.granted(user.id)}
+        return {**profile(user),**({"preprod_owner":True} if preprod_context else {}),**({"test_model_previews":preview_profiles,"pinterest_preview":bool(pinterest_preview and pinterest_preview["preview_only"])} if preview_profiles is not None else {}),"catalog_admin":catalog.granted(user.id),"user_admin":user_admin.granted(user.id),"operations_admin":operations.granted(user.id),"finance_admin":finance.granted(user.id),"manual_credit_admin":manual_credit.granted(user.id),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id),"referral_risk_reviewer":risk_service.granted(user.id)}
 
     def user_admin_call(fn,*args):
         try:return fn(*args)
@@ -892,7 +896,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         if not isinstance(data, dict):
             raise HTTPException(400, "Invalid update")
         command = parse_command(data,native=bot_flows_enabled)
-        if command is None:
+        if command is None or preprod_context and command.identity.max_user_id!=preprod_context.owner_max_id:
             return {"ok": True, "queued": False}
         def handle_update():
             with store.transaction() as session:

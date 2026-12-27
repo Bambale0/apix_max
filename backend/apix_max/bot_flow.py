@@ -127,13 +127,14 @@ from .referral_cashout import CashoutQuote,CashoutSubmit
 from .referrals import ReferralError
 
 class BotFlow:
-    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None,admin_roles=(CatalogAdmin,),model_preview_enabled=False,content=None,preview_reference_hosts=()):
+    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None,admin_roles=(CatalogAdmin,),model_preview_enabled=False,content=None,preview_reference_hosts=(),native_paid_enabled=False):
         self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments;self.referrals=referrals;self.cashouts=cashouts;self.admin_roles=admin_roles
         self.content=content
         self.native_sections=content.sections if content else ()
         self.pinterest_preview=None
         from .max_media import MaxMediaTransport
-        self.preview_reference_hosts=MaxMediaTransport._hosts(preview_reference_hosts) if model_preview_enabled else frozenset()
+        self.native_paid_enabled=bool(native_paid_enabled and generation.enabled and not model_preview_enabled)
+        self.preview_reference_hosts=MaxMediaTransport._hosts(preview_reference_hosts) if model_preview_enabled or self.native_paid_enabled else frozenset()
         self.model_preview_enabled=model_preview_enabled
         if model_preview_enabled:
             from .model_preview import reviewed_previews
@@ -210,10 +211,13 @@ class BotFlow:
             if not self.store.model_allowed(row):continue
             try:spec=VerifiedModel.model_validate(row.contract.get('generation'))
             except ValidationError:continue
+            if self.generation.route_scope is not None and (row.key,row.kind,spec.provider_route_version) not in self.generation.route_scope:continue
             if (self.media_enabled and spec.modes or 'text' in spec.modes) and (1 in spec.counts or kind=='image' and spec.fixed_bundle_outputs is not None):result.append((row,spec))
         return result
     def _selectable(self,s,kind):
         if self.model_preview_enabled:return [(r,sp) for r,sp in self.previews if r.kind==kind]
+        if s is None:
+            with self.store.transaction() as session:return [(r,sp) for r,sp in self._active(session,kind)]
         return self._active(s,kind)
     def _label(self,row):
         if self.model_preview_enabled:
@@ -259,10 +263,10 @@ class BotFlow:
         if not d:return menu(self.username,credits,notice,native_sections=self.native_sections)
         prefix=(notice+'\n') if notice else ''
         step=d['step']
-        if d.get('photo_editor'):
+        if d.get('photo_editor') and (step not in ('confirm','prompt') or d.get('preview')):
             from .photo_editor import render
             return render(self,None,d,credits,notice)
-        if d.get('video_editor'):
+        if d.get('video_editor') and (step not in ('confirm','prompt') or d.get('preview')):
             from .video_editor import render
             return render(self,None,d,credits,notice)
         if step=='pinterest':return self._render_pinterest(d,notice)
@@ -330,10 +334,10 @@ class BotFlow:
 
     def _start(self,s,kind,d,credits,page=0,analysis_mode=None):
         if d:return d,self._render(d,credits,'У вас уже есть черновик. Завершите или отмените его.')
-        if kind=='image' and self.model_preview_enabled:
+        if kind=='image' and (self.model_preview_enabled or self.native_paid_enabled):
             from .photo_editor import start
             return start(self,s,credits)
-        if kind=='video' and self.model_preview_enabled:
+        if kind=='video' and (self.model_preview_enabled or self.native_paid_enabled):
             from .video_editor import start
             return start(self,s,credits)
         active=self._selectable(s,kind)
@@ -433,7 +437,9 @@ class BotFlow:
         try:
             inp=self._input(s,user,d)
             q=self.generation._quote_in(s,user.id,d['kind'],inp)
-        except (GenerationError,ValidationError) as exc:return d,self._render(d,user.credits_minor,str(exc)[:180])
+        except (GenerationError,ValidationError) as exc:
+            if self.native_paid_enabled and (d.get('photo_editor') or d.get('video_editor')):d=self._rotate(d,step='photo_edit' if d.get('photo_editor') else 'video_edit',quote=None)
+            return d,self._render(d,user.credits_minor,str(exc)[:180])
         d=self._rotate(d,step='confirm',quote={'revision':q.revision,'minor':q.cost_minor,'can_run':q.balance_minor>=q.cost_minor,
             'request_key':'max-bot:'+str(uuid4()),'issued':int(datetime.now(timezone.utc).timestamp()),'input':inp.model_dump(mode='json'),'billable_us':q.billable_duration_us})
         if d.get('input_mode','text')!='text':d=self._summary(s,user,d)
@@ -459,7 +465,8 @@ class BotFlow:
             return d,self._render(d,user.credits_minor,str(exc)[:180])
         s.refresh(user)
         notice=' Результат будет отправлен в этот диалог.' if self.delivery_enabled else ''
-        return {},body(f"Задача #{job['id']} принята.\nСтатус можно проверить кнопкой ниже.{notice}",
+        next_d=self._rotate(d['return_photo']) if d.get('return_photo') else {}
+        return next_d,body(f"Задача #{job['id']} принята.\nСтатус можно проверить кнопкой ниже.{notice}",
             [[button('Проверить статус','apix:status:'+str(job['id']))],[button('Меню','apix:menu:home')]],self.username)
     def _works(self,s,user):
         jobs=s.scalars(select(GenerationJob).where(GenerationJob.user_id==user.id).order_by(GenerationJob.id.desc()).limit(12)).all()
@@ -675,22 +682,33 @@ class BotFlow:
         return d,self._cash_view(d,user.credits_minor,'Кнопка устарела.')
 
     def handle(self,s,user,event,d,content_context=None):
-        if d.get('preview') and not self.model_preview_enabled:return {},self._home(s,user,notice='Тестовый режим закрыт. Выберите модель заново.')
+        if d.get('preview') and self.native_paid_enabled and (d.get('photo_editor') or d.get('video_editor')):
+            from .preview_reference import refresh
+            d=refresh(self,s,user,{**d,'preview':False})
+            if d.get('model'):
+                if d.get('photo_editor'):
+                    from .photo_editor import _configure
+                    d,_=_configure(self,s,d,d['model'],fast=d.get('fast',False))
+                else:
+                    from .video_editor import configure
+                    d,_=configure(self,s,d,d['model'])
+            else:d=self._rotate(d,preview=False)
+        elif d.get('preview') and not self.model_preview_enabled:return {},self._home(s,user,notice='Тестовый режим закрыт. Выберите модель заново.')
         if d.get('preview') and d.get('kind')=='image' and not d.get('photo_editor'):
             from .photo_editor import upgrade
             d=upgrade(self,s,d)
         if d.get('preview') and d.get('kind')=='video' and not d.get('video_editor'):
             from .video_editor import upgrade
             d=upgrade(self,s,d)
-        if self.preview_reference_hosts and d.get('preview') and (d.get('photo_editor') or d.get('video_editor')):
+        if self.preview_reference_hosts and (d.get('preview') or self.native_paid_enabled) and (d.get('photo_editor') or d.get('video_editor')):
             from .preview_reference import refresh
             d=refresh(self,s,user,d)
         if d and d.get('input_mode','text')!='text' and not (d.get('photo_editor') or d.get('video_editor')):d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
-        if d.get('photo_editor') and (name in ('text','/prompt','/quote','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:")):
+        if d.get('photo_editor') and d.get('step') not in ('confirm','prompt') and (name in ('text','/prompt','/quote','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:")):
             from .photo_editor import handle as photo_handle
             return photo_handle(self,s,user,d,event)
-        if d.get('video_editor') and (name in ('text','/prompt','/quote','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:") ) :
+        if d.get('video_editor') and d.get('step') not in ('confirm','prompt') and (name in ('text','/prompt','/quote','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:") ) :
             from .video_editor import handle as video_handle
             return video_handle(self,s,user,d,event)
         if d.get('step')=='payment':return self._pay_handle(s,user,event,d)
@@ -707,7 +725,7 @@ class BotFlow:
         if name in ('/start','/resume'):return d,self._render(d,credits) if d else self._home(s,user,d)
         if name in ('/balance','/topup'):return d,self._render(d,credits,'Баланс: '+balance(credits)+' · Пополнение пока недоступно.')
         if name=='/cancel':
-            if self.preview_reference_hosts and d.get('preview'):
+            if self.preview_reference_hosts and (d.get('preview') or self.native_paid_enabled):
                 from .preview_reference import remove
                 remove(self,s,user,d)
             else:self._cancel_media(s,user,d)
@@ -722,10 +740,22 @@ class BotFlow:
         if name=='/works':return d,self._works(s,user)
         if name=='/status':return d,self._status(s,user,value)
         if name=='attachment':
+            if self.native_paid_enabled and (d.get('photo_editor') or d.get('video_editor')):
+                if d.get('photo_editor'):
+                    from .photo_editor import handle
+                    return handle(self,s,user,self._rotate(d,step='photo_edit',quote=None),event)
+                from .video_editor import handle
+                return handle(self,s,user,self._rotate(d,step='video_edit',quote=None),event)
             if d.get('preview'):return d,self._render(d,credits,'Тестовый режим: файл не загружен и не использован.')
             if not self.media_enabled:return d,self._render(d,credits,'Медиа в текстовом боте пока недоступны. Файл не использован; добавьте его в студии.')
             return self._queue_media(s,user,event,d)
         if name in ('text','/prompt'):
+            if self.native_paid_enabled and (d.get('photo_editor') or d.get('video_editor')):
+                if d.get('photo_editor'):
+                    from .photo_editor import handle
+                    return handle(self,s,user,self._rotate(d,step='photo_edit',quote=None),event)
+                from .video_editor import handle
+                return handle(self,s,user,self._rotate(d,step='video_edit',quote=None),event)
             if not d:return d,None
             if d.get('step') not in ('prompt','confirm'):return d,self._render(d,credits,'Выберите параметр кнопкой.')
             combined='\n'.join(filter(None,[d.get('prompt',''),value.strip()]))
@@ -815,7 +845,8 @@ class BotFlow:
         if action=='clear' and d.get('step')=='prompt':
             d=self._rotate(d,prompt='',quote=None);return d,self._render(d,credits)
         if action=='edit' and d.get('step')=='confirm':
-            d=self._rotate(d,step='prompt',quote=None);return d,self._render(d,credits)
+            step='photo_edit' if d.get('photo_editor') else 'video_edit' if d.get('video_editor') else 'prompt'
+            d=self._rotate(d,step=step,quote=None);return d,self._render(d,credits)
         if action=='quote':return self._quote(s,user,d)
         if action=='confirm':return self._confirm(s,user,d)
         return d,self._render(d,credits,'Выберите актуальную кнопку.')

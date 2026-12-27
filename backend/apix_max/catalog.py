@@ -46,7 +46,7 @@ def load_seed():
     return value['cards'],variants
 
 class Catalog:
-    def __init__(self,store:Store): self.store=store
+    def __init__(self,store:Store,*,preprod_context=None): self.store=store; self.preprod_context=preprod_context
 
     def seed(self):
         cards,variants=load_seed()
@@ -148,8 +148,12 @@ class Catalog:
             elif change.quality_price_minor is not None or change.resolution_price_minor is not None:
                 raise CatalogConflict('Контракт не подтверждён')
             revision=row.revision+1
+            enable=row.enabled
+            if self.preprod_context and actor_id==self.preprod_context.owner_id and before.get('pending_price'):
+                provider=after.get('provider',{});route=self.preprod_context.runtime.routes.get(key)
+                enable=bool(route and route.version==provider.get('version') and route.kind==row.kind)
             result=s.scalar(update(CatalogModel).where(CatalogModel.key==key,CatalogModel.revision==change.expected_revision)
-                         .values(contract=after,revision=revision).returning(CatalogModel.key))
+                         .values(contract=after,revision=revision,enabled=enable).returning(CatalogModel.key))
             if result is None: raise CatalogConflict('Catalog changed')
             s.add(CatalogChange(model_key=key,admin_user_id=actor_id,revision=revision,before=before,after=after))
-            return {'key':key,'revision':revision,'contract':after,'enabled':row.enabled}
+            return {'key':key,'revision':revision,'contract':after,'enabled':enable}

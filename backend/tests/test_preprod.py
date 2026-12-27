@@ -1,0 +1,99 @@
+from uuid import uuid4
+import pytest
+import httpx
+from fastapi.testclient import TestClient
+from sqlalchemy import select,func
+from apix_max.app import Settings,create_app
+from apix_max.auth import Identity
+from apix_max.catalog import Catalog
+from apix_max.db import Store,User,CatalogAdmin,CatalogModel,GenerationJob,ManualCreditAdminRole,MediaObject
+from apix_max.generation import GenerationService,ProviderOutcome
+from apix_max.generation_runtime import GenerationRuntime,route_registry
+from apix_max.model_registry import ModelRegistry
+from apix_max.model_policy import NeironychOnly
+from apix_max.preprod_runtime import Preprod
+from apix_max.preprod_catalog import activate_priced,upgrade_happywan
+from apix_max.max_media import MaxMediaTransport,import_once
+from apix_max.media import Output
+from apix_max.wallet import Wallet
+from test_foundation import TOKEN,SECRET,auth
+from test_bot_flow import send,choose,callback,message
+
+PNG=b'\x89PNG\r\n\x1a\nsynthetic-image'
+
+@pytest.fixture
+def env(tmp_path):
+    url='sqlite:///'+str(tmp_path/'preprod.db');store=Store(url);store.initialize_local_schema();store.model_policy=NeironychOnly()
+    Catalog(store).seed()
+    with store.transaction() as s:
+        uid=store.get_or_create(s,Identity(1,'QA','',None,'ru')).id
+        s.add(CatalogAdmin(user_id=uid));s.add(ManualCreditAdminRole(user_id=uid))
+    ModelRegistry(store).stage_local(1)
+    upgrade_happywan(store,uid)
+    with store.transaction() as s:
+        keys=['nano-banana-3','happywan']
+        registry=route_registry()
+        routes={key:registry[key,s.get(CatalogModel,key).contract['provider']['version']] for key in keys}
+    runtime=GenerationRuntime(routes,frozenset({'storage.example.invalid'}),True,True,True)
+    ctx=Preprod(1,uid,runtime)
+    assert activate_priced(store,ctx)==2
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,bot_flows_enabled=True,
+                               bot_media_enabled=True,bot_delivery_enabled=True,manual_credit_test_enabled=True,
+                               preprod_context=ctx,preview_reference_hosts=('i.oneme.ru',))) as c:
+        yield store,uid,c,ctx
+
+def test_owner_only_native_photo_real_quote_and_mock_worker(env):
+    store,uid,c,ctx=env; bot=store,uid,c
+    assert c.get('/api/v1/me',headers=auth(2)).status_code==403
+    assert send(bot,message('/photo',uid=2)) is None
+    with store.transaction() as s:assert s.scalar(select(func.count(User.id)))==1
+    assert c.get('/api/v1/me',headers=auth(1)).json()['preprod_owner']
+    # Existing audited manual adjustment supports self only in the isolated owner contour.
+    body={'target_max_id':'1','delta_minor':1000,'reason':'promotional','request_key':str(uuid4())}
+    q=c.post('/api/v1/max-admin/manual-credits/preview',headers=auth(1),json=body)
+    assert q.status_code==200,q.text
+    result=c.post('/api/v1/max-admin/manual-credits/'+q.json()['id']+'/confirm',headers=auth(1),json={'confirmed':True})
+    assert result.status_code==200,result.text
+    assert Wallet(store).balance(uid)==1000
+    page=send(bot,message('/photo'))
+    labels=[b['text'] for row in page['attachments'][0]['payload']['buttons'] for b in row]
+    label=next(x for x in labels if 'Nano Banana 3' in x)
+    page=send(bot,callback(choose(page,label)))
+    page=send(bot,message('Нарисуй круг',attachments=[{'type':'image','payload':{'url':'https://i.oneme.ru/photo'}}]))
+    assert 'Файлы приняты' in page['text']
+    def fetch(req):
+        assert req.url.host=='i.oneme.ru' and 'authorization' not in req.headers
+        return httpx.Response(200,headers={'Content-Type':'image/png'},content=PNG)
+    with httpx.Client(transport=httpx.MockTransport(fetch)) as client:
+        assert import_once(store,MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True),enabled=True)=='done'
+    page=send(bot,message('/resume'))
+    quote=send(bot,callback(choose(page,'Проверить цену')))
+    assert 'Стоимость:' in quote['text'],quote['text']
+    assert Wallet(store).balance(uid)==1000
+    press=callback(choose(quote,'Запустить'))
+    job=send(bot,press)
+    assert 'принята' in job['text']
+    assert send(bot,press) is None
+    with store.transaction() as s:
+        row=s.scalar(select(GenerationJob));assert row.cost_minor==100 and row.user_id==uid and row.payload['mode']=='image'
+        assert len(row.payload['reference_ids'])==1 and s.get(MediaObject,row.payload['reference_ids'][0]).data==PNG
+    assert Wallet(store).balance(uid)==900
+    class Provider:
+        def submit(self,**kwargs):return ProviderOutcome('done',media=(Output(PNG,'result.png','image/png'),))
+    assert not GenerationService(store,enabled=True,route_scope=ctx.runtime.scope,owner_scope=uid+1).run_once(Provider())
+    assert GenerationService(store,enabled=True,route_scope=ctx.runtime.scope,owner_scope=uid).run_once(Provider())
+    with store.transaction() as s:assert s.scalar(select(GenerationJob)).status=='done'
+
+
+def test_native_video_quote_remains_confirm_only(env):
+    store,uid,c,ctx=env;bot=store,uid,c
+    Wallet(store).credit(uid,'synthetic',100000)
+    page=send(bot,message('/video'))
+    page=send(bot,callback(choose(page,'HappyWan · Видео')))
+    page=send(bot,message('Панорама города'))
+    page=send(bot,callback(choose(page,'Проверить цену')))
+    assert 'Стоимость:' in page['text'],page['text']
+    with store.transaction() as s:assert s.scalar(select(func.count()).select_from(GenerationJob))==0
+    confirm=send(bot,callback(choose(page,'Запустить')))
+    assert 'принята' in confirm['text']
+    with store.transaction() as s: row=s.scalar(select(GenerationJob));assert row.model_key=='happywan' and row.payload['provider_route_version']==ctx.runtime.routes['happywan'].version

@@ -37,10 +37,12 @@ def utc(value):return value.astimezone(timezone.utc) if value.tzinfo else value.
 
 
 class ManualCredit:
-    def __init__(self,store,*,enabled=False):
+    def __init__(self,store,*,enabled=False,preprod_owner_id=None):
         if enabled and store.engine.dialect.name=='postgresql':
             url=store.engine.url
             if url.host not in ('127.0.0.1','localhost') or url.database!='apix_max_test':raise ValueError('Manual credit admission is disposable CI only')
+        if preprod_owner_id is not None and (not enabled or store.engine.dialect.name!="sqlite" or type(preprod_owner_id) is not int or preprod_owner_id<1):raise ValueError("Invalid preproduction funding scope")
+        self.preprod_owner_id=preprod_owner_id
         self.store=store;self.enabled=enabled;self.wallet=Wallet(store)
 
     def _require(self,s,actor):
@@ -66,6 +68,7 @@ class ManualCredit:
 
     def _eligible(self,s,actor,target):
         if not target:raise ManualMissing('Пользователь не найден')
+        if self.preprod_owner_id is not None and actor==target.id==self.preprod_owner_id and not target.is_blocked:return
         if target.is_blocked or target.id==actor or target.id in UserAdmin._protected(s,[target.id]):raise ManualDenied('Корректировка этой учётной записи недоступна')
 
     @staticmethod
