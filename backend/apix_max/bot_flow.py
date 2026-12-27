@@ -99,8 +99,13 @@ from .referral_cashout import CashoutQuote,CashoutSubmit
 from .referrals import ReferralError
 
 class BotFlow:
-    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None,admin_roles=(CatalogAdmin,)):
+    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None,admin_roles=(CatalogAdmin,),model_preview_enabled=False):
         self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments;self.referrals=referrals;self.cashouts=cashouts;self.admin_roles=admin_roles
+        self.model_preview_enabled=model_preview_enabled
+        if model_preview_enabled:
+            from .model_preview import reviewed_previews
+            self.previews=reviewed_previews()
+        else:self.previews=()
     def _admin(self,s,user):
         return not user.is_blocked and any(s.get(role,user.id) is not None for role in self.admin_roles)
     def _home(self,s,user,d=None,notice=''):
@@ -119,6 +124,17 @@ class BotFlow:
             except ValidationError:continue
             if (self.media_enabled and spec.modes or 'text' in spec.modes) and (1 in spec.counts or kind=='image' and spec.fixed_bundle_outputs is not None):result.append((row,spec))
         return result
+    def _selectable(self,s,kind):
+        if self.model_preview_enabled:return [(r,sp) for r,sp in self.previews if r.kind==kind]
+        return self._active(s,kind)
+    def _label(self,row):
+        if self.model_preview_enabled:
+            duplicates=sum(r.kind==row.kind and r.label==row.label for r,_ in self.previews)
+            if duplicates>1:
+                spec=next(sp for r,sp in self.previews if r.key==row.key)
+                return row.label+' · '+('по фото' if 'image' in spec.modes and 'text' not in spec.modes else 'по описанию')
+            return row.label
+        return row.contract.get('display_name',row.key)
     @staticmethod
     def _state(step,**fields):
         return {'step':step,'nonce':secrets.token_hex(8),**fields}
@@ -157,6 +173,7 @@ class BotFlow:
         step=d['step']
         if step=='cashout':return self._cash_view(d,credits,notice)
         if step=='payment':return body(prefix+'Пополнение: откройте актуальный счёт кнопкой.',[[button('Баланс','apix:menu:balance')],[self._control(d,'pay_exit','Назад')]],self.username)
+        if d.get('preview'):prefix+='🧪 Тестовый режим: выбор и настройки доступны, запуск и списания закрыты.\n\n'
         if step=='model':
             rows=[[self._control(d,'model:'+str(i),item['label'])] for i,item in enumerate(d['models'])]
             pages=[]
@@ -175,10 +192,17 @@ class BotFlow:
             media_rows=[]
             info=''
             if d.get('input_mode','text')!='text':
-                info="\nПришлите референсы в этот чат. "+d.get('media_summary','Пока нет референсов.')
-                media_rows=self._media_controls(d)
+                if d.get('preview'):
+                    info="\nРеференсы: "+", ".join(MODES.get(k,k)+f" (до {v})" for k,v in (d.get('reference_limits') or {k:d['max_refs'] for k in d.get('reference_kinds',[])}).items())+". Загрузка файлов в этом тесте отключена."
+                else:
+                    info="\nПришлите референсы в этот чат. "+d.get('media_summary','Пока нет референсов.')
+                    media_rows=self._media_controls(d)
             return body(prefix+f"{d['label']}\nОтправьте описание. Можно несколькими сообщениями.\nПромпт: {count}/{d['max_prompt']} символов."+info,
-                [[self._control(d,'quote','Проверить цену')],[self._control(d,'clear','Очистить промпт')]]+media_rows+[self._cancel_row(d)],self.username)
+                [[self._control(d,'quote','Проверить настройки' if d.get('preview') else 'Проверить цену')],[self._control(d,'clear','Очистить промпт')]]+media_rows+[self._cancel_row(d)],self.username)
+        if step=='confirm' and d.get('preview'):
+            summary='\n'.join(f"{FIELDS[k]}: {v}" for k,v in d['params'].items())
+            return body(prefix+f"{d['label']}\nРежим: {MODES[d['input_mode']]}\n{summary}\nПромпт: {len(d['prompt'])} символов\nНастройки сохранены. Задача не создана.",
+                [[self._control(d,'edit','Изменить промпт')],[self._control(d,'change_model','Выбрать другую модель')],self._cancel_row(d)],self.username)
         if step=='confirm':
             q=d['quote']
             billable=f"\nК оплате: {q['billable_us']/1000000:g} сек." if q.get('billable_us') is not None else ''
@@ -193,35 +217,37 @@ class BotFlow:
         from .catalog import Catalog
         cards=Catalog(self.store).summary_in(s)
         sections=(kind,) if kind in ('image','video') else ('image','video')
-        lines=['Каталог APIX MAX','Выберите раздел для запуска доступной модели. Отключённые модели не создают задачи.']
+        lines=['Каталог APIX MAX','Тестовый режим: выберите модель и параметры. Запуск закрыт.' if self.model_preview_enabled else 'Выберите раздел для запуска доступной модели. Отключённые модели не создают задачи.']
         rows=[]
         for section in sections:
             label='Фото' if section=='image' else 'Видео'
             names=cards[section]
             active={row.contract.get('display_name',row.key) for row,_ in self._active(s,section)}
+            selectable={row.label for row,_ in self._selectable(s,section)} if self.model_preview_enabled else active
             lines.append(f'\n{label} · {len(names)}')
             for name in names:
-                lines.append(('✓ ' if name in active else '○ ')+name)
+                lines.append(('✓ ' if name in selectable else '○ ')+name)
             if not names:lines.append('Моделей пока нет.')
-            if active:rows.append([button('Выбрать: '+label,'apix:menu:'+section)])
-        lines.append('\n✓ Доступно · ○ Пока недоступно')
+            if selectable:rows.append([button('Выбрать: '+label,'apix:menu:'+section)])
+        lines.append('\n✓ Можно настроить · ○ Нет настроек' if self.model_preview_enabled else '\n✓ Доступно · ○ Пока недоступно')
         rows.append([button('Меню / черновик','apix:menu:home')])
         return body('\n'.join(lines),rows,self.username)
 
     def _start(self,s,kind,d,credits,page=0,analysis_mode=None):
         if d:return d,self._render(d,credits,'У вас уже есть черновик. Завершите или отмените его.')
-        active=self._active(s,kind)
+        active=self._selectable(s,kind)
         if analysis_mode:active=[(row,spec) for row,spec in active if analysis_mode in spec.modes]
         if not active:return {},self._catalog(s,kind) if kind in ('image','video') else self._unavailable('Модели этого раздела пока недоступны.')
         # Bounded page of verified text models; no truncated option values.
-        rows=[{'key':row.key,'label':row.contract.get('display_name',row.key)} for row,_ in active[page*24:(page+1)*24]]
+        rows=[{'key':row.key,'label':self._label(row)} for row,_ in active[page*24:(page+1)*24]]
         if not rows:return {},menu(self.username,credits,'Страница больше недоступна.')
-        d=self._state('model',kind=kind,models=rows,page=page,more=len(active)>(page+1)*24,analysis_mode=analysis_mode)
+        d=self._state('model',kind=kind,models=rows,page=page,more=len(active)>(page+1)*24,analysis_mode=analysis_mode,preview=self.model_preview_enabled)
         return d,self._render(d,credits)
     def _choose_model(self,s,d,index,credits):
         if d.get('step')!='model' or not 0<=index<len(d['models']):return d,self._render(d,credits,'Выберите доступную модель.')
         selected=d['models'][index]
-        match=next(((r,sp) for r,sp in self._active(s,d['kind']) if r.key==selected['key'] and (not d.get('analysis_mode') or d['analysis_mode'] in sp.modes)),None)
+        if bool(d.get('preview'))!=self.model_preview_enabled:return {},menu(self.username,credits,'Режим изменился. Выберите модель заново.')
+        match=next(((r,sp) for r,sp in self._selectable(s,d['kind']) if r.key==selected['key'] and (not d.get('analysis_mode') or d['analysis_mode'] in sp.modes)),None)
         if match is None:return d,self._render(d,credits,'Модель перестала быть доступна.')
         row,spec=match
         options={k:getattr(spec,k) if k!='count' else spec.counts for k in FIELDS if k!='generate_audio'}
@@ -230,9 +256,9 @@ class BotFlow:
         # fail closed instead of silently omitting options.
         if any(len(v)>60 for v in options.values()):return d,self._render(d,credits,'Параметры модели пока недоступны в боте.')
         params={k:v[0] for k,v in options.items() if len(v)==1}
-        modes=['text'] if not self.media_enabled else (['text'] if 'text' in spec.modes else [])+(['reference'] if spec.reference_limits and any(m!='text' for m in spec.modes) else [m for m in spec.modes if m!='text'])
+        modes=['text'] if not (self.media_enabled or self.model_preview_enabled) else (['text'] if 'text' in spec.modes else [])+(['reference'] if spec.reference_limits and any(m!='text' for m in spec.modes) else [m for m in spec.modes if m!='text'])
         if not modes:return d,self._render(d,credits,'Нет доступных режимов.')
-        base={'kind':d['kind'],'model':row.key,'label':selected['label'],'max_prompt':spec.max_prompt,
+        base={'preview':self.model_preview_enabled,'analysis_mode':d.get('analysis_mode'),'kind':d['kind'],'model':row.key,'label':selected['label'],'max_prompt':spec.max_prompt,
             'options':options,'params':params,'prompt':('Составь подробный промпт по видимым материалам на русском.' if d['kind']=='analysis' else ''),'audio_control':spec.generate_audio_option,'draft_id':str(uuid4()),
             'modes':modes,'aspect_ratio_modes':spec.aspect_ratio_modes,'quality_by_mode':spec.quality_by_mode,'aspect_ratio_min_refs':spec.aspect_ratio_min_refs,'reference_kinds':spec.reference_kinds,'reference_limits':spec.reference_limits,'max_refs':spec.max_refs}
         d=self._next(self._state('option',input_mode=modes[0],**base)) if len(modes)==1 else self._state('mode',**base)
@@ -298,6 +324,10 @@ class BotFlow:
     def _quote(self,s,user,d):
         if d.get('step') not in ('prompt','confirm'):return d,self._render(d,user.credits_minor,'Сначала выберите параметры.')
         if not d.get('prompt','').strip():return d,self._render(d,user.credits_minor,'Введите описание.')
+        if d.get('preview'):
+            if not self.model_preview_enabled:return {},self._home(s,user,notice='Тестовый режим закрыт.')
+            d=self._rotate(d,step='confirm',quote=None)
+            return d,self._render(d,user.credits_minor)
         try:
             inp=self._input(s,user,d)
             q=self.generation._quote_in(s,user.id,d['kind'],inp)
@@ -307,6 +337,7 @@ class BotFlow:
         if d.get('input_mode','text')!='text':d=self._summary(s,user,d)
         return d,self._render(d,q.balance_minor)
     def _confirm(self,s,user,d):
+        if d.get('preview') or self.model_preview_enabled:return d,self._render(d,user.credits_minor,'Запуск в тестовом режиме закрыт. Списаний нет.')
         if d.get('step')!='confirm' or not d.get('quote',{}).get('can_run'):
             return d,self._render(d,user.credits_minor,'Сначала подтвердите действующую стоимость.')
         q=d['quote']
@@ -537,6 +568,7 @@ class BotFlow:
         return d,self._cash_view(d,user.credits_minor,'Кнопка устарела.')
 
     def handle(self,s,user,event,d):
+        if d.get('preview') and not self.model_preview_enabled:return {},self._home(s,user,notice='Тестовый режим закрыт. Выберите модель заново.')
         if d and d.get('input_mode','text')!='text':d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
         if d.get('step')=='payment':return self._pay_handle(s,user,event,d)
@@ -558,6 +590,7 @@ class BotFlow:
         if name=='/works':return d,self._works(s,user)
         if name=='/status':return d,self._status(s,user,value)
         if name=='attachment':
+            if d.get('preview'):return d,self._render(d,credits,'Тестовый режим: файл не загружен и не использован.')
             if not self.media_enabled:return d,self._render(d,credits,'Медиа в текстовом боте пока недоступны. Файл не использован; добавьте его в студии.')
             return self._queue_media(s,user,event,d)
         if name in ('text','/prompt'):
@@ -609,6 +642,8 @@ class BotFlow:
             return d,self._status(s,user,raw)
         if not d or parts[1]!=d.get('nonce'):return d,self._render(d,credits,'Кнопка устарела. Используйте актуальное меню.')
         action=parts[2]
+        if action=='change_model' and d.get('preview') and d.get('step')=='confirm':
+            return self._start(s,d['kind'],{},credits,analysis_mode=d.get('analysis_mode'))
         if action=='cancel':
             self._cancel_media(s,user,d)
             return {},self._home(s,user,notice='Черновик отменён.')
