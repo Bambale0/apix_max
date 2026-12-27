@@ -241,3 +241,5 @@ Local pre-PR verification: 197 Python tests passed (24 PostgreSQL-only skipped),
 227 JS unit tests passed; typecheck and production frontend build succeeded.
 Mobile E2E cases cover signed section navigation and unsigned privilege denial;
 local Chromium launcher is installed without its binary, so CI must run them.
+
+- Native content parity: MAX text feed/trends/library navigation and exact view-only feed links; same-session public/owner service checks; no new generation admission. See MAX-UX-PARITY.md.

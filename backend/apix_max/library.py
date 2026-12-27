@@ -84,18 +84,19 @@ class LibraryService:
             row=self._insert(s,actor,data.model,data.title,data.description,data.prompt_text,tags,cover_id)
             return {'id':row.id,'status':row.status}
     def from_job(self,actor,job_id):
+        with self.store.transaction() as s:return self.from_job_in(s,actor,job_id)
+    def from_job_in(self,s,actor,job_id):
         self._require()
-        with self.store.transaction() as s:
-            job=s.scalar(select(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.user_id==actor).with_for_update())
-            if job is None:raise LibraryMissing('Работа не найдена')
-            if job.repeat_source_id is not None or job.trend_source_id is not None or job.status!='done':raise LibraryError('Нельзя публиковать закрытый промпт')
-            self._model(s,job.model_key)
-            text=job.payload.get('prompt')
-            if not isinstance(text,str) or not text.strip():raise LibraryError('Промпт недоступен')
-            row=self._insert(s,actor,job.model_key,('Промпт '+job.model_key)[:120],'',text,[],None,job.id)
-            if row.status=='deactivated':
-                row.status='pending';row.public_key=str(uuid4());row.moderator_id=None;row.reject_reason=None;row.updated_at=datetime.now(timezone.utc)
-            return {'id':row.id,'is_prompt_library':row.status in ('pending','approved'),'status':row.status}
+        job=s.scalar(select(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.user_id==actor).with_for_update())
+        if job is None:raise LibraryMissing('Работа не найдена')
+        if job.repeat_source_id is not None or job.trend_source_id is not None or job.status!='done':raise LibraryError('Нельзя публиковать закрытый промпт')
+        self._model(s,job.model_key)
+        text=job.payload.get('prompt')
+        if not isinstance(text,str) or not text.strip():raise LibraryError('Промпт недоступен')
+        row=self._insert(s,actor,job.model_key,('Промпт '+job.model_key)[:120],'',text,[],None,job.id)
+        if row.status=='deactivated':
+            row.status='pending';row.public_key=str(uuid4());row.moderator_id=None;row.reject_reason=None;row.updated_at=datetime.now(timezone.utc)
+        return {'id':row.id,'is_prompt_library':row.status in ('pending','approved'),'status':row.status}
     def remove_job(self,actor,job_id):
         self._require()
         with self.store.transaction() as s:
@@ -134,51 +135,57 @@ class LibraryService:
         if owner or moderator:result['reject_reason']=row.reject_reason
         return result
     def list(self,actor,source='catalog',page=1,limit=20,category=None,tag=None,mine=False):
+        with self.store.transaction() as s:return self.list_in(s,actor,source,page,limit,category,tag,mine)
+    def list_in(self,s,actor,source='catalog',page=1,limit=20,category=None,tag=None,mine=False):
         if not self.enabled:return {'items':[],'total':0}
-        with self.store.transaction() as s:
-            if source=='collections' and not mine:
-                query=(select(LibraryTag.tag,func.count(LibraryTag.prompt_id)).join(LibraryPrompt,LibraryPrompt.id==LibraryTag.prompt_id)
-                    .join(User,User.id==LibraryPrompt.user_id).where(LibraryPrompt.status=='approved',User.is_blocked.is_(False))
-                    .group_by(LibraryTag.tag).order_by(func.count(LibraryTag.prompt_id).desc(),LibraryTag.tag).limit(100))
-                items=[{'key':tag,'title':tag,'tag':tag} for tag,_ in s.execute(query)]
-                return {'items':items,'total':len(items)}
-            query=select(LibraryPrompt).where(LibraryPrompt.user_id==actor) if mine else self._visible()
-            if category and not mine:query=query.where(LibraryPrompt.category==category)
-            if source=='tag' and not mine:
-                if not tag:return {'items':[],'total':0}
-                query=query.where(select(LibraryTag.prompt_id).where(LibraryTag.prompt_id==LibraryPrompt.id,LibraryTag.tag==tag.casefold()).exists())
-            total=s.scalar(select(func.count()).select_from(query.subquery()))
-            if source in ('top','popular') and not mine:
-                kind='like' if source=='top' else 'use'
-                count=select(func.count(LibraryReaction.user_id)).where(LibraryReaction.prompt_id==LibraryPrompt.id,LibraryReaction.kind==kind).correlate(LibraryPrompt).scalar_subquery()
-                query=query.order_by(count.desc())
-            query=query.order_by(LibraryPrompt.id.desc()).offset((page-1)*limit).limit(limit)
-            return {'items':[self._view(s,r,actor) for r in s.scalars(query)],'total':total}
+        if source=='collections' and not mine:
+            query=(select(LibraryTag.tag,func.count(LibraryTag.prompt_id)).join(LibraryPrompt,LibraryPrompt.id==LibraryTag.prompt_id)
+                .join(User,User.id==LibraryPrompt.user_id).where(LibraryPrompt.status=='approved',User.is_blocked.is_(False))
+                .group_by(LibraryTag.tag).order_by(func.count(LibraryTag.prompt_id).desc(),LibraryTag.tag).limit(100))
+            items=[{'key':tag,'title':tag,'tag':tag} for tag,_ in s.execute(query)]
+            return {'items':items,'total':len(items)}
+        query=select(LibraryPrompt).where(LibraryPrompt.user_id==actor) if mine else self._visible()
+        if category and not mine:query=query.where(LibraryPrompt.category==category)
+        if source=='tag' and not mine:
+            if not tag:return {'items':[],'total':0}
+            query=query.where(select(LibraryTag.prompt_id).where(LibraryTag.prompt_id==LibraryPrompt.id,LibraryTag.tag==tag.casefold()).exists())
+        total=s.scalar(select(func.count()).select_from(query.subquery()))
+        if source in ('top','popular') and not mine:
+            kind='like' if source=='top' else 'use'
+            count=select(func.count(LibraryReaction.user_id)).where(LibraryReaction.prompt_id==LibraryPrompt.id,LibraryReaction.kind==kind).correlate(LibraryPrompt).scalar_subquery()
+            query=query.order_by(count.desc())
+        query=query.order_by(LibraryPrompt.id.desc()).offset((page-1)*limit).limit(limit)
+        return {'items':[self._view(s,r,actor) for r in s.scalars(query)],'total':total}
     def detail(self,actor,prompt_id):
+        with self.store.transaction() as s:return self.detail_in(s,actor,prompt_id)
+    def detail_in(self,s,actor,prompt_id):
         self._require()
-        with self.store.transaction() as s:
-            row=s.scalar(select(LibraryPrompt).where(LibraryPrompt.id==prompt_id,LibraryPrompt.user_id==actor))
-            if row is None:row=s.scalar(self._visible().where(LibraryPrompt.id==prompt_id))
-            if row is None:raise LibraryMissing('Промпт не найден')
-            return self._view(s,row,actor)
+        row=s.scalar(select(LibraryPrompt).where(LibraryPrompt.id==prompt_id,LibraryPrompt.user_id==actor))
+        if row is None:row=s.scalar(self._visible().where(LibraryPrompt.id==prompt_id))
+        if row is None:raise LibraryMissing('Промпт не найден')
+        return self._view(s,row,actor)
     def react(self,actor,prompt_id,kind):
+        with self.store.transaction() as s:return self.react_in(s,actor,prompt_id,kind)
+    def react_in(self,s,actor,prompt_id,kind):
         self._require()
-        with self.store.transaction() as s:
-            # Lock primary row first, serialize with deactivation/review.
-            s.scalar(select(LibraryPrompt.id).where(LibraryPrompt.id==prompt_id).with_for_update())
-            row=s.scalar(self._visible().where(LibraryPrompt.id==prompt_id))
-            if row is None:raise LibraryMissing('Промпт не найден')
-            if kind=='use':self._model(s,row.model_key)
-            if kind=='use' or row.user_id!=actor:
-                s.execute(self.store.insert(LibraryReaction).values(prompt_id=row.id,user_id=actor,kind=kind).on_conflict_do_nothing(index_elements=[LibraryReaction.prompt_id,LibraryReaction.user_id,LibraryReaction.kind]))
-            return self._view(s,row,actor)
+        # Lock primary row first, serialize with deactivation/review.
+        s.scalar(select(LibraryPrompt.id).where(LibraryPrompt.id==prompt_id).with_for_update())
+        row=s.scalar(self._visible().where(LibraryPrompt.id==prompt_id))
+        if row is None:raise LibraryMissing('Промпт не найден')
+        if kind=='use':self._model(s,row.model_key)
+        if kind=='use' or row.user_id!=actor:
+            s.execute(self.store.insert(LibraryReaction).values(prompt_id=row.id,user_id=actor,kind=kind).on_conflict_do_nothing(index_elements=[LibraryReaction.prompt_id,LibraryReaction.user_id,LibraryReaction.kind]))
+        return self._view(s,row,actor)
     def deactivate(self,actor,prompt_id):
+        with self.store.transaction() as s:return self.deactivate_in(s,actor,prompt_id)
+    def deactivate_in(self,s,actor,prompt_id,*,public_key=None):
         self._require()
-        with self.store.transaction() as s:
-            row=s.scalar(select(LibraryPrompt).where(LibraryPrompt.id==prompt_id,LibraryPrompt.user_id==actor).with_for_update())
-            if row is None:raise LibraryMissing('Промпт не найден')
-            self._deactivate(row)
-            return {'status':row.status}
+        row=s.scalar(select(LibraryPrompt).where(LibraryPrompt.id==prompt_id,LibraryPrompt.user_id==actor).with_for_update().execution_options(populate_existing=True))
+        if row is None or public_key is not None and (row.public_key!=public_key or row.status!='approved'):
+            raise LibraryMissing('Промпт не найден')
+        self._deactivate(row)
+        return {'status':row.status}
+
     def queue(self,actor,status):
         self._require()
         with self.store.transaction() as s:

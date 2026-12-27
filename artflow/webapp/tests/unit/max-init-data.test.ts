@@ -36,3 +36,9 @@ test("MAX bot sections are exact allowlisted navigation hints", () => {
   for(const bad of ["section_../owner","section_task_12","section_unknown","section_owner__ref_admin"])
     assert.equal(parseStartTarget(bad),null);
 });
+
+test("MAX native feed viewing hint accepts only an exact positive safe id", () => {
+  assert.deepEqual(parseStartTarget("feedview_42"),{kind:"feedview",value:"42"});
+  assert.deepEqual(parseStartTarget("trendview_42"),{kind:"trendview",value:"42"});
+  for(const bad of ["feedview_0","feedview_42__ref_x","feedview_foo","feedview_9007199254740992"])assert.equal(parseStartTarget(bad),null);
+});

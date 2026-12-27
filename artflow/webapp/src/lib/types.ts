@@ -413,7 +413,7 @@ export interface GenerationDraft {
 }
 
 export interface StartTarget {
-  kind: "ref" | "profile" | "feed" | "remix" | "prompt" | "task" | "trend" | "section";
+  kind: "ref" | "profile" | "feed" | "feedview" | "remix" | "prompt" | "task" | "trend" | "trendview" | "section";
   value: string;
 }
 

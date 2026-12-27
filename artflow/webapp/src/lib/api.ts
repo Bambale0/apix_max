@@ -122,7 +122,7 @@ function feedItemFromPublicPayload(payload: unknown): FeedItem | null {
   return {
     id,
     native_generation: item.native_generation===true,
-    repeat_available: item.repeat_available===false?false:undefined,
+    repeat_available: typeof item.repeat_available==="boolean"?item.repeat_available:undefined,
     model: String(item.model || ""),
     gen_type: String(item.gen_type || item.type || ""),
     source_has_video_reference: typeof item.source_has_video_reference === "boolean" ? item.source_has_video_reference : null,
@@ -265,7 +265,7 @@ export class MiniAppApi {
   async getPublicFeedItem(id: number, signal?: AbortSignal): Promise<FeedItem> {
     // Shared links must use the same owned preview routes as ordinary cards.
     const item = feedItemFromPublicPayload(await this.request<unknown>(`/feed/${id}`, {}, signal));
-    if (!item) throw new ApiError("Работа ленты не найдена", 404, "FEED_ITEM_NOT_FOUND");
+    if (!item || item.id!==id) throw new ApiError("Работа ленты не найдена", 404, "FEED_ITEM_NOT_FOUND");
     return item;
   }
 
@@ -322,7 +322,7 @@ export class MiniAppApi {
 
     let feed = asArray<FeedItem>(settledValue(feedResult, []));
     const startTarget = parseStartTarget(readStartParam());
-    if ((startTarget?.kind === "feed" || startTarget?.kind === "remix") && /^\d+$/.test(startTarget.value)) {
+    if ((startTarget?.kind === "feed" || startTarget?.kind === "feedview" || startTarget?.kind === "remix") && /^\d+$/.test(startTarget.value)) {
       const requestedFeedId = Number(startTarget.value);
       const alreadyLoaded = feed.find((item) => item.id === requestedFeedId);
       if (alreadyLoaded) {

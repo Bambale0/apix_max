@@ -130,26 +130,28 @@ class TrendService:
     def category_key(title):
         return "cat-"+hashlib.sha256(title.encode()).hexdigest()[:24]
     def categories(self,offset,limit):
+        with self.store.transaction() as s:return self.categories_in(s,offset,limit)
+    def categories_in(self,s,offset,limit):
         if not self.enabled:return {'items':[],'has_more':False,'next_cursor':None}
-        with self.store.transaction() as s:
-            visible=self._visible(s).subquery()
-            values=s.execute(select(visible.c.category,func.count(visible.c.id)).group_by(visible.c.category)
-                .order_by(visible.c.category).offset(offset).limit(limit+1)).all()
-            items=[]
-            for pos,(title,count) in enumerate(values[:limit],offset):
-                rows=s.scalars(self._visible(s).where(CuratedTrend.category==title).order_by(CuratedTrend.published_at.desc(),CuratedTrend.id.desc()).limit(6)).all()
-                items.append({'key':self.category_key(title),'title':title,'sort_order':pos,'trend_count':count,'preview_items':[self._public(s,row) for row in rows]})
-            return {'items':items,'has_more':len(values)>limit,'next_cursor':str(offset+limit) if len(values)>limit else None}
+        visible=self._visible(s).subquery()
+        values=s.execute(select(visible.c.category,func.count(visible.c.id)).group_by(visible.c.category)
+            .order_by(visible.c.category).offset(offset).limit(limit+1)).all()
+        items=[]
+        for pos,(title,count) in enumerate(values[:limit],offset):
+            rows=s.scalars(self._visible(s).where(CuratedTrend.category==title).order_by(CuratedTrend.published_at.desc(),CuratedTrend.id.desc()).limit(6)).all()
+            items.append({'key':self.category_key(title),'title':title,'sort_order':pos,'trend_count':count,'preview_items':[self._public(s,row) for row in rows]})
+        return {'items':items,'has_more':len(values)>limit,'next_cursor':str(offset+limit) if len(values)>limit else None}
     def category_items(self,key,offset,limit):
+        with self.store.transaction() as s:return self.category_items_in(s,key,offset,limit)
+    def category_items_in(self,s,key,offset,limit):
         self._require()
-        with self.store.transaction() as s:
-            titles=list(s.scalars(select(self._visible(s).subquery().c.category).distinct().order_by('category')))
-            chosen=next(((i,t) for i,t in enumerate(titles) if self.category_key(t)==key),None)
-            if chosen is None:raise TrendMissing('Категория не найдена')
-            pos,title=chosen
-            rows=s.scalars(self._visible(s).where(CuratedTrend.category==title).order_by(CuratedTrend.published_at.desc(),CuratedTrend.id.desc()).offset(offset).limit(limit+1)).all()
-            return {'category':{'key':key,'title':title,'sort_order':pos},'items':[self._public(s,r) for r in rows[:limit]],
-                'has_more':len(rows)>limit,'next_cursor':str(offset+limit) if len(rows)>limit else None}
+        titles=list(s.scalars(select(self._visible(s).subquery().c.category).distinct().order_by('category')))
+        chosen=next(((i,t) for i,t in enumerate(titles) if self.category_key(t)==key),None)
+        if chosen is None:raise TrendMissing('Категория не найдена')
+        pos,title=chosen
+        rows=s.scalars(self._visible(s).where(CuratedTrend.category==title).order_by(CuratedTrend.published_at.desc(),CuratedTrend.id.desc()).offset(offset).limit(limit+1)).all()
+        return {'category':{'key':key,'title':title,'sort_order':pos},'items':[self._public(s,r) for r in rows[:limit]],
+            'has_more':len(rows)>limit,'next_cursor':str(offset+limit) if len(rows)>limit else None}
     def _source(self,s,trend_id,recipe_key=None,lock=False):
         self._require()
         if not self.generation.enabled:raise GenerationDisabled('Запуск пока недоступен')

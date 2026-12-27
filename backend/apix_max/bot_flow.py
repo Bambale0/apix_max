@@ -43,7 +43,7 @@ def home_button():return button('🏠 На главную','apix:menu:home')
 def home_balance(minor):
     return f'{minor//100}.{minor%100:02d}'.rstrip('0').rstrip('.')
 
-def menu(username,credits,notice='',*,admin=False,has_draft=False):
+def menu(username,credits,notice='',*,admin=False,has_draft=False,native_sections=()):
     # Source: lena_bot@c310c499 artflow/bot/ui/main_menu.py.
     # MAX's catalog remains Neironych-only; do not promise unavailable music.
     text=(
@@ -61,8 +61,8 @@ def menu(username,credits,notice='',*,admin=False,has_draft=False):
     if has_draft:rows.append([button('🔥 Продолжить','apix:menu:resume'),button('🆕 Новая работа','apix:menu:new')])
     rows.extend([
         [button('✨ Создать','apix:menu:create'),button('🤖 AI-ассистент','apix:menu:assistant')],
-        [button('📂 Мои работы','apix:menu:works'),app_button(username,'🔥 Лента идей','feed')],
-        [app_button(username,'👑 Тренды','trends'),button('📌 Pinterest','apix:menu:pinterest')],
+        [button('📂 Мои работы','apix:menu:works'),button('🔥 Лента идей','apix:menu:feed') if 'feed' in native_sections else app_button(username,'🔥 Лента идей','feed')],
+        [button('👑 Тренды','apix:menu:trends') if 'trends' in native_sections else app_button(username,'👑 Тренды','trends'),button('📌 Pinterest','apix:menu:pinterest')],
         [button('💳 Пополнить','apix:menu:balance'),button('☰ Ещё','apix:menu:more')],
     ])
     if admin:rows.append([button('🧪 Тест','apix:menu:test'),app_button(username,'👑 Админ-панель','owner')])
@@ -80,14 +80,14 @@ def create_hub(username):
           [button('🤖 Подобрать через AI','apix:menu:assistant')],[home_button()]]
     return body(text,rows,username,append_app=False,formatted=True)
 
-def more_hub(username,*,admin=False):
+def more_hub(username,*,admin=False,native_sections=()):
     text=('☰ <b>Инструменты и возможности APIX</b>\n\n'
           '📚 <b>Библиотека промптов</b> — готовые идеи и шаблоны.\n'
           '👥 <b>Партнёрская программа</b> — приглашения и начисления при доступности.\n'
           '⚙️ <b>Настройки</b> — язык и параметры профиля.\n'
           '❓ <b>Как пользоваться</b> — инструкция по работе с APIX.\n\n'
           'Приложение также доступно прямо отсюда.')
-    rows=[[app_button(username,'📚 Библиотека промптов','library'),button('👥 Партнёрка','apix:menu:referrals')],
+    rows=[[button('📚 Библиотека промптов','apix:menu:library') if 'library' in native_sections else app_button(username,'📚 Библиотека промптов','library'),button('👥 Партнёрка','apix:menu:referrals')],
           [app_button(username,'⚙️ Настройки','settings'),button('❓ Как пользоваться','apix:menu:help')],
           [app_button(username)]]
     if admin:rows.append([app_button(username,'👑 Админ-панель','owner')])
@@ -99,8 +99,10 @@ from .referral_cashout import CashoutQuote,CashoutSubmit
 from .referrals import ReferralError
 
 class BotFlow:
-    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None,admin_roles=(CatalogAdmin,),model_preview_enabled=False):
+    def __init__(self,store,generation,username,*,media_enabled=False,delivery_enabled=False,payments=None,referrals=None,cashouts=None,admin_roles=(CatalogAdmin,),model_preview_enabled=False,content=None):
         self.store=store;self.generation=generation;self.username=username;self.media_enabled=media_enabled;self.delivery_enabled=delivery_enabled;self.payments=payments;self.referrals=referrals;self.cashouts=cashouts;self.admin_roles=admin_roles
+        self.content=content
+        self.native_sections=content.sections if content else ()
         self.model_preview_enabled=model_preview_enabled
         if model_preview_enabled:
             from .model_preview import reviewed_previews
@@ -109,7 +111,7 @@ class BotFlow:
     def _admin(self,s,user):
         return not user.is_blocked and any(s.get(role,user.id) is not None for role in self.admin_roles)
     def _home(self,s,user,d=None,notice=''):
-        return menu(self.username,user.credits_minor,notice,admin=self._admin(s,user),has_draft=bool(d))
+        return menu(self.username,user.credits_minor,notice,admin=self._admin(s,user),has_draft=bool(d),native_sections=self.native_sections)
     def _unavailable(self,text):
         return body(text,[[home_button()]],self.username,append_app=False)
     def _help(self):
@@ -168,7 +170,7 @@ class BotFlow:
             rows.append([self._control(d,'media_clear_audio','Обнулить аудиореференсы')])
         return rows
     def _render(self,d,credits,notice=''):
-        if not d:return menu(self.username,credits,notice)
+        if not d:return menu(self.username,credits,notice,native_sections=self.native_sections)
         prefix=(notice+'\n') if notice else ''
         step=d['step']
         if step=='cashout':return self._cash_view(d,credits,notice)
@@ -212,7 +214,7 @@ class BotFlow:
             media_info='\n'+d.get('media_summary','Пока нет референсов.') if d.get('input_mode','text')!='text' else ''
             return body(prefix+f"{d['label']}\n{summary}\nПромпт: {len(d['prompt'])} символов{media_info}\nСтоимость: {money(q['minor'])}{billable}\nБаланс: {balance(credits)}\nПроверьте параметры. Без подтверждения задача не уйдёт.",
                 rows+[[self._control(d,'edit','Изменить промпт')],[self._control(d,'quote','Обновить цену')]]+self._media_controls(d)+[self._cancel_row(d)],self.username)
-        return menu(self.username,credits,'Черновик недоступен. Используйте /cancel.')
+        return menu(self.username,credits,'Черновик недоступен. Используйте /cancel.',native_sections=self.native_sections)
     def _catalog(self,s,kind=None):
         from .catalog import Catalog
         cards=Catalog(self.store).summary_in(s)
@@ -240,13 +242,13 @@ class BotFlow:
         if not active:return {},self._catalog(s,kind) if kind in ('image','video') else self._unavailable('Модели этого раздела пока недоступны.')
         # Bounded page of verified text models; no truncated option values.
         rows=[{'key':row.key,'label':self._label(row)} for row,_ in active[page*24:(page+1)*24]]
-        if not rows:return {},menu(self.username,credits,'Страница больше недоступна.')
+        if not rows:return {},menu(self.username,credits,'Страница больше недоступна.',native_sections=self.native_sections)
         d=self._state('model',kind=kind,models=rows,page=page,more=len(active)>(page+1)*24,analysis_mode=analysis_mode,preview=self.model_preview_enabled)
         return d,self._render(d,credits)
     def _choose_model(self,s,d,index,credits):
         if d.get('step')!='model' or not 0<=index<len(d['models']):return d,self._render(d,credits,'Выберите доступную модель.')
         selected=d['models'][index]
-        if bool(d.get('preview'))!=self.model_preview_enabled:return {},menu(self.username,credits,'Режим изменился. Выберите модель заново.')
+        if bool(d.get('preview'))!=self.model_preview_enabled:return {},menu(self.username,credits,'Режим изменился. Выберите модель заново.',native_sections=self.native_sections)
         match=next(((r,sp) for r,sp in self._selectable(s,d['kind']) if r.key==selected['key'] and (not d.get('analysis_mode') or d['analysis_mode'] in sp.modes)),None)
         if match is None:return d,self._render(d,credits,'Модель перестала быть доступна.')
         row,spec=match
@@ -375,6 +377,7 @@ class BotFlow:
                 content+='\n'+result[:3500]+('\nПолный текст в студии.' if len(result)>3500 else '')
             else:content+='\nРезультат сохранён в «Моих работах» студии.'
         rows=[[button('Обновить','apix:status:'+raw)],[button('Мои работы','apix:menu:works')]]
+        if self.content and row.status=='done':rows[0:0]=self.content.owned_actions(s,user,row)
         if self.delivery_enabled:
             state=result_status(s,user.id,row.id)
             if state:
@@ -567,7 +570,7 @@ class BotFlow:
             return d.get('resume',{}),self._cash_result(s,user,row)
         return d,self._cash_view(d,user.credits_minor,'Кнопка устарела.')
 
-    def handle(self,s,user,event,d):
+    def handle(self,s,user,event,d,content_context=None):
         if d.get('preview') and not self.model_preview_enabled:return {},self._home(s,user,notice='Тестовый режим закрыт. Выберите модель заново.')
         if d and d.get('input_mode','text')!='text':d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
@@ -584,6 +587,7 @@ class BotFlow:
             self._cancel_media(s,user,d)
             return {},self._home(s,user,notice='Черновик отменён.')
         if name=='/models':return d,self._catalog(s)
+        if name in ('/feed','/trends','/library') and self.content and name[1:] in self.native_sections:return d,self.content.start(s,user,name[1:])
         if name in ('/photo','/video','/assistant','/analysis'):
             return self._start(s,{'/photo':'image','/video':'video','/assistant':'assistant','/analysis':'analysis'}[name],d,credits)
         if name=='/referrals':return d,self._referral_view(s,user)
@@ -611,7 +615,8 @@ class BotFlow:
             if target=='resume':return d,self._render(d,credits) if d else self._home(s,user,d)
             if target=='new':return d,self._render(d,credits,'Чтобы начать новую работу, отмените текущий черновик.') if d else create_hub(self.username)
             if target=='create':return d,create_hub(self.username)
-            if target=='more':return d,more_hub(self.username,admin=self._admin(s,user))
+            if target=='more':return d,more_hub(self.username,admin=self._admin(s,user),native_sections=self.native_sections)
+            if target in self.native_sections:return d,self.content.start(s,user,target)
             if target=='photo_prompt':return self._start(s,'analysis',d,credits,analysis_mode='image')
             if target=='video_prompt':return self._start(s,'analysis',d,credits,analysis_mode='video')
             if target=='help':return d,self._help()
@@ -627,6 +632,7 @@ class BotFlow:
             if target=='referral_history':return d,self._cash_result(s,user)
             if target=='balance':return d,self._unavailable('💳 Пополнение пока недоступно.\nБаланс: '+balance(credits))
             return d,None
+        if parts[1]=='content' and self.content:return d,self.content.callback(s,user,parts,content_context)
         if parts[1]=='cashcancel' and self.cashouts and len(parts)==3:
             try:
                 with s.begin_nested():row=self.cashouts.cancel_in(s,user.id,parts[2])
@@ -686,6 +692,8 @@ class BotFlow:
         s.execute(self.store.insert(BotFlowState).values(user_id=user.id,data={},updated_at=now).on_conflict_do_nothing(index_elements=[BotFlowState.user_id]))
         row=s.scalar(select(BotFlowState).where(BotFlowState.user_id==user.id).with_for_update())
         d=dict(row.data or {})
+        pending=d.pop('_content_confirmation',None)
+        content_context={'current':pending,'next':None}
         if d.get('step')=='payment' and d.get('pay_step')=='confirm' and d.get('email_until',0)<int(now.timestamp()):
             d=self._rotate(d,pay_step='email',email=None,email_until=0);row.data=d
         if event.name=='text' and not d:return False
@@ -698,8 +706,9 @@ class BotFlow:
             if event.callback_id:
                 reply.payload=self._render(d,user.credits_minor,'Кнопка устарела. Используйте актуальное меню.');return True
             reply.status='ignored';return False
-        new,payload=self.handle(s,user,event,d)
+        new,payload=self.handle(s,user,event,d,content_context)
         if new:new={**new,'last_event':event.timestamp}
+        if content_context['next']:new={**new,'_content_confirmation':content_context['next']}
         row.data=new;row.updated_at=now
         if payload is None:reply.status='ignored';return False
         reply.payload=payload
