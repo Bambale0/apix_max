@@ -247,3 +247,5 @@ local Chromium launcher is installed without its binary, so CI must run them.
 - Pinterest service parity: Nano Banana Pro 2K, ordered owner references, source measurement bounds, standalone local-only test UI and synthetic quote/run contract; private recipe external, no real launch. Native language settings now shared with MAX Mini App profile.
 
 - Native media card parity: dedicated test poller, revocable feed/trend aliases and owner-only results, official reviewed MAX upload hosts, bounded unchanged bytes, ordered attachments, exact Mini App fallback, no paid call. See MAX-UX-PARITY.md.
+
+- Model-first photo parity: source-order model picker, direct editable controls and quick Nano Banana switcher; explicit test reference slots on bot and local in-memory photo selection in Mini App; preserve prompt/parameters across switching and analysis return, no quote/upload/admission.
