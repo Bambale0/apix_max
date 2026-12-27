@@ -4,10 +4,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { AspectRatioGlyph, CreationModeGlyph, creationModeHint } from "@/components/creation-controls";
-import { Check, Film, ImageIcon, Layers2, SlidersHorizontal, Upload } from "lucide-react";
+import { Check, Film, ImageIcon, Layers2, SlidersHorizontal, Upload, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { TestModelPreview } from "@/lib/types";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 /** Local, actor-scoped preview only. No MediaStore, API, quote or submit callbacks. */
 export interface PreviewDraft {
@@ -20,6 +20,8 @@ export interface PreviewDraft {
   duration: number;
   count: number;
   audio: boolean;
+  /** Actor-scoped in-memory only. Never serialized or submitted. */
+  localPhotos?: File[];
 }
 
 const modes: Record<string,string> = {text:"Текст", image:"Фото", video:"Видео", audio:"Аудио"};
@@ -34,7 +36,8 @@ function qualities(model:TestModelPreview,mode:string) {
   return Object.keys(model.quality_by_mode).length ? model.quality_by_mode[mode] ?? [] : model.quality;
 }
 export function normalizePreview(model:TestModelPreview, previous?:Partial<PreviewDraft>):PreviewDraft {
-  const mode=first(previous?.mode,model.modes,"text");
+  const localPhotos=model.kind==="image"?previous?.localPhotos??[]:[];
+  const mode=localPhotos.length>0&&model.modes.includes("image")? "image":first(previous?.mode,model.modes,"text");
   return {
     model:model.key,mode,prompt:previous?.prompt??"",
     aspectRatio:first(previous?.aspectRatio,ratios(model,mode),""),
@@ -42,6 +45,7 @@ export function normalizePreview(model:TestModelPreview, previous?:Partial<Previ
     resolution:first(previous?.resolution,model.resolutions,""),
     duration:first(previous?.duration,model.durations,0),
     count:first(previous?.count,model.counts,1),audio:model.generate_audio_option ? previous?.audio??true : true,
+    ...(localPhotos.length?{localPhotos}:{}),
   };
 }
 function Group({label,children,className}:{label:string;children:ReactNode;className?:string}) {
@@ -56,12 +60,36 @@ function Chips<T extends string|number|boolean>({label,values,value,onChange,for
     onClick={()=>onChange(v)}>{format?format(v):String(v)}</button>)}</Group>;
 }
 
+function LocalPhoto({file,index,onRemove}:{file:File;index:number;onRemove:()=>void}) {
+  const [url,setUrl]=useState("");
+  useEffect(()=>{const next=URL.createObjectURL(file);setUrl(next);return ()=>URL.revokeObjectURL(next);},[file]);
+  return <div className="relative min-w-0 overflow-hidden rounded-lg border bg-card/60">
+    {url&&<img src={url} alt={`Локальное фото ${index+1}`} className="aspect-square w-full object-cover"/>}
+    <button type="button" className="apix-focus-ring absolute right-1 top-1 rounded-full bg-background/90 p-1" aria-label={`Удалить локальное фото ${index+1}`} onClick={onRemove}><X className="size-4"/></button>
+    <p className="truncate px-1 text-[10px] text-muted-foreground">Фото {index+1} · локально</p>
+  </div>;
+}
+
 export function ModelPreviewScreen({kind,models,draft,onChange}:{kind:"image"|"video";models:TestModelPreview[];draft?:PreviewDraft;onChange:(draft:PreviewDraft)=>void}) {
+  const [localNotice,setLocalNotice]=useState("");
   const model=models.find(m=>m.key===draft?.model)??models[0];
   const title=kind==="image"?"Фото":"Видео",Icon=kind==="image"?ImageIcon:Film;
   if(!model)return <div className="lilac-panel" role="status">Нет доступных настроек для теста.</div>;
   const value=normalizePreview(model,draft),more=value.prompt.length>model.max_prompt;
   const set=(patch:Partial<PreviewDraft>)=>onChange(normalizePreview(model,{...value,...patch}));
+  const photos=value.localPhotos??[];
+  const photoLimit=model.kind==="image"&&model.modes.includes("image")&&model.reference_kinds.includes("image")?Math.min(model.max_refs,model.reference_limits.image??model.max_refs):0;
+  const parked=photos.length>photoLimit;
+  const selectModel=(next:TestModelPreview)=>{
+    const limit=next.modes.includes("image")&&next.reference_kinds.includes("image")?Math.min(next.max_refs,next.reference_limits.image??next.max_refs):0;
+    if(kind==="image"&&photos.length>limit){setLocalNotice("У выбранной модели меньше слотов. Уберите лишние локальные фото; исходный черновик сохранён.");return;}
+    setLocalNotice("");onChange(normalizePreview(next,value));
+  };
+  const addLocal=(files:File[])=>{
+    if(!files.length)return;
+    if(photos.length+files.length>photoLimit){setLocalNotice("Превышен лимит референсов; ни одно фото не удалено.");return;}
+    setLocalNotice("");set({localPhotos:[...photos,...files],mode:"image"});
+  };
   const ratioOptions=ratios(model,value.mode),qualityOptions=qualities(model,value.mode);
   const durationIndex=Math.max(0,model.durations.indexOf(value.duration));
   const visibleDurations=model.durations.length>10?model.durations.filter(n=>n===model.durations[0]||n===model.durations[model.durations.length-1]||n%5===0||n===value.duration):model.durations;
@@ -76,11 +104,11 @@ export function ModelPreviewScreen({kind,models,draft,onChange}:{kind:"image"|"v
       <p className="ux2-inline-notice text-xs" role="status">Тестовый режим. Настройки доступны, загрузка, расчёт цены и запуск закрыты.</p>
       <Card className="apix-generation-card creation-idea-panel min-w-0 overflow-hidden"><CardContent className="apix-generation-card-content grid min-w-0 gap-2.5">
         <label className="creation-model-field grid min-w-0 gap-1 text-xs font-medium">Модель
-          <Select aria-label="Модель" value={model.key} onChange={event=>{const next=models.find(m=>m.key===event.target.value);if(next)onChange(normalizePreview(next,value));}}>
+          <Select aria-label="Модель" value={model.key} onChange={event=>{const next=models.find(m=>m.key===event.target.value);if(next)selectModel(next);}}>
             {models.map(m=><option key={m.key} value={m.key}>{m.display_name}</option>)}
           </Select>
         </label>
-        <Group label="Режим" className="creation-modes">{model.modes.map(mode=><button type="button" key={mode} aria-label={modes[mode]??mode} aria-pressed={value.mode===mode} className="creation-mode apix-focus-ring" onClick={()=>set({mode})}>
+        <Group label="Режим" className="creation-modes">{model.modes.map(mode=><button type="button" key={mode} aria-label={modes[mode]??mode} aria-pressed={value.mode===mode} className="creation-mode apix-focus-ring" onClick={()=>{if(kind==="image"&&mode==="text"&&photos.length){setLocalNotice("Сначала уберите локальные фото, чтобы перейти к текстовому режиму.");return;}setLocalNotice("");set({mode});}}>
           <span className="creation-mode-art"><CreationModeGlyph mode={mode}/></span><span className="creation-mode-copy"><strong>{modes[mode]??mode}</strong><small>{creationModeHint(mode)}</small></span>{value.mode===mode&&<Check className="creation-mode-check" aria-hidden="true"/>}
         </button>)}</Group>
         <label className="creation-prompt-field grid min-w-0 gap-1 text-xs font-medium">Промпт
@@ -88,10 +116,20 @@ export function ModelPreviewScreen({kind,models,draft,onChange}:{kind:"image"|"v
           <span className="text-[10px] text-muted-foreground">{value.prompt.length.toLocaleString("ru-RU")} / {model.max_prompt.toLocaleString("ru-RU")}</span>
           {more&&<span role="alert">Промпт длиннее лимита новой модели. Текст сохранён.</span>}
         </label>
-        {value.mode!=="text"&&model.max_refs>0&&<div className="grid gap-2"><p className="text-xs font-medium">Референсы (до {model.max_refs})</p>
+        {kind==="video"&&value.mode!=="text"&&model.max_refs>0&&<div className="grid gap-2"><p className="text-xs font-medium">Референсы (до {model.max_refs})</p>
           <div className="flex flex-wrap gap-1.5">{model.reference_kinds.map(k=><Badge key={k} variant="outline">{refs[k]??k}: до {model.reference_limits[k]??model.max_refs}</Badge>)}</div>
           <Button type="button" variant="outline" disabled><Upload/>Добавить материалы (тест)</Button><p className="text-[10px] text-muted-foreground">Файлы не отправляются на сервер.</p>
         </div>}
+        {kind==="image"&&(photoLimit>0||photos.length>0)&&<div className="grid gap-2">
+          <div className="flex items-center justify-between gap-2"><p className="text-xs font-medium">Референсы (локально) · {photos.length}/{photoLimit}</p>{photos.length>0&&<Button variant="ghost" size="sm" onClick={()=>{setLocalNotice("");set({localPhotos:[]});}}>Очистить фото</Button>}</div>
+          {photos.length>0&&<div className="grid grid-cols-3 gap-2">{photos.map((file,index)=><LocalPhoto key={index} file={file} index={index} onRemove={()=>{setLocalNotice("");set({localPhotos:photos.filter((_,i)=>i!==index)});}}/>)}</div>}
+          {parked&&<p role="alert" className="text-xs">Фотографии сохранены локально, но не подходят по числу слотов новой модели. Переключите модель или уберите лишние.</p>}
+          {photoLimit>0&&<label className="apix-focus-ring relative flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed p-2 text-xs font-medium focus-within:ring-2 focus-within:ring-primary"><Upload className="size-4"/>Добавить фото (локально)
+            <input type="file" aria-label="Добавить фото (локально)" accept="image/*" multiple className="absolute inset-0 w-full cursor-pointer opacity-0" onChange={event=>{addLocal(Array.from(event.target.files??[]));event.target.value="";}}/>
+          </label>}
+          <p className="text-[10px] text-muted-foreground">Фото остаются в текущей MAX-сессии на устройстве, отправка и запуск закрыты.</p>
+        </div>}
+        {localNotice&&<p role="alert" className="text-xs">{localNotice}</p>}
       </CardContent></Card>
       <Card className="apix-generation-card creation-output-panel min-w-0 overflow-hidden"><CardHeader className="apix-generation-card-header pb-2"><CardTitle className="creation-settings-title"><SlidersHorizontal aria-hidden="true"/>Параметры</CardTitle></CardHeader>
         <CardContent className="apix-generation-card-content grid min-w-0 gap-3">

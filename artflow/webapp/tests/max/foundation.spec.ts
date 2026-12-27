@@ -1438,6 +1438,7 @@ test("MAX dedicated model preview keeps the editor selectable without pricing, u
   const base={aspect_ratio_modes:[],aspect_ratio_min_refs:0,quality_by_mode:{},fixed_bundle_outputs:null,counts:[1],max_prompt:4000,max_refs:0,reference_kinds:[],reference_limits:{},generate_audio_option:false,aspect_ratios:["1:1","9:16"],quality:[],resolutions:[],durations:[]};
   const models=[
     {...base,key:"nano-banana-3",kind:"image",name:"Nano Banana 3",display_name:"Nano Banana 3",modes:["text","image"],quality:["1K","2K"],max_refs:3,reference_kinds:["image"],reference_limits:{image:3}},
+    {...base,key:"nano-banana-pro",kind:"image",name:"Nano Banana Pro",display_name:"Nano Banana Pro",modes:["text","image"],quality:["1K","2K"],max_refs:1,reference_kinds:["image"],reference_limits:{image:1}},
     {...base,key:"happywan",kind:"video",name:"HappyWan",display_name:"HappyWan",modes:["text","image","video","audio"],durations:[5,10,12,15],resolutions:["480p","720p"],max_prompt:20000,max_refs:50,reference_kinds:["image","video","audio"],reference_limits:{image:50,video:10,audio:10},generate_audio_option:true},
     {...base,key:"seedance-2.6",kind:"video",name:"Seedance 2.6",display_name:"Seedance 2.6",modes:["text"],durations:[4,8],resolutions:["1080p"]},
   ];
@@ -1450,7 +1451,7 @@ test("MAX dedicated model preview keeps the editor selectable without pricing, u
     if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
     if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false,test_model_previews:models}});
     if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
-    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:["Nano Banana 3"],video:["HappyWan","Seedance 2.6"],music:[]},variants:[],generation_enabled:false}});
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:["Nano Banana 3","Nano Banana Pro"],video:["HappyWan","Seedance 2.6"],music:[]},variants:[],generation_enabled:false}});
     if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
     return r.fulfill({json:[]});
   });
@@ -1486,6 +1487,27 @@ test("MAX dedicated model preview keeps the editor selectable without pricing, u
   await expect(editor.getByLabel("Модель",{exact:true})).toHaveValue("nano-banana-3");
   await editor.getByRole("button",{name:"2K",exact:true}).click();
   await expect(editor.getByRole("button",{name:"2K",exact:true})).toHaveAttribute("aria-pressed","true");
+  const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9UG1sAAAAASUVORK5CYII=","base64");
+  await editor.getByLabel("Добавить фото (локально)",{exact:true}).setInputFiles([{name:"a.png",mimeType:"image/png",buffer:png},{name:"b.png",mimeType:"image/png",buffer:png}]);
+  await expect(editor.getByRole("img",{name:"Локальное фото 1"})).toBeVisible();
+  await expect(editor.getByRole("img",{name:"Локальное фото 2"})).toBeVisible();
+  await expect(editor.getByRole("button",{name:"Фото",exact:true})).toHaveAttribute("aria-pressed","true");
+  await editor.getByLabel("Модель",{exact:true}).selectOption("nano-banana-pro");
+  await expect(editor.getByLabel("Модель",{exact:true})).toHaveValue("nano-banana-3");
+  await expect(editor.getByRole("alert")).toContainText("меньше слотов");
+  await editor.getByRole("button",{name:"Удалить локальное фото 2"}).click();
+  await editor.getByLabel("Модель",{exact:true}).selectOption("nano-banana-pro");
+  await expect(editor.getByLabel("Модель",{exact:true})).toHaveValue("nano-banana-pro");
+  await expect(editor.getByRole("img",{name:"Локальное фото 1"})).toBeVisible();
+  await editor.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Локальная фотозадача");
+  await nav.getByRole("tab").first().click();
+  await page.getByRole("button",{name:/Фото.*Локальная фотозадача/}).click();
+  await expect(editor.getByRole("img",{name:"Локальное фото 1"})).toBeVisible();
+  await editor.getByRole("button",{name:"Текст",exact:true}).click();
+  await expect(editor.getByRole("alert")).toContainText("Сначала уберите");
+  await editor.getByRole("button",{name:"Очистить фото"}).click();
+  await editor.getByRole("button",{name:"Текст",exact:true}).click();
+  await expect(editor.getByRole("button",{name:"Текст",exact:true})).toHaveAttribute("aria-pressed","true");
   await expect(editor.getByRole("button",{name:"Запуск закрыт"})).toBeDisabled();
   expect(writes).toEqual([]);
 });

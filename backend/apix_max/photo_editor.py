@@ -1,0 +1,218 @@
+"""Model-first photo composer for the dedicated read-only MAX preview.
+
+Mirrors the source editor rather than forcing each parameter into a wizard.
+Only reviewed model controls are shown. Test slots are an explicit UI plan,
+not file IDs, uploaded bytes or paid-generation inputs.
+"""
+from uuid import uuid4
+
+ORDER=('nano-banana-3','muse-image-2','nano-banana-pro','nano-banana-2','nano-banana-2.1',
+       'nano-banana-2-lite','seedream/5-pro-text-to-image','seedream/5-pro-image-to-image',
+       'gpt-image-2-text-to-image','gpt-image-2.5-sunburst','gpt-image-2-image-to-image')
+FAST=(('nano-banana-pro','Pro'),('nano-banana-2','Banana 2'),('nano-banana-2.1','Nano Banana 2.1'))
+FIELDS={'aspect_ratio':'📐 Формат','quality':'💎 Качество','count':'🔢 Количество'}
+MODE={'text':'По описанию','image':'По фото'}
+
+def models(bot,s):
+    ranks={key:i for i,key in enumerate(ORDER)}
+    return sorted(bot._selectable(s,'image'),key=lambda pair:(ranks.get(pair[0].key,len(ranks)),pair[0].label.lower(),pair[0].key))
+
+def match(bot,s,key):
+    return next(((row,spec) for row,spec in models(bot,s) if row.key==key),None)
+
+def choices(spec,field,mode,refs):
+    if field=='count':return list(spec.counts)
+    return list(spec.options_for(field,mode,refs))
+
+def editable(spec,field,mode,refs):
+    options=choices(spec,field,mode,refs)
+    return bool(options) and (field!='count' or len(options)>1)
+
+def ref_limit(spec):
+    return min(spec.max_refs,spec.reference_limits.get('image',spec.max_refs)) if 'image' in spec.modes and 'image' in spec.reference_kinds else 0
+
+def _configure(bot,s,d,key,*,fast=False,requested_mode=None,refs=None,step='photo_edit'):
+    selected=match(bot,s,key)
+    if not selected:return d,'Модель перестала быть доступна.'
+    row,spec=selected
+    slots=d.get('planned_refs',0) if refs is None else refs
+    if type(slots) is not int or slots<0 or slots>ref_limit(spec):
+        return d,'У модели меньше слотов референсов. Сначала уберите лишние тестовые слоты. Черновик сохранён.'
+    mode=requested_mode or ('image' if slots else d.get('input_mode'))
+    if requested_mode and requested_mode not in spec.modes:return d,'Режим недоступен для этой модели.'
+    if mode=='text' and slots:return d,'Сначала уберите тестовые слоты, чтобы перейти к текстовому режиму.'
+    if mode not in spec.modes:mode='text' if 'text' in spec.modes else spec.modes[0]
+    if slots and mode!='image':return d,'Тестовые слоты не поддерживаются выбранной моделью.'
+    prompt=d.get('prompt','')
+    if len(prompt)>spec.max_prompt:return d,'Промпт превышает лимит выбранной модели. Предыдущий текст сохранён.'
+    selected_params={}
+    old=d.get('params',{})
+    changed=[]
+    for field in FIELDS:
+        values=choices(spec,field,mode,slots)
+        if values:
+            prev=old.get(field)
+            default='1:1' if field=='aspect_ratio' and '1:1' in values else 1 if field=='count' and 1 in values else values[0]
+            selected_params[field]=prev if type(prev) is type(values[0]) and prev in values else default
+        if field in old and old[field]!=selected_params.get(field):changed.append(FIELDS[field].split(' ',1)[1])
+    state=bot._rotate(d,step=step,photo_editor=True,preview=True,kind='image',model=row.key,label=bot._label(row),
+        input_mode=mode,params=selected_params,prompt=prompt,planned_refs=slots,max_prompt=spec.max_prompt,
+        fast=fast,quote=None,draft_id=d.get('draft_id') or str(uuid4()),replace_prompt=False)
+    state.pop('field',None);state.pop('field_choices',None);state.pop('models',None);state.pop('page',None);state.pop('more',None)
+    return state,('Несовместимые параметры обновлены: '+', '.join(changed)+'.') if changed else ''
+
+def start(bot,s,credits):
+    d=bot._state('photo_models',kind='image',preview=True,photo_editor=True,prompt='',planned_refs=0,params={})
+    return d,render(bot,s,d,credits)
+
+def upgrade(bot,s,d):
+    """Existing test drafts from the wizard become a composer without losing text."""
+    if d.get('step')=='model' and not d.get('model'):
+        return bot._state('photo_models',kind='image',photo_editor=True,preview=True,prompt='',planned_refs=0,params={})
+    if not d.get('model'):return d
+    prior={**d,'input_mode':'image' if d.get('input_mode')=='reference' else d.get('input_mode'),'planned_refs':0}
+    new,_=_configure(bot,s,prior,d['model'])
+    return new if new.get('photo_editor') else d
+
+def _label(field,value):
+    if field=='aspect_ratio' and value in (None,'auto','default'):return 'Авто'
+    if field=='count':return str(value)
+    return str(value) if value is not None else 'Авто'
+
+def _rows(items,n):
+    return [items[i:i+n] for i in range(0,len(items),n)]
+
+def render(bot,s,d,credits,notice=''):
+    from .bot_flow import body,home_balance
+    control=lambda action,label:bot._control(d,action,label)
+    prefix=(notice+'\n\n' if notice else '')+'🧪 Тестовый режим: настройки доступны, файлы и запуск закрыты.\n\n'
+    step=d['step']
+    if step=='photo_models':
+        rows=[[control('photo_model:'+row.key,bot._label(row))] for row,_ in models(bot,s)]
+        rows.append([control('photo_fast','🍌 nana banano · быстрый режим')])
+        rows.append([control('photo_back','← К задаче' if d.get('model') else '🏠 Главное меню')])
+        return body(prefix+f'🖼 Создание фото\n💋 Баланс: {home_balance(credits)}\n\nШаг 1. Выберите модель.\nПосле выбора откроется экран задачи с промптом, референсами и параметрами. Стоимость не установлена в тесте.',rows,bot.username,append_app=False)
+    pair=match(bot,s,d.get('model'))
+    if not pair:return body(prefix+'Модель недоступна.',[[control('photo_models','🧠 Сменить модель')],[control('cancel','Отменить черновик')]],bot.username)
+    row,spec=pair
+    params=d['params'];mode=d['input_mode'];slots=d['planned_refs'];limit=ref_limit(spec)
+    if step=='photo_options':
+        field=d['field'];values=choices(spec,field,mode,slots)
+        text=prefix+row.label+' · '+FIELDS[field]
+        buttons=[control('photo_set:'+field+':'+str(i),('✅ ' if params.get(field)==v else '')+_label(field,v)) for i,v in enumerate(values)]
+        return body(text,_rows(buttons,3 if field=='aspect_ratio' else 2)+[[control('photo_back','← Назад')]],bot.username,append_app=False)
+    if step=='photo_refs':
+        rows=[]
+        if limit:
+            if slots<limit:rows.append([control('photo_ref_add','➕ Добавить тестовый слот')])
+            if slots:rows.append([control('photo_ref_remove','➖ Убрать последний слот'),control('photo_ref_clear','Очистить слоты')])
+        rows.append([control('photo_back','← Назад')])
+        return body(prefix+f'📎 Референсы · {row.label}\nТестовые слоты: {slots}/{limit}\nФайлов загружено: 0. Слоты нужны только для проверки настройки. Фото, ссылки и токены не сохраняются.'+
+            ('\nМодель работает только по описанию.' if not limit else ''),rows,bot.username,append_app=False)
+    if step=='photo_mode':
+        rows=[[control('photo_mode_set:'+m,('✅ ' if m==mode else '')+MODE[m])] for m in spec.modes if m in MODE]
+        return body(prefix+row.label+' · Режим',rows+[[control('photo_back','← Назад')]],bot.username,append_app=False)
+    prompt=d.get('prompt','')
+    suffix=('\n'+prompt[:350]+('…' if len(prompt)>350 else '')) if prompt else ' — не задан'
+    info=f'🎨 {bot._label(row)}\n\n📝 Отправьте описание. Можно несколькими сообщениями.\n'
+    if limit:info+='🖼 Фото — референс для редактирования (загрузка в тесте отключена).\n'
+    info+=f'\nРежим: {MODE[mode]}\n📎 Тестовые слоты: {slots}/{limit} · файлов загружено: 0'
+    info+=f'\n📐 Формат: {_label("aspect_ratio",params.get("aspect_ratio"))}'
+    info+=f'\n💎 Качество: {_label("quality",params.get("quality"))}'
+    info+=f'\n🔢 Количество: {params.get("count",1)}\n\nПромпт: {len(prompt)}/{spec.max_prompt} символов'+suffix
+    if d.get('replace_prompt'):info+='\nОтправьте новый текст для замены. Предыдущий сохранён до принятия нового.'
+    if step=='photo_review':info+='\n\nНастройки сохранены. Задача не создана.'
+    rows=[]
+    if d.get('fast'):
+        fast_buttons=[control('photo_fast_set:'+str(i),('✅ ' if row.key==key else '')+label)
+                      for i,(key,label) in enumerate(FAST) if match(bot,s,key)]
+        rows.extend(_rows(fast_buttons,2))
+        rows.extend(_rows([control('photo_fast_quality:'+str(v),('✅ ' if params.get('quality')==v else '')+_label('quality',v))
+                           for i,v in enumerate(choices(spec,'quality',mode,slots))],3))
+    fields=[control('photo_field:'+f,label) for f,label in FIELDS.items() if editable(spec,f,mode,slots)]
+    rows.extend(_rows(fields,2))
+    if len(spec.modes)>1:rows.append([control('photo_mode','🔀 Режим')])
+    rows.append([control('photo_refs','📎 Референсы'),control('photo_models','🧠 Сменить модель')])
+    if not d.get('fast'):rows.append([control('photo_fast','🍌 nana banano · быстрый режим')])
+    rows.append([control('photo_replace','✏️ Изменить промпт'),control('photo_clear','Очистить промпт')])
+    rows.append([control('photo_analysis:image','📸 Промпт по фото'),control('photo_analysis:video','🎬 Промпт по видео')])
+    rows.append([control('photo_check','Проверить настройки')])
+    rows.append([control('photo_home','← Назад'),control('cancel','Отменить черновик')])
+    return body(prefix+info,rows,bot.username,append_app=False)
+
+def handle(bot,s,user,d,event):
+    from .bot_flow import create_hub
+    credits=user.credits_minor
+    def changed(state,notice=''):return state,render(bot,s,state,credits,notice)
+    def rejected(notice):return changed(d,notice)
+    step=d['step'];name=event.name;value=event.value
+    if name in ('text','/prompt','attachment'):
+        if step not in ('photo_edit','photo_review'):return rejected('Вернитесь к задаче, чтобы изменить промпт.')
+        if name=='attachment':
+            # No attachment metadata, URL, filename or token is persisted.
+            if not value.strip():return rejected('Тестовый режим: файл не загружен и не использован.')
+            notice='Тестовый режим: файл не загружен; подпись сохранена как описание.'
+        else:notice=''
+        new=value.strip() if d.get('replace_prompt') else '\n'.join(filter(None,[d.get('prompt',''),value.strip()]))
+        if not new or len(new)>d['max_prompt']:return rejected('Лимит промпта превышен или текст пуст. Предыдущий текст сохранён.')
+        return changed(bot._rotate(d,step='photo_edit',prompt=new,replace_prompt=False,quote=None),notice)
+    if name=='/quote':action='photo_check';args=[]
+    else:
+        parts=value.split(':')
+        if len(parts)<3 or parts[1]!=d.get('nonce'):return rejected('Кнопка устарела. Используйте актуальное меню.')
+        action=parts[2];args=parts[3:]
+    if action=='confirm':return rejected('Запуск в тестовом режиме закрыт. Списаний нет.')
+    if action=='cancel' and not args:return {},bot._home(s,user,notice='Черновик отменён.')
+    if action=='photo_home' and not args:return d,create_hub(bot.username,user.language)
+    if action=='photo_back' and not args:
+        if not d.get('model'):return {},bot._home(s,user)
+        return changed(bot._rotate(d,step='photo_edit',replace_prompt=False))
+    if action=='photo_models' and not args and d.get('model'):return changed(bot._rotate(d,step='photo_models'))
+    if action=='photo_model' and step=='photo_models' and len(args)==1:
+        state,notice=_configure(bot,s,d,args[0])
+        return changed(state,notice)
+    if action=='photo_fast' and step in ('photo_models','photo_edit','photo_review') and not args:
+        state,notice=_configure(bot,s,d,FAST[0][0],fast=True)
+        return changed(state,notice)
+    if not d.get('model'):return rejected('Выберите доступную модель.')
+    pair=match(bot,s,d['model'])
+    if not pair:return rejected('Модель перестала быть доступна.')
+    row,spec=pair;mode=d['input_mode'];slots=d['planned_refs']
+    if action=='photo_fast_set' and step in ('photo_edit','photo_review') and d.get('fast') and len(args)==1 and args[0].isdigit() and int(args[0])<len(FAST):
+        state,notice=_configure(bot,s,d,FAST[int(args[0])][0],fast=True)
+        return changed(state,notice)
+    if action=='photo_field' and step in ('photo_edit','photo_review') and len(args)==1 and args[0] in FIELDS and editable(spec,args[0],mode,slots):
+        return changed(bot._rotate(d,step='photo_options',field=args[0],field_choices=choices(spec,args[0],mode,slots),replace_prompt=False))
+    if action=='photo_analysis' and step in ('photo_edit','photo_review') and len(args)==1 and args[0] in ('image','video'):
+        analysis,reply=bot._start(s,'analysis',{},credits,analysis_mode=args[0])
+        if not analysis:return rejected('Анализ пока недоступен. Черновик сохранён.')
+        analysis['return_photo']=bot._rotate(d,step='photo_edit',replace_prompt=False)
+        return analysis,bot._render(analysis,credits)
+    if action=='photo_mode' and step in ('photo_edit','photo_review') and not args:
+        return changed(bot._rotate(d,step='photo_mode',replace_prompt=False))
+    if action=='photo_mode_set' and step=='photo_mode' and len(args)==1 and args[0] in spec.modes:
+        state,notice=_configure(bot,s,d,row.key,fast=d.get('fast',False),requested_mode=args[0])
+        return changed(state,notice)
+    if action=='photo_refs' and step in ('photo_edit','photo_review') and not args:
+        return changed(bot._rotate(d,step='photo_refs',replace_prompt=False))
+    if action in ('photo_ref_add','photo_ref_remove','photo_ref_clear') and step=='photo_refs' and not args:
+        n=slots+(1 if action=='photo_ref_add' else -1) if action!='photo_ref_clear' else 0
+        if 0<=n<=ref_limit(spec):
+            state,notice=_configure(bot,s,d,row.key,fast=d.get('fast',False),requested_mode='image' if n else mode,refs=n,step='photo_refs')
+            return changed(state,notice)
+    if action=='photo_set' and step=='photo_options' and len(args)==2 and args[0]==d.get('field') and args[0] in FIELDS and args[1].isdigit():
+        values=choices(spec,args[0],mode,slots);i=int(args[1])
+        if values==d.get('field_choices') and i<len(values):return changed(bot._rotate(d,step='photo_edit',params={**d['params'],args[0]:values[i]},quote=None))
+    if action=='photo_fast_quality' and step in ('photo_edit','photo_review') and d.get('fast') and len(args)==1:
+        values=choices(spec,'quality',mode,slots)
+        if args[0] in values:return changed(bot._rotate(d,step='photo_edit',params={**d['params'],'quality':args[0]},quote=None))
+    if step in ('photo_edit','photo_review') and not args:
+        if action=='photo_replace':return changed(bot._rotate(d,step='photo_edit',replace_prompt=True))
+        if action=='photo_clear':return changed(bot._rotate(d,step='photo_edit',prompt='',replace_prompt=False,quote=None))
+        if action=='photo_check':
+            if not d.get('prompt','').strip():return rejected('Введите описание.')
+            if mode=='image' and not slots:return rejected('Добавьте тестовый слот референса. Файлы не загружаются.')
+            # Recompute using current contract and existing valid values, never a quote.
+            state,notice=_configure(bot,s,d,row.key,fast=d.get('fast',False),requested_mode=mode,refs=slots,step='photo_review')
+            return changed(state,notice)
+    return rejected('Выберите актуальную кнопку.')

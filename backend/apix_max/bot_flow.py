@@ -229,7 +229,7 @@ class BotFlow:
     def _control(self,d,action,label):
         return button(label,f"apix:{d['nonce']}:{action}")
     def _cancel_row(self,d):
-        return [self._control(d,'cancel','Отменить черновик')]
+        return [self._control(d,'cancel','← К задаче фото' if d.get('return_photo') else 'Отменить черновик')]
     def _options(self,d,field):
         mode=d.get('input_mode');choices=d['options'].get(field,[])
         if field=='aspect_ratio' and d.get('aspect_ratio_modes') and mode not in d['aspect_ratio_modes']:return []
@@ -257,6 +257,9 @@ class BotFlow:
         if not d:return menu(self.username,credits,notice,native_sections=self.native_sections)
         prefix=(notice+'\n') if notice else ''
         step=d['step']
+        if d.get('photo_editor'):
+            from .photo_editor import render
+            return render(self,None,d,credits,notice)
         if step=='pinterest':return self._render_pinterest(d,notice)
         if step=='cashout':return self._cash_view(d,credits,notice)
         if step=='payment':return body(prefix+'Пополнение: откройте актуальный счёт кнопкой.',[[button('Баланс','apix:menu:balance')],[self._control(d,'pay_exit','Назад')]],self.username)
@@ -322,6 +325,9 @@ class BotFlow:
 
     def _start(self,s,kind,d,credits,page=0,analysis_mode=None):
         if d:return d,self._render(d,credits,'У вас уже есть черновик. Завершите или отмените его.')
+        if kind=='image' and self.model_preview_enabled:
+            from .photo_editor import start
+            return start(self,s,credits)
         active=self._selectable(s,kind)
         if analysis_mode:active=[(row,spec) for row,spec in active if analysis_mode in spec.modes]
         if not active:return {},self._catalog(s,kind) if kind in ('image','video') else self._unavailable('Модели этого раздела пока недоступны.')
@@ -348,6 +354,7 @@ class BotFlow:
         base={'preview':self.model_preview_enabled,'analysis_mode':d.get('analysis_mode'),'kind':d['kind'],'model':row.key,'label':selected['label'],'max_prompt':spec.max_prompt,
             'options':options,'params':params,'prompt':('Составь подробный промпт по видимым материалам на русском.' if d['kind']=='analysis' else ''),'audio_control':spec.generate_audio_option,'draft_id':str(uuid4()),
             'modes':modes,'aspect_ratio_modes':spec.aspect_ratio_modes,'quality_by_mode':spec.quality_by_mode,'aspect_ratio_min_refs':spec.aspect_ratio_min_refs,'reference_kinds':spec.reference_kinds,'reference_limits':spec.reference_limits,'max_refs':spec.max_refs}
+        if d.get('return_photo'):base['return_photo']=d['return_photo']
         d=self._next(self._state('option',input_mode=modes[0],**base)) if len(modes)==1 else self._state('mode',**base)
         return d,self._render(d,credits)
     def _refs(self,s,user,d):
@@ -661,8 +668,14 @@ class BotFlow:
 
     def handle(self,s,user,event,d,content_context=None):
         if d.get('preview') and not self.model_preview_enabled:return {},self._home(s,user,notice='Тестовый режим закрыт. Выберите модель заново.')
-        if d and d.get('input_mode','text')!='text':d=self._summary(s,user,d)
+        if d.get('preview') and d.get('kind')=='image' and not d.get('photo_editor'):
+            from .photo_editor import upgrade
+            d=upgrade(self,s,d)
+        if d and d.get('input_mode','text')!='text' and not d.get('photo_editor'):d=self._summary(s,user,d)
         name=event.name;value=event.value;credits=user.credits_minor
+        if d.get('photo_editor') and (name in ('text','/prompt','/quote','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:")):
+            from .photo_editor import handle as photo_handle
+            return photo_handle(self,s,user,d,event)
         if d.get('step')=='payment':return self._pay_handle(s,user,event,d)
         if d.get('step')=='cashout':return self._cash_handle(s,user,event,d)
         if d.get('step')=='pinterest' and (name in ('text','/prompt','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:")):
@@ -678,6 +691,8 @@ class BotFlow:
         if name in ('/balance','/topup'):return d,self._render(d,credits,'Баланс: '+balance(credits)+' · Пополнение пока недоступно.')
         if name=='/cancel':
             self._cancel_media(s,user,d)
+            if d.get('return_photo'):
+                restored=self._rotate(d['return_photo']);return restored,self._render(restored,credits,'Черновик фото сохранён.')
             return {},self._home(s,user,notice='Черновик отменён.')
         if name=='/models':return d,self._catalog(s)
         if name in ('/feed','/trends','/library') and self.content and name[1:] in self.native_sections:return d,self.content.start(s,user,name[1:])
@@ -745,9 +760,14 @@ class BotFlow:
         if not d or parts[1]!=d.get('nonce'):return d,self._render(d,credits,'Кнопка устарела. Используйте актуальное меню.')
         action=parts[2]
         if action=='change_model' and d.get('preview') and d.get('step')=='confirm':
-            return self._start(s,d['kind'],{},credits,analysis_mode=d.get('analysis_mode'))
+            new,reply=self._start(s,d['kind'],{},credits,analysis_mode=d.get('analysis_mode'))
+            if new and d.get('return_photo'):
+                new['return_photo']=d['return_photo'];return new,self._render(new,credits)
+            return new,reply
         if action=='cancel':
             self._cancel_media(s,user,d)
+            if d.get('return_photo'):
+                restored=self._rotate(d['return_photo']);return restored,self._render(restored,credits,'Черновик фото сохранён.')
             return {},self._home(s,user,notice='Черновик отменён.')
         if action=='mode' and len(parts)==4 and d.get('step')=='mode' and parts[3] in d['modes']:
             d=self._next(self._rotate(d,input_mode=parts[3]));return d,self._render(d,credits)
