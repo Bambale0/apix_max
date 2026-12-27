@@ -92,7 +92,7 @@ def _rows(items,n):return [items[i:i+n] for i in range(0,len(items),n)]
 def render(bot,s,d,credits,notice=''):
     from .bot_flow import body,home_balance
     control=lambda action,label:bot._control(d,action,label)
-    prefix=(notice+'\n\n' if notice else '')+'🧪 Тестовый режим: настройки доступны, загрузка и запуск закрыты.\n\n'
+    prefix=(notice+'\n\n' if notice else '')+(('🧪 Тестовый режим: файлы и настройки доступны, запуск закрыт.' if bot.preview_reference_hosts else '🧪 Тестовый режим: настройки доступны, загрузка и запуск закрыты.')+'\n\n')
     step=d['step']
     if step=='video_home':
         rows=[]
@@ -130,13 +130,14 @@ def render(bot,s,d,credits,notice=''):
             labels=' · '.join(f'@{k.title()} {i}' for i in range(1,n+1))
             lines.append(f'{KIND[k]}: {n}/{caps[k]}'+('\n'+labels if labels else ''))
             edits=[]
-            if n<caps[k] and slots_total(slots)<spec.max_refs:edits.append(control('video_ref_add:'+k,'➕ '+KIND[k]+' (слот)'))
+            if not bot.preview_reference_hosts and n<caps[k] and slots_total(slots)<spec.max_refs:edits.append(control('video_ref_add:'+k,'➕ '+KIND[k]+' (слот)'))
             if n:edits.append(control('video_ref_remove:'+k,'➖ '+KIND[k]))
             if edits:rows.append(edits)
             if k=='audio' and n:rows.append([control('video_ref_clear:audio','🎙 Обнулить аудиореференсы')])
-        if slots_total(slots):rows.append([control('video_ref_clear:all','🗑 Очистить слоты')])
+        if slots_total(slots):rows.append([control('video_ref_clear:all','🗑 Очистить референсы' if bot.preview_reference_hosts else '🗑 Очистить слоты')])
+        if bot.preview_reference_hosts:rows.append([control('video_ref_status','Проверить файлы')])
         rows.append([control('video_back','← Назад')])
-        text=f'📎 Тестовые слоты: {slots_total(slots)}/{spec.max_refs}\nФайлов загружено: 0. Слоты — только макет, не референсы провайдера.\n'+'\n'.join(lines)
+        text=(f'📎 Референсы: {slots_total(slots)}/{spec.max_refs}\nФайлов загружено: {d.get("ref_ready",0)}\n'+d.get('media_summary','')+'\nПришлите вложение в чат.\n' if bot.preview_reference_hosts else f'📎 Тестовые слоты: {slots_total(slots)}/{spec.max_refs}\nФайлов загружено: 0. Слоты — только макет, не референсы провайдера.\n')+'\n'.join(lines)
         if spec.reference_policy and spec.reference_policy.audio_requires_visual:text+='\nАудио требует фото/видео.'
         return body(prefix+text,rows,bot.username,append_app=False)
     if step=='video_mode':
@@ -145,7 +146,7 @@ def render(bot,s,d,credits,notice=''):
         return body(prefix+row.label+' · Режим',rows+[[control('video_back','← Назад')]],bot.username,append_app=False)
     text=f'🎬 {row.label}\n\nРежим: '+('По описанию' if mode=='text' else 'С референсами')
     text+='\n'+'\n'.join(f'{FIELDS[k]}: {display(k,v)}' for k,v in params.items() if k!='count')
-    if caps:text+='\n📎 '+' · '.join(f'{KIND[k]} {slots.get(k,0)}/{v}' for k,v in caps.items())+' · файлов загружено: 0'
+    if caps:text+='\n📎 '+' · '.join(f'{KIND[k]} {slots.get(k,0)}/{v}' for k,v in caps.items())+(f' · файлов загружено: {d.get("ref_ready",0)}\n'+d.get('media_summary','') if bot.preview_reference_hosts else ' · файлов загружено: 0')
     if row.key.startswith(('bytedance/seedance','seedance-')):text+='\nВ подтверждённом маршруте Seedance доступны только фотореференсы.'
     if row.key.startswith('kling-4'):text+='\nОтдельные первый/последний кадры, персонажи и голоса не подтверждены этим маршрутом.'
     if spec.reference_policy and spec.reference_policy.audio_requires_visual:text+='\nДля аудио нужен визуальный референс.'
@@ -153,7 +154,7 @@ def render(bot,s,d,credits,notice=''):
     text+=f'\n\nПромпт: {len(prompt)}/{spec.max_prompt} символов'+('\n'+prompt[:400]+('…' if len(prompt)>400 else '') if prompt else ' — не задан')+'\nОтправьте описание несколькими сообщениями.'
     if d.get('long_prompt'):text+='\nРежим длинного промпта включён: отправляйте части, затем проверьте настройки.'
     if d.get('replace_prompt'):text+='\nСледующий текст заменит промпт; до этого старый сохранён.'
-    if step=='video_review':text+='\n\nНастройки сохранены. Задача не создана. Файлы не проверялись.'
+    if step=='video_review':text+='\n\nНастройки сохранены. Задача не создана.'+('' if bot.preview_reference_hosts else ' Файлы не проверялись.')
     rows=[]
     if row.key=='happywan':
         mode_buttons=[control('video_mode_set:'+m,('✓ ' if mode==m else '')+label) for m,label in [('text','По описанию'),('reference','PRO · референсы')]]
@@ -190,6 +191,16 @@ def handle(bot,s,user,d,event):
     def changed(state,notice=''):return state,render(bot,s,state,credits,notice)
     def reject(notice):return changed(d,notice)
     step=d['step'];name=event.name;value=event.value
+    if name=='attachment' and bot.preview_reference_hosts:
+        from .preview_reference import queue
+        if step not in ('video_edit','video_review','video_refs') or not d.get('model'):return reject('Сначала выберите модель.')
+        pair=match(bot,s,d['model'])
+        if not pair:return reject('Модель недоступна.')
+        _,spec=pair
+        state,notice,ok=queue(bot,s,user,d,event,limits(spec),spec.max_refs)
+        if not ok:return reject(notice)
+        state,adjust=configure(bot,s,state,d['model'],requested_mode='reference',step='video_edit')
+        return changed(state,notice+' '+adjust)
     if name in ('text','/prompt','attachment'):
         if step not in ('video_edit','video_review'):return reject('Вернитесь к задаче, чтобы изменить промпт.')
         if name=='attachment' and not value.strip():return reject('Тестовый режим: файл не загружен и не использован.')
@@ -203,7 +214,11 @@ def handle(bot,s,user,d,event):
         if len(parts)<3 or parts[1]!=d.get('nonce'):return reject('Кнопка устарела. Используйте актуальное меню.')
         action=parts[2];args=parts[3:]
     if action=='confirm':return reject('Запуск в тестовом режиме закрыт. Списаний нет.')
-    if action=='cancel' and not args:return {},bot._home(s,user,notice='Черновик отменён.')
+    if action=='cancel' and not args:
+        if bot.preview_reference_hosts:
+            from .preview_reference import remove
+            remove(bot,s,user,d)
+        return {},bot._home(s,user,notice='Черновик отменён.')
     if action=='video_return_home' and not args:return d,create_hub(bot.username,user.language)
     if action=='video_back' and not args:
         if not d.get('model'):return {},bot._home(s,user)
@@ -240,7 +255,9 @@ def handle(bot,s,user,d,event):
     if action=='video_mode_set' and (step=='video_mode' or edit and row.key=='happywan') and len(args)==1 and args[0] in ('text','reference'):
         state,notice=configure(bot,s,d,row.key,requested_mode=args[0]);return changed(state,notice)
     if action=='video_refs' and edit and caps and not args:return changed(bot._rotate(d,step='video_refs'))
+    if bot.preview_reference_hosts and action=='video_ref_status' and step=='video_refs' and not args:return changed(d)
     if action in ('video_ref_add','video_ref_remove','video_ref_clear') and step=='video_refs' and len(args)==1:
+        if bot.preview_reference_hosts and action=='video_ref_add':return reject('Пришлите вложение в чат.')
         k=args[0];new=dict(slots)
         if action=='video_ref_clear' and k=='all':new={}
         elif k in caps:
@@ -252,6 +269,9 @@ def handle(bot,s,user,d,event):
         for marker in LEGACY_MARKER.finditer(d.get('prompt','')):
             kind,index=marker.group(1).lower(),int(marker.group(2))
             if new.get(kind,0)<slots.get(kind,0) and index>new.get(kind,0):return reject('Сначала уберите из промпта ярлыки удаляемых слотов. Черновик сохранён.')
+        if bot.preview_reference_hosts:
+            from .preview_reference import remove
+            d=remove(bot,s,user,d,None if k=='all' else k,new.get(k,0))
         state,notice=configure(bot,s,d,row.key,requested_mode='reference' if slots_total(new) else mode,slots=new,step='video_refs')
         return changed(state,notice)
     if edit and not args:
@@ -260,7 +280,8 @@ def handle(bot,s,user,d,event):
         if action=='video_long' and spec.max_prompt>4000:return changed(bot._rotate(d,step='video_edit',long_prompt=not d.get('long_prompt',False)))
         if action=='video_check':
             if not d.get('prompt','').strip():return reject('Введите описание.')
-            if mode=='reference' and not slots_total(slots):return reject('Добавьте тестовый слот. Файлы не загружаются.')
+            if mode=='reference' and not slots_total(slots):return reject('Пришлите вложение в чат.' if bot.preview_reference_hosts else 'Добавьте тестовый слот. Файлы не загружаются.')
+            if bot.preview_reference_hosts and d.get('ref_ready',0)!=slots_total(slots):return reject('Дождитесь загрузки всех файлов или удалите непринятые.')
             if spec.reference_policy and spec.reference_policy.audio_requires_visual and slots.get('audio') and not (slots.get('image') or slots.get('video')):
                 return reject('Для аудио нужен визуальный референс.')
             error=_marker_error(spec,d['prompt'],slots)

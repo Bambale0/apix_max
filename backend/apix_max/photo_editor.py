@@ -85,7 +85,7 @@ def _rows(items,n):
 def render(bot,s,d,credits,notice=''):
     from .bot_flow import body,home_balance
     control=lambda action,label:bot._control(d,action,label)
-    prefix=(notice+'\n\n' if notice else '')+'🧪 Тестовый режим: настройки доступны, файлы и запуск закрыты.\n\n'
+    prefix=(notice+'\n\n' if notice else '')+(('🧪 Тестовый режим: файлы и настройки доступны, запуск закрыт.' if bot.preview_reference_hosts else '🧪 Тестовый режим: настройки доступны, файлы и запуск закрыты.')+'\n\n')
     step=d['step']
     if step=='photo_models':
         rows=[[control('photo_model:'+row.key,bot._label(row))] for row,_ in models(bot,s)]
@@ -102,6 +102,11 @@ def render(bot,s,d,credits,notice=''):
         buttons=[control('photo_set:'+field+':'+str(i),('✅ ' if params.get(field)==v else '')+_label(field,v)) for i,v in enumerate(values)]
         return body(text,_rows(buttons,3 if field=='aspect_ratio' else 2)+[[control('photo_back','← Назад')]],bot.username,append_app=False)
     if step=='photo_refs':
+        if bot.preview_reference_hosts:
+            rows=[[control('photo_ref_status','Проверить файлы')]]
+            if slots:rows.append([control('photo_ref_remove','➖ Убрать последнее фото'),control('photo_ref_clear','Очистить референсы')])
+            rows.append([control('photo_back','← Назад')])
+            return body(prefix+f'📎 Референсы · {row.label}\nФото: {slots}/{limit} · загружено: {d.get("ref_ready",0)}\n'+d.get('media_summary','Пока нет референсов.')+'\nПришлите фото в чат.',rows,bot.username,append_app=False)
         rows=[]
         if limit:
             if slots<limit:rows.append([control('photo_ref_add','➕ Добавить тестовый слот')])
@@ -115,8 +120,8 @@ def render(bot,s,d,credits,notice=''):
     prompt=d.get('prompt','')
     suffix=('\n'+prompt[:350]+('…' if len(prompt)>350 else '')) if prompt else ' — не задан'
     info=f'🎨 {bot._label(row)}\n\n📝 Отправьте описание. Можно несколькими сообщениями.\n'
-    if limit:info+='🖼 Фото — референс для редактирования (загрузка в тесте отключена).\n'
-    info+=f'\nРежим: {MODE[mode]}\n📎 Тестовые слоты: {slots}/{limit} · файлов загружено: 0'
+    if limit:info+=('🖼 Пришлите фото для редактирования.\n' if bot.preview_reference_hosts else '🖼 Фото — референс для редактирования (загрузка в тесте отключена).\n')
+    info+=f'\nРежим: {MODE[mode]}\n📎 '+(f'Референсы: {slots}/{limit} · файлов загружено: {d.get("ref_ready",0)}\n'+d.get('media_summary','') if bot.preview_reference_hosts else f'Тестовые слоты: {slots}/{limit} · файлов загружено: 0')
     info+=f'\n📐 Формат: {_label("aspect_ratio",params.get("aspect_ratio"))}'
     info+=f'\n💎 Качество: {_label("quality",params.get("quality"))}'
     info+=f'\n🔢 Количество: {params.get("count",1)}\n\nПромпт: {len(prompt)}/{spec.max_prompt} символов'+suffix
@@ -146,6 +151,16 @@ def handle(bot,s,user,d,event):
     def changed(state,notice=''):return state,render(bot,s,state,credits,notice)
     def rejected(notice):return changed(d,notice)
     step=d['step'];name=event.name;value=event.value
+    if name=='attachment' and bot.preview_reference_hosts:
+        from .preview_reference import queue
+        if step not in ('photo_edit','photo_review','photo_refs') or not d.get('model'):return rejected('Сначала выберите модель.')
+        pair=match(bot,s,d['model'])
+        if not pair:return rejected('Модель недоступна.')
+        _,spec=pair
+        state,notice,ok=queue(bot,s,user,d,event,{'image':ref_limit(spec)},ref_limit(spec))
+        if not ok:return rejected(notice)
+        state,adjust=_configure(bot,s,state,d['model'],fast=d.get('fast',False),requested_mode='image',step='photo_edit')
+        return changed(state,notice+' '+adjust)
     if name in ('text','/prompt','attachment'):
         if step not in ('photo_edit','photo_review'):return rejected('Вернитесь к задаче, чтобы изменить промпт.')
         if name=='attachment':
@@ -162,7 +177,11 @@ def handle(bot,s,user,d,event):
         if len(parts)<3 or parts[1]!=d.get('nonce'):return rejected('Кнопка устарела. Используйте актуальное меню.')
         action=parts[2];args=parts[3:]
     if action=='confirm':return rejected('Запуск в тестовом режиме закрыт. Списаний нет.')
-    if action=='cancel' and not args:return {},bot._home(s,user,notice='Черновик отменён.')
+    if action=='cancel' and not args:
+        if bot.preview_reference_hosts:
+            from .preview_reference import remove
+            remove(bot,s,user,d)
+        return {},bot._home(s,user,notice='Черновик отменён.')
     if action=='photo_home' and not args:return d,create_hub(bot.username,user.language)
     if action=='photo_back' and not args:
         if not d.get('model'):return {},bot._home(s,user)
@@ -195,6 +214,14 @@ def handle(bot,s,user,d,event):
         return changed(state,notice)
     if action=='photo_refs' and step in ('photo_edit','photo_review') and not args:
         return changed(bot._rotate(d,step='photo_refs',replace_prompt=False))
+    if bot.preview_reference_hosts and step=='photo_refs' and not args:
+        if action=='photo_ref_status':return changed(d)
+        if action=='photo_ref_add':return rejected('Пришлите фото в чат.')
+        if action in ('photo_ref_remove','photo_ref_clear'):
+            from .preview_reference import remove
+            state=remove(bot,s,user,d,'image',max(0,slots-1) if action=='photo_ref_remove' else 0)
+            state,notice=_configure(bot,s,state,row.key,fast=d.get('fast',False),step='photo_refs')
+            return changed(state,notice)
     if action in ('photo_ref_add','photo_ref_remove','photo_ref_clear') and step=='photo_refs' and not args:
         n=slots+(1 if action=='photo_ref_add' else -1) if action!='photo_ref_clear' else 0
         if 0<=n<=ref_limit(spec):
@@ -211,7 +238,8 @@ def handle(bot,s,user,d,event):
         if action=='photo_clear':return changed(bot._rotate(d,step='photo_edit',prompt='',replace_prompt=False,quote=None))
         if action=='photo_check':
             if not d.get('prompt','').strip():return rejected('Введите описание.')
-            if mode=='image' and not slots:return rejected('Добавьте тестовый слот референса. Файлы не загружаются.')
+            if mode=='image' and not slots:return rejected('Пришлите фото в чат.' if bot.preview_reference_hosts else 'Добавьте тестовый слот референса. Файлы не загружаются.')
+            if bot.preview_reference_hosts and d.get('ref_ready',0)!=slots:return rejected('Дождитесь загрузки всех файлов или удалите непринятые.')
             # Recompute using current contract and existing valid values, never a quote.
             state,notice=_configure(bot,s,d,row.key,fast=d.get('fast',False),requested_mode=mode,refs=slots,step='photo_review')
             return changed(state,notice)

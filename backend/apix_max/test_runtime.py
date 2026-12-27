@@ -4,6 +4,7 @@ from .app import Settings, create_app
 from .lava_refunds import LavaRefundInbox
 from .db import Store
 from .payment_runtime import TbankRuntime
+from .preview_reference import download_hosts
 
 
 def app():
@@ -13,7 +14,7 @@ def app():
     if not settings.database_url.startswith('sqlite:////'):
         raise ValueError('Dedicated MAX testing requires a separate absolute SQLite path')
     store = Store(settings.database_url)
-    return create_app(settings, store, bot_flows_enabled=True, test_model_preview_enabled=True, native_card_previews_enabled=True, library_enabled=True,
+    return create_app(settings, store, bot_flows_enabled=True, test_model_preview_enabled=True, preview_reference_hosts=download_hosts(), native_card_previews_enabled=True, library_enabled=True,
                       trends_enabled=True, publication_enabled=True,
                       payments_enabled=False, payment_admin_enabled=False,
                       tbank_runtime=TbankRuntime.from_env({}), referrals_enabled=False,

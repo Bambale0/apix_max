@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 import httpx
@@ -18,6 +19,8 @@ from .db import Store
 from .worker import MAX_API, drain_once
 from .card_preview import UPLOAD_HOSTS
 from .max_results import MaxResultTransport
+from .max_media import MaxMediaTransport, import_once
+from .preview_reference import download_hosts
 
 TYPES = 'bot_started,message_created,message_callback'
 LIMIT = 30
@@ -91,14 +94,26 @@ def bounded_json(client, method, url, *, limit, **kwargs):
 class TestPoller:
     __test__ = False
 
-    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False):
+    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False, reference_worker=None):
         if local_api not in (LOCAL_API, 'http://127.0.0.1:8000'):
             raise ValueError('Local webhook must use the dedicated service or loopback')
         self.settings, self.store, self.client, self.cursor = settings, store, client, cursor
         self.local_api = local_api
         self.auth = {'Authorization': settings.bot_token}
         self.marker = read_marker(cursor)
+        self.reference_worker=reference_worker
+        self.reference_future=None
         self.card_preview_transport = MaxResultTransport(client,settings.bot_token,upload_hosts=UPLOAD_HOSTS,enabled=True) if card_previews else None
+
+    def import_reference(self):
+        with httpx.Client(timeout=httpx.Timeout(20,connect=5),trust_env=False,follow_redirects=False,verify=os.environ.get('SSL_CERT_FILE') or True) as client:
+            transport=MaxMediaTransport(client,self.settings.bot_token,download_hosts=download_hosts(),enabled=True)
+            states=[]
+            for _ in range(12):
+                result=import_once(self.store,transport,enabled=True)
+                if result=='idle':break
+                states.append(result)
+            return ",".join(states) if states else "idle"
 
     def ready(self):
         info = bounded_json(self.client, 'GET', MAX_API+'/me', limit=65536, headers=self.auth)
@@ -152,6 +167,13 @@ class TestPoller:
                 time.sleep(0.55)
             elif state in ('sent', 'unknown', 'rejected'):
                 print('Reply state', state, flush=True)
+        if self.reference_worker and (self.reference_future is None or self.reference_future.done()):
+            if self.reference_future is not None:
+                try:
+                    status=self.reference_future.result()
+                    if status!='idle': print('Reference import state',status,flush=True)
+                except Exception as error: print('Reference import held:',type(error).__name__,flush=True)
+            self.reference_future=self.reference_worker.submit(self.import_reference)
 
 
 def main():
@@ -166,11 +188,11 @@ def main():
     cursor = Path(os.environ.get('MAX_TEST_CURSOR', '/data/poll-marker.json'))
     if not cursor.is_absolute() or not cursor.parent.is_dir():
         raise ValueError('Dedicated persistent cursor directory required')
-    with exclusive_cursor(cursor), httpx.Client(timeout=httpx.Timeout(40, connect=5), follow_redirects=False, trust_env=False, verify=os.environ.get('SSL_CERT_FILE') or True) as client:
+    with exclusive_cursor(cursor), ThreadPoolExecutor(max_workers=1) as reference_worker, httpx.Client(timeout=httpx.Timeout(40, connect=5), follow_redirects=False, trust_env=False, verify=os.environ.get('SSL_CERT_FILE') or True) as client:
         from .model_policy import NeironychOnly
         store=Store(settings.database_url);store.model_policy=NeironychOnly()
         poller = TestPoller(settings, store, client, cursor,
-                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True)
+                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True,reference_worker=reference_worker)
         last_check = None
         while True:
             try:
