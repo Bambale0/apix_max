@@ -1432,3 +1432,60 @@ test("forged owner menu hint does not expose admin screens",async({page})=>{
   await expect(page.getByRole("heading",{name:"Тарифы моделей"})).toHaveCount(0);
   expect(adminCalled).toBe(false);
 });
+
+test("MAX dedicated model preview keeps the editor selectable without pricing, upload, or admission",async({page})=>{
+  const writes:string[]=[];
+  const base={aspect_ratio_modes:[],aspect_ratio_min_refs:0,quality_by_mode:{},fixed_bundle_outputs:null,counts:[1],max_prompt:4000,max_refs:0,reference_kinds:[],reference_limits:{},generate_audio_option:false,aspect_ratios:["1:1","9:16"],quality:[],resolutions:[],durations:[]};
+  const models=[
+    {...base,key:"nano-banana-3",kind:"image",name:"Nano Banana 3",display_name:"Nano Banana 3",modes:["text","image"],quality:["1K","2K"],max_refs:3,reference_kinds:["image"],reference_limits:{image:3}},
+    {...base,key:"happywan",kind:"video",name:"HappyWan",display_name:"HappyWan",modes:["text","image","video","audio"],durations:[5,10,12,15],resolutions:["480p","720p"],max_prompt:20000,max_refs:50,reference_kinds:["image","video","audio"],reference_limits:{image:50,video:10,audio:10},generate_audio_option:true},
+    {...base,key:"seedance-2.6",kind:"video",name:"Seedance 2.6",display_name:"Seedance 2.6",modes:["text"],durations:[4,8],resolutions:["1080p"]},
+  ];
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/**",r=>{
+    const p=new URL(r.request().url()).pathname;
+    if(/generate|quote|media-uploads|upload-media|\/media\/reference/.test(p)&&r.request().method()!=="GET")writes.push(p);
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false,test_model_previews:models}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/catalog")return r.fulfill({json:{cards:{image:["Nano Banana 3"],video:["HappyWan","Seedance 2.6"],music:[]},variants:[],generation_enabled:false}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await page.getByRole("button",{name:"Все нейросети",exact:true}).click();
+  await page.getByRole("button",{name:"Видео",exact:true}).click();
+  await page.getByRole("button",{name:/HappyWan.*Тестовый режим/}).click();
+  const editor=page.getByTestId("model-preview-editor");
+  await expect(editor).toBeVisible();
+  await expect(editor.getByLabel("Модель",{exact:true})).toHaveValue("happywan");
+  await editor.getByRole("button",{name:"Видео",exact:false}).first().click();
+  await expect(editor.getByRole("button",{name:"Добавить материалы (тест)"})).toBeDisabled();
+  await editor.getByRole("button",{name:"12 сек",exact:true}).click();
+  await expect(editor.getByRole("slider",{name:"Длительность видео"})).toHaveAttribute("aria-valuetext","12 секунд");
+  await editor.getByRole("button",{name:"720p",exact:true}).click();
+  await editor.getByRole("button",{name:"9:16",exact:true}).click();
+  await editor.getByRole("button",{name:"Без звука",exact:true}).click();
+  await editor.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Тестовый промпт");
+  await expect(editor.getByRole("button",{name:"Запуск закрыт"})).toBeDisabled();
+  await expect(editor).toContainText("Тариф не рассчитан");
+  await editor.getByLabel("Модель",{exact:true}).selectOption("seedance-2.6");
+  await expect(editor.getByPlaceholder("Сцена, стиль, свет, движение, детали")).toHaveValue("Тестовый промпт");
+  await expect(editor.getByRole("button",{name:"1080p",exact:true})).toHaveAttribute("aria-pressed","true");
+  await expect(editor.getByRole("button",{name:"Без звука",exact:true})).toHaveCount(0);
+  const nav=page.getByRole("navigation",{name:"Основная навигация"});
+  await nav.getByRole("tab").first().click();
+  await expect(page.getByRole("heading",{name:"Продолжить черновик"})).toBeVisible();
+  await page.getByRole("button",{name:/Видео.*Тестовый промпт/}).click();
+  await expect(editor.getByLabel("Модель",{exact:true})).toHaveValue("seedance-2.6");
+  await expect(editor.getByPlaceholder("Сцена, стиль, свет, движение, детали")).toHaveValue("Тестовый промпт");
+  await nav.getByRole("tab").first().click();
+  await page.getByRole("button",{name:"Создать фото — главный сценарий"}).click();
+  await expect(editor.getByLabel("Модель",{exact:true})).toHaveValue("nano-banana-3");
+  await editor.getByRole("button",{name:"2K",exact:true}).click();
+  await expect(editor.getByRole("button",{name:"2K",exact:true})).toHaveAttribute("aria-pressed","true");
+  await expect(editor.getByRole("button",{name:"Запуск закрыт"})).toBeDisabled();
+  expect(writes).toEqual([]);
+});

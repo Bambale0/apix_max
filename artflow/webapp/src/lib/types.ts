@@ -26,7 +26,31 @@ export type AppTab =
 export type GenerationStatus = "pending" | "processing" | "done" | "failed" | string;
 export type AppLanguage = "ru" | "en";
 
+/** Read-only test controls: deliberately not assignable to a billable ModelInfo. */
+export interface TestModelPreview {
+  key: string;
+  kind: "image" | "video";
+  name: string;
+  display_name: string;
+  modes: string[];
+  aspect_ratios: string[];
+  aspect_ratio_modes: string[];
+  aspect_ratio_min_refs: number;
+  quality: string[];
+  quality_by_mode: Record<string,string[]>;
+  resolutions: string[];
+  durations: number[];
+  counts: number[];
+  max_prompt: number;
+  max_refs: number;
+  reference_kinds: string[];
+  reference_limits: Record<string,number>;
+  generate_audio_option: boolean;
+  fixed_bundle_outputs: number | null;
+}
+
 export interface UserProfile {
+  test_model_previews?: TestModelPreview[];
   catalog_admin?:boolean;
   user_admin?:boolean;
   operations_admin?:boolean;

@@ -11,12 +11,14 @@ import { hasDraftInput } from "@/lib/draft-storage";
 import { readStudioBalance } from "@/lib/studio-balance";
 import { firstMedia, formatRelativeDate, generationStatusLabel, safeExternalUrl } from "@/lib/utils";
 import type { AppTab, BootstrapData, FeedItem, GenerationDraft, GenerationTask } from "@/lib/types";
+import type { PreviewDraft } from "@/features/model-preview-screen";
 
 interface HomeProps {
   winter?: boolean;
   api: MiniAppApi;
   data: BootstrapData;
   drafts: GenerationDraft[];
+  testDrafts?:{image?:PreviewDraft;video?:PreviewDraft};
   onNavigate: (tab: AppTab) => void;
   onResume: (tab: AppTab) => void;
   onTask: (task: GenerationTask) => void;
@@ -164,14 +166,16 @@ function WinterTopWorks({ api, en, reducedMotion, onNavigate, onFeedItem }: {
   </section>;
 }
 
-export function LilacHome({ api, data, drafts, onNavigate, onResume, onTask, onFeedItem, winter = false }: HomeProps) {
+export function LilacHome({ api, data, drafts, testDrafts, onNavigate, onResume, onTask, onFeedItem, winter = false }: HomeProps) {
   const photoPreview = safeExternalUrl(data.feed.find(item => item.gen_type === "image")?.preview_url);
   const trendPreview = safeExternalUrl(data.trends.find(item => item.kind === "video")?.preview_url);
-  const saved = drafts.filter(hasDraftInput);
+  const testMode=data.user.test_model_previews!==undefined;
+  const saved = testMode?[]:drafts.filter(hasDraftInput);
   const reducedMotion = useReducedMotion();
   const en = data.user.language === "en";
   return <div className="lilac-page lilac-home" data-winter-home={winter ? "" : undefined}>
-    {data.user.credits === 0 && <div className="lilac-row"><span><strong>Баланс пока 0</strong><small>Можно выбрать пример и добавить фото. Перед платным запуском пополните баланс.</small></span><button className="lilac-primary" onClick={() => readStudioBalance()?.onOpen()}>Пополнить</button></div>}
+    {testMode&&<p className="lilac-note" role="status">Тестовый режим: выбирайте модели и параметры. Платный запуск пока закрыт.</p>}
+    {!testMode && data.user.credits === 0 && <div className="lilac-row"><span><strong>Баланс пока 0</strong><small>Можно выбрать пример и добавить фото. Перед платным запуском пополните баланс.</small></span><button className="lilac-primary" onClick={() => readStudioBalance()?.onOpen()}>Пополнить</button></div>}
     {winter ? <WinterHero reduced={reducedMotion} english={en}>
       <nav className="winter-primary-grid" aria-label="Быстрый запуск">
       {homeLaunchers.slice(0,3).map(({ tab, title, Icon }, i) => <button type="button" key={tab} aria-label={title} onClick={() => onNavigate(tab)}>
@@ -216,6 +220,11 @@ export function LilacHome({ api, data, drafts, onNavigate, onResume, onTask, onF
         <span>{title}</span>
       </button>)}
     </nav> : null}
+    {testMode&&testDrafts&&(testDrafts.image||testDrafts.video)&&<section><div className="lilac-section-title"><h2>Продолжить черновик</h2></div>
+      {(["image","video"] as const).map(kind=>{
+        const draft=testDrafts[kind];if(!draft)return null;
+        return <button className="lilac-row" key={kind} onClick={()=>onResume(kind==="image"?"photo":"video")}><span className="lilac-mini-icon"><Orbit/></span><span><strong>{kind==="image"?"Фото":"Видео"}</strong><small>{draft.prompt.trim()||data.user.test_model_previews?.find(m=>m.key===draft.model)?.display_name||"Настройки модели"}</small></span><ArrowRight size={18}/></button>;
+      })}<p className="lilac-note">Тестовые черновики сохраняются в этой сессии.</p></section>}
     {saved.length > 0 && <section><div className="lilac-section-title"><h2>Продолжить черновик</h2></div>
       {saved.map(draft => <button className="lilac-row" key={draft.kind} onClick={() => onResume(draft.kind === "image" ? "photo" : draft.kind)}>
         <span className="lilac-mini-icon"><Orbit /></span><span><strong>{draft.kind === "image" ? "Фото" : draft.kind === "video" ? "Видео" : "Движение"}</strong><small>{draft.prompt.trim() || "Материалы уже добавлены"}</small></span><ArrowRight size={18} />
@@ -242,7 +251,7 @@ export function LilacHome({ api, data, drafts, onNavigate, onResume, onTask, onF
   </div>;
 }
 
-export function LilacCreate({ onNavigate }: { onNavigate: (tab: AppTab) => void }) {
+export function LilacCreate({ onNavigate, testMode=false }: { onNavigate: (tab: AppTab) => void; testMode?:boolean }) {
   const featured = tasks.filter(task => task.tab === "photo" || task.tab === "video");
   const tools = [...tasks.filter(task => task.tab !== "photo" && task.tab !== "video"), { tab: "services", title: "Инструменты", text: "Промпт по фото и видео", Icon: WandSparkles }];
   return <div className="lilac-page creation-menu">
@@ -257,7 +266,7 @@ export function LilacCreate({ onNavigate }: { onNavigate: (tab: AppTab) => void 
     </button>)}</div>
     <div className="creation-shortcuts">
       <button type="button" className="creation-shortcut apix-focus-ring" onClick={() => onNavigate("trends")}><Sparkles aria-hidden="true" /><span><strong>Повторить готовый пример</strong><small>Выберите образец и добавьте свои материалы</small></span></button>
-      <button type="button" className="creation-shortcut apix-focus-ring" onClick={() => onNavigate("models")}><Shapes aria-hidden="true" /><span><strong>Выбрать нейросеть</strong><small>Возможности, параметры и текущая стоимость</small></span></button>
+      <button type="button" className="creation-shortcut apix-focus-ring" onClick={() => onNavigate("models")}><Shapes aria-hidden="true" /><span><strong>Выбрать нейросеть</strong><small>{testMode?"Возможности и тестовые параметры":"Возможности, параметры и текущая стоимость"}</small></span></button>
     </div>
   </div>;
 }
