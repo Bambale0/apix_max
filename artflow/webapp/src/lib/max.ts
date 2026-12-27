@@ -2,7 +2,7 @@ import type { StartTarget } from "@/lib/types";
 
 const MAX_INIT_DATA_MAX_AGE_SECONDS = 3600;
 const MAX_INIT_DATA_FUTURE_SKEW_SECONDS = 60;
-const TARGETS = ["feed", "remix", "prompt", "trend", "task", "profile"] as const;
+const TARGETS = ["feed", "feedview", "remix", "prompt", "trend", "trendview", "task", "profile"] as const;
 
 export function maxBridge(): MaxWebApp | undefined {
   return typeof window === "undefined" ? undefined : window.WebApp;
@@ -65,11 +65,12 @@ export function parseStartTarget(rawValue: string): StartTarget | null {
   if (compound) return { kind: "remix", value: compound[1] };
   const section = /^section_(feed|trends|library|settings|studio|owner)$/.exec(value);
   if (section) return { kind: "section", value: section[1] };
+  if(value.startsWith("feedview_")||value.startsWith("trendview_")){const match=/^(feedview|trendview)_([1-9][0-9]{0,15})$/.exec(value);return match&&Number.isSafeInteger(Number(match[2]))?{kind:match[1] as "feedview"|"trendview",value:match[2]}:null;}
   const separator = value.indexOf("_");
   if (separator < 1) return null;
   const kind = value.slice(0, separator) as StartTarget["kind"];
   const targetValue = value.slice(separator + 1);
-  if (!/^[A-Za-z0-9_-]{1,120}$/.test(targetValue) || !["ref", "profile", "feed", "remix", "prompt", "task", "trend"].includes(kind)) return null;
+  if (!/^[A-Za-z0-9_-]{1,120}$/.test(targetValue) || !["ref", "profile", "feed", "feedview", "remix", "prompt", "task", "trend"].includes(kind)) return null;
   return { kind, value: targetValue };
 }
 

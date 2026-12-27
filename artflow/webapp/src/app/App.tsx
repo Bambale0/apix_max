@@ -271,6 +271,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const [remixingId, setRemixingId] = useState<number | null>(null);
   const [libraryTarget,setLibraryTarget]=useState<number|null>(null);
   const [nativeTrend,setNativeTrend]=useState<TrendItem|null>(null);
+  const [publicTrendView,setPublicTrendView]=useState<{owner:number;item:TrendItem}|null>(null);
   const [nativeRepeat,setNativeRepeat]=useState<FeedItem|null>(null);
   useEffect(()=>{
     const onNative=(event:Event)=>{const trend=(event as CustomEvent<TrendItem>).detail;if(trend?.native_trend&&Number.isSafeInteger(trend.id)){setNativeRepeat(null);setNativeTrend(trend);}};
@@ -310,7 +311,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     if (latestActor.current !== actorId) return;
     latestActor.current = null;
     refreshAbortRef.current?.abort();
-    setLilac(false); setUx2(false); setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false); setNativeRepeat(null); setNativeTrend(null);
+    setLilac(false); setUx2(false); setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false); setNativeRepeat(null); setNativeTrend(null); setPublicTrendView(null);
     setData(null); setApi(null); setPreviewDrafts(null);
     publishStudioBalance(null);
     publishStudioActor(null);
@@ -510,7 +511,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         setActiveTab("profile");
         return;
       }
-      if (target.kind === "feed" || target.kind === "remix") {
+      if (target.kind === "feed" || target.kind === "feedview" || target.kind === "remix") {
         setActiveTab("feed");
         const feedId = Number(target.value);
         if (!Number.isSafeInteger(feedId) || feedId <= 0) return;
@@ -521,6 +522,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
           toast.error("Работа из ссылки не найдена или больше не опубликована");
           return;
         }
+        if(target.kind==="feedview"){setHomeFeedSelection({owner:bootstrap.user.id,item:source});return;}
         if(source.native_generation){if(source.repeat_available)setNativeRepeat(source);return;}
         void client.remixFeedItem(source).then((task) => {
           setData((current) => current ? {
@@ -533,6 +535,17 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
             toast.error(cause.message || "Не удалось настроить повтор");
           }
         });
+        return;
+      }
+      if(target.kind==="trendview"){
+        setActiveTab("trends");
+        const id=Number(target.value);
+        if(!bootstrap.user.native_trends_enabled||!Number.isSafeInteger(id)||id<=0)return;
+        try{
+          const item=await client.request<TrendItem>(`/trends/${id}`,{cache:"no-store"});
+          if(item.id!==id||!item.native_trend)throw new Error("Тренд недоступен");
+          setPublicTrendView({owner:bootstrap.user.id,item});
+        }catch(error){if(error instanceof ApiError&&[401,403].includes(error.status))throw error;toast.error("Тренд скрыт или больше не опубликован");}
         return;
       }
       if (target.kind === "trend") {
@@ -670,7 +683,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       if (controller.signal.aborted) return;
       const ownerChanged = latestActor.current !== user.id;
       setData(current => current ? { ...current, user, ...(ownerChanged ? { recentTasks: [] } : {}) } : current);
-      if (ownerChanged) { setPreviewDrafts(null); setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false); }
+      if (ownerChanged) { setPublicTrendView(null); setPreviewDrafts(null); setTaskOpen(false); setSelectedTask(null); setBalanceOpen(false); }
       if (ownerChanged && lilac) { setLilac(false); setUx2(false); setMode("locked"); return; }
       if (user.miniapp_ux2_available !== true) {
         setLilac(false);
@@ -1500,6 +1513,13 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         {ux2 && draftStorageUnavailable && <div className="ux2-inline-notice" role="status">{data.user.language === "en" ? "Browser storage is unavailable. Keep this tab open to retain your draft." : "Хранилище браузера недоступно. Не закрывайте вкладку, чтобы не потерять черновик."}</div>}
         {screen}
       </AppShell>
+      {publicTrendView?.owner===data.user.id&&<Sheet open title={publicTrendView.item.title} description={publicTrendView.item.category_title||"Тренд"} onOpenChange={open=>{if(!open)setPublicTrendView(null);}}>
+        <div className="grid gap-3">
+          {publicTrendView.item.preview_url&&/^\/api\/v1\/trend-cover\/[a-f0-9-]{36}$/.test(publicTrendView.item.preview_url)&&(publicTrendView.item.kind==="video"?<video controls playsInline src={publicTrendView.item.preview_url} className="w-full rounded-xl"/>:<img alt={publicTrendView.item.title} src={publicTrendView.item.preview_url} className="w-full rounded-xl"/>)}
+          <p>{publicTrendView.item.description}</p><p className="text-sm text-muted-foreground">{publicTrendView.item.model} · Повторов: {publicTrendView.item.uses_count??0}</p>
+          {testPreviews!==undefined?<p role="status">Запуск в тестовом режиме закрыт.</p>:<Button onClick={()=>{setNativeTrend(publicTrendView.item);setPublicTrendView(null);}}>Настроить и повторить</Button>}
+        </div>
+      </Sheet>}
       {api&&nativeTrend&&<NativeRepeatSheet key={`trend:${data.user.id}:${nativeTrend.id}`} scenario="trend" api={api} actor={data.user.id} item={nativeTrend} onClose={()=>setNativeTrend(null)} onTask={task=>{
         setNativeTrend(null);if(latestActor.current!==data.user.id)return;
         setData(current=>current?{...current,recentTasks:[task,...current.recentTasks.filter(entry=>entry.id!==task.id)]}:current);

@@ -116,12 +116,6 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     from .db import CatalogAdmin,UserAdminRole,OperationsAdminRole,ManualCreditAdminRole,FinanceAdminRole
     bot_admin_roles=(CatalogAdmin,)+tuple(role for service,role in (
         (user_admin,UserAdminRole),(operations,OperationsAdminRole),(manual_credit,ManualCreditAdminRole),(finance,FinanceAdminRole)) if service.enabled)
-    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles,model_preview_enabled=test_model_preview_enabled)
-    if test_model_preview_enabled:
-        from .model_preview import media_preview_shapes
-        preview_profiles = media_preview_shapes(bot_flow.previews)
-    else:
-        preview_profiles = None
     media = MediaStore(store)
     uploads=MediaUploads(store,max_bytes=int(os.environ.get("MAX_MEDIA_RESUMABLE_MAX_BYTES",str(media.max_bytes))))
     own_media=OwnMedia(store)
@@ -131,6 +125,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     repeats = RepeatService(store,generations,enabled=repeat_enabled and publication_enabled,reward_admission_enabled=feed_reward_admission_enabled)
     library = LibraryService(store,enabled=library_enabled)
     trends = TrendService(store,generations,enabled=trends_enabled)
+    from .native_content import NativeContent
+    content=NativeContent(settings.bot_username,feed,trends,library)
+    bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles,model_preview_enabled=test_model_preview_enabled,content=content)
+    if test_model_preview_enabled:
+        from .model_preview import media_preview_shapes
+        preview_profiles = media_preview_shapes(bot_flow.previews)
+    else:
+        preview_profiles = None
     app = FastAPI(title="APIX MAX", docs_url=None, redoc_url=None, openapi_url=None)
 
     if lava_refund_inbox is None:

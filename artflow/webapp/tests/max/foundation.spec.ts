@@ -1489,3 +1489,55 @@ test("MAX dedicated model preview keeps the editor selectable without pricing, u
   await expect(editor.getByRole("button",{name:"Запуск закрыт"})).toBeDisabled();
   expect(writes).toEqual([]);
 });
+
+test("native feed view opens exact public card outside first page without a repeat",async({page})=>{
+  const target={id:456,model:"Exact public model",gen_type:"image",native_generation:true,repeat_available:true,prompt_hidden:true,result_url:"/api/v1/feed-media/exact/0"};
+  const nearby={...target,id:123,model:"Nearby model",result_url:"/api/v1/feed-media/nearby/0"};
+  const calls:string[]=[];
+  const raw=signed+"&start_param=feedview_456";
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},raw);
+  await page.route("**/api/v1/**",r=>{
+    const p=new URL(r.request().url()).pathname;
+    calls.push(p);
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    if(p.startsWith("/api/v1/feed-media/"))return r.fulfill({body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9UG1sAAAAASUVORK5CYII=","base64"),contentType:"image/png"});
+    expect(r.request().headers()["x-max-init-data"]).toBe(raw);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/feed")return r.fulfill({json:[nearby]});
+    if(p==="/api/v1/feed/456")return r.fulfill({json:target});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  const dialog=page.getByRole("dialog",{name:"Просмотр работы"});
+  await expect(dialog.getByRole("heading",{name:"Exact public model"})).toBeVisible({timeout:15000});
+  expect(calls).toContain("/api/v1/feed/456");
+  expect(calls.filter(p=>p.includes("repeat")||p.includes("generate"))).toEqual([]);
+  await expect(page.getByRole("dialog",{name:"Повторить работу"})).toHaveCount(0);
+});
+
+test("native trend view uses exact published metadata without loading a repeat plan",async({page})=>{
+  const calls:string[]=[];
+  const raw=signed+"&start_param=trendview_456";
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},raw);
+  await page.route("**/api/v1/**",r=>{
+    const p=new URL(r.request().url()).pathname;calls.push(p);
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false,native_trends_enabled:true,test_model_previews:[]}});
+    if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
+    if(p==="/api/v1/trends/456")return r.fulfill({json:{id:456,native_trend:true,title:"Exact curated trend",kind:"image",description:"Approved description",model:"nano-banana-3",uses_count:5}});
+    if(p==="/api/v1/trend-categories")return r.fulfill({json:{items:[],has_more:false,next_cursor:null}});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  const dialog=page.getByRole("dialog",{name:"Exact curated trend"});
+  await expect(dialog).toBeVisible({timeout:15000});
+  await expect(dialog).toContainText("Запуск в тестовом режиме закрыт.");
+  expect(calls.filter(p=>p.includes("native-plan")||p.includes("native-run")||p.includes("generate"))).toEqual([]);
+});
