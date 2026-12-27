@@ -26,9 +26,7 @@ type PinterestUploadResponse = {
   size?: number;
 };
 
-type PinterestReference = PinterestUploadResponse & {
-  preview: string;
-};
+type PinterestReference = { asset_id?:string; preview:string; local?:boolean };
 
 type PinterestRunResponse = {
   ok?: boolean;
@@ -41,7 +39,8 @@ export type PinterestServiceInfo = {
   title: string;
   description: string;
   badge?: string;
-  price_credits: number;
+  price_credits: number | null;
+  preview_only?:boolean;
   quality?: string;
   max_identity_angles?: number;
   height_min_cm?: number;
@@ -57,6 +56,7 @@ type PinterestServiceEventDetail = {
 
 let serviceRoot: Root | null = null;
 let serviceMounted = false;
+let pendingServiceOpen: PinterestServiceEventDetail | null = null;
 
 function initDataHeader(): string {
   try {
@@ -93,7 +93,8 @@ async function apiJson<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 function formatCredits(value: number | null | undefined): string {
-  const parsed = Number(value || 0);
+  if(value==null)return "—";
+  const parsed = Number(value);
   if (!Number.isFinite(parsed)) return "—";
   return Number.isInteger(parsed) ? String(parsed) : parsed.toFixed(1).replace(/\.0$/, "");
 }
@@ -123,6 +124,7 @@ function ensurePinterestServicePortal(): void {
 }
 
 export function openPinterestService(info?: PinterestServiceInfo): void {
+  pendingServiceOpen={info};
   ensurePinterestServicePortal();
   window.dispatchEvent(new CustomEvent<PinterestServiceEventDetail>(PINTEREST_SERVICE_EVENT, { detail: { info } }));
 }
@@ -180,7 +182,7 @@ function PinterestPrimarySlot({
             </div>
           )}
           <div className="flex min-h-10 items-center justify-center px-2 py-2 text-center text-xs font-medium text-foreground">
-            {item ? "Готово ✓" : emptyLabel}
+            {item ? item.local ? "Выбрано локально" : "Готово ✓" : emptyLabel}
           </div>
         </label>
         {item && !busy ? (
@@ -214,6 +216,7 @@ function PinterestServiceFlow({
   const [weightKg, setWeightKg] = useState("");
   const [phase, setPhase] = useState<ServicePhase>("idle");
   const [error, setError] = useState("");
+  const [quote,setQuote]=useState<{quote_revision:number;cost_minor:number;cost_credits:number;can_run:boolean;key:string;snapshot:string}|null>(null);
   const sceneInputRef = useRef<HTMLInputElement | null>(null);
   const identityInputRef = useRef<HTMLInputElement | null>(null);
   const extraInputRef = useRef<HTMLInputElement | null>(null);
@@ -230,7 +233,14 @@ function PinterestServiceFlow({
   const validHeight = Number.isInteger(parsedHeight) && parsedHeight >= minHeight && parsedHeight <= maxHeight;
   const validWeight = Number.isInteger(parsedWeight) && parsedWeight >= minWeight && parsedWeight <= maxWeight;
   const primaryReady = Boolean(scene && identity);
-  const ready = Boolean(primaryReady && validHeight && validWeight && !busy);
+  const previewOnly=info.preview_only===true;
+  const launchAllowed=info.available===true&&!previewOnly;
+  const referenceIds=[scene?.asset_id,identity?.asset_id,...identityExtras.map(item=>item.asset_id)];
+  const snapshot=JSON.stringify([referenceIds,parsedHeight,parsedWeight]);
+  const activeQuote=quote?.snapshot===snapshot?quote:null;
+  const ready=Boolean(launchAllowed&&primaryReady&&referenceIds.every(Boolean)&&validHeight&&validWeight&&!busy);
+  const localReady=Boolean(primaryReady&&validHeight&&validWeight);
+  useEffect(()=>{setQuote(null);},[snapshot]);
 
   useEffect(() => {
     onBusyChange(busy);
@@ -248,70 +258,48 @@ function PinterestServiceFlow({
     previewUrls.current.delete(item.preview);
   };
 
-  const uploadOne = async (file: File, slot: "scene" | "identity") => {
-    if (busy) return;
-    const preview = URL.createObjectURL(file);
+  const prepareReference=async(file:File):Promise<PinterestReference>=>{
+    const preview=URL.createObjectURL(file);
     previewUrls.current.add(preview);
-    setError("");
-    setPhase("uploading");
+    if(previewOnly)return {preview,local:true};
     try {
-      const form = new FormData();
-      form.append("file", file);
-      const uploaded = await apiJson<PinterestUploadResponse>("/services/pinterest/upload", { method: "POST", body: form });
-      if (!uploaded.asset_id) throw new Error("Backend не вернул asset_id");
-      const next: PinterestReference = { ...uploaded, preview };
-      if (slot === "scene") {
-        revokePreview(scene);
-        setScene(next);
-      } else {
-        revokePreview(identity);
-        setIdentity(next);
-      }
+      if(!launchAllowed)throw new Error("Загрузка пока закрыта");
+      const uploaded=await apiJson<{id:string;kind:string}>("/media/reference",{
+        method:"PUT",body:file,headers:{"Content-Type":file.type||"application/octet-stream","X-File-Name":encodeURIComponent(file.name)},redirect:"error"
+      });
+      if(!uploaded.id||uploaded.kind!=="image")throw new Error("Сервер не подтвердил референс");
+      return {asset_id:uploaded.id,preview};
+    }catch(error){URL.revokeObjectURL(preview);previewUrls.current.delete(preview);throw error;}
+  };
+
+  const uploadOne = async (file: File, slot: "scene" | "identity") => {
+    if(busy||(!previewOnly&&!launchAllowed))return;
+    setError("");setPhase("uploading");
+    try {
+      const next=await prepareReference(file);
+      if(slot==="scene"){revokePreview(scene);setScene(next);}
+      else{revokePreview(identity);setIdentity(next);}
       setPhase("idle");
-    } catch (uploadError) {
-      URL.revokeObjectURL(preview);
-      previewUrls.current.delete(preview);
-      const message = uploadError instanceof Error ? uploadError.message : "Не удалось загрузить фото";
-      setError(message);
-      setPhase("error");
-      toast.error(message);
+    }catch(uploadError){
+      const message=uploadError instanceof Error?uploadError.message:"Не удалось выбрать фото";
+      setError(message);setPhase("error");toast.error(message);
     }
   };
 
-  const uploadExtras = async (files: File[]) => {
-    if (busy || !files.length) return;
-    const available = maxExtraPhotos - identityExtras.length;
-    if (files.length > available) {
-      const message = `Можно добавить максимум ${maxExtraPhotos} дополнительных ракурсов`;
-      setError(message);
-      setPhase("error");
-      toast.error(message);
-      return;
+  const uploadExtras=async(files:File[])=>{
+    if(busy||!files.length||(!previewOnly&&!launchAllowed))return;
+    if(files.length>maxExtraPhotos-identityExtras.length){
+      const message=`Можно добавить максимум ${maxExtraPhotos} дополнительных ракурсов`;
+      setError(message);setPhase("error");toast.error(message);return;
     }
-
-    const previews = files.map((file) => URL.createObjectURL(file));
-    previews.forEach((url) => previewUrls.current.add(url));
-    setError("");
-    setPhase("uploading");
-    try {
-      const uploaded = await Promise.all(files.map(async (file, index) => {
-        const form = new FormData();
-        form.append("file", file);
-        const result = await apiJson<PinterestUploadResponse>("/services/pinterest/upload", { method: "POST", body: form });
-        if (!result.asset_id) throw new Error("Backend не вернул asset_id");
-        return { ...result, preview: previews[index] } as PinterestReference;
-      }));
-      setIdentityExtras((current) => [...current, ...uploaded]);
+    setError("");setPhase("uploading");
+    try{
+      // Preserve each successful selection even if a later file fails.
+      for(const file of files){const item=await prepareReference(file);setIdentityExtras(current=>[...current,item]);}
       setPhase("idle");
-    } catch (uploadError) {
-      previews.forEach((url) => {
-        URL.revokeObjectURL(url);
-        previewUrls.current.delete(url);
-      });
-      const message = uploadError instanceof Error ? uploadError.message : "Не удалось загрузить дополнительные ракурсы";
-      setError(message);
-      setPhase("error");
-      toast.error(message);
+    }catch(uploadError){
+      const message=uploadError instanceof Error?uploadError.message:"Не удалось выбрать дополнительные ракурсы";
+      setError(message);setPhase("error");toast.error(message);
     }
   };
 
@@ -326,32 +314,30 @@ function PinterestServiceFlow({
     setPhase("idle");
   };
 
-  const generate = async () => {
-    if (!ready || !scene || !identity) return;
-    setError("");
-    setPhase("generating");
-    try {
-      const referenceAssetIds = [scene.asset_id, identity.asset_id, ...identityExtras.map((item) => item.asset_id)];
-      const result = await apiJson<PinterestRunResponse>("/services/pinterest/run", {
-        method: "POST",
-        body: JSON.stringify({
-          reference_asset_ids: referenceAssetIds,
-          height_cm: parsedHeight,
-          weight_kg: parsedWeight,
-          confirmed: true,
-          idempotency_key: buildServiceIdempotencyKey(),
-        }),
+  const generate=async()=>{
+    if(!ready||previewOnly||!scene?.asset_id||!identity?.asset_id)return;
+    const refs=referenceIds.filter((id):id is string=>Boolean(id));
+    const input={reference_ids:refs,height_cm:parsedHeight,weight_kg:parsedWeight};
+    setError("");setPhase("generating");
+    try{
+      if(!activeQuote){
+        const q=await apiJson<{quote_revision:number;cost_minor:number;cost_credits:number;can_run:boolean}>("/services/pinterest/quote",{
+          method:"POST",body:JSON.stringify(input),redirect:"error"
+        });
+        if(!Number.isSafeInteger(q.quote_revision)||q.quote_revision<1||!Number.isSafeInteger(q.cost_minor)||q.cost_minor<=0||q.cost_credits!==q.cost_minor/100)throw new Error("Сервер не подтвердил цену");
+        setQuote({...q,key:buildServiceIdempotencyKey(),snapshot});setPhase("idle");return;
+      }
+      if(!activeQuote.can_run){setPhase("idle");return;}
+      const result=await apiJson<PinterestRunResponse>("/services/pinterest/run",{
+        method:"POST",redirect:"error",body:JSON.stringify({...input,confirmed:true,idempotency_key:activeQuote.key,quote_revision:activeQuote.quote_revision,quoted_minor:activeQuote.cost_minor})
       });
-      if (!result.task?.id) throw new Error("Backend не вернул задачу");
-      notifyHaptic("success");
-      toast.success("Pinterest-сервис запущен");
-      onTask(result.task);
-    } catch (generateError) {
-      notifyHaptic("error");
-      const message = generateError instanceof Error ? generateError.message : "Не удалось создать изображение";
-      setError(message);
-      setPhase("error");
-      toast.error(message);
+      if(!result.task?.id)throw new Error("Backend не вернул задачу");
+      notifyHaptic("success");toast.success("Pinterest-сервис запущен");onTask(result.task);
+    }catch(generateError){
+      // Never automatically resubmit an ambiguous run. Retain the same
+      // confirmed quote and idempotency key for an explicit retry.
+      notifyHaptic("error");const message=generateError instanceof Error?generateError.message:"Не удалось создать изображение";
+      setError(message);setPhase("error");toast.error(message);
     }
   };
 
@@ -360,17 +346,17 @@ function PinterestServiceFlow({
       <div className="flex items-center justify-between gap-3 rounded-2xl border border-primary/25 bg-primary/8 px-3 py-2.5">
         <div>
           <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-primary">Pinterest AI · сервис</p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">Стоимость списывается только после запуска генерации.</p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">{previewOnly?"Тестовый режим: фото остаются на устройстве, отправка и запуск закрыты.":"Стоимость списывается только после подтверждения запуска."}</p>
         </div>
         <span className="shrink-0 rounded-full border border-primary/25 bg-primary/15 px-2.5 py-1 text-xs font-bold text-primary">
-          {formatCredits(info.price_credits)} 💋
+          {previewOnly?"Тест":info.price_credits==null?"Тариф не рассчитан":`${formatCredits(info.price_credits)} 💋`}
         </span>
       </div>
 
       <div className="rounded-2xl border border-amber-300/30 bg-amber-200/10 p-3">
         <p className="text-xs font-semibold text-foreground">Как получить результат 1 в 1</p>
         <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
-          Слева — кадр, который повторяем. Справа — ваше основное фото. Генерация не запускается после загрузки: сначала добавьте все данные и нажмите «Создать».
+          Слева — кадр, который повторяем. Справа — ваше основное фото. {previewOnly?"Локальные превью не отправляются на сервер.":"Генерация не запускается после загрузки: сначала добавьте все данные и подтвердите стоимость."}
         </p>
       </div>
 
@@ -380,7 +366,7 @@ function PinterestServiceFlow({
           badge="откуда"
           emptyLabel="Фото, которое повторяем"
           item={scene}
-          busy={busy}
+          busy={busy||(!previewOnly&&!launchAllowed)}
           uploading={phase === "uploading"}
           inputRef={sceneInputRef}
           inputLabel="Загрузить референс Pinterest"
@@ -397,7 +383,7 @@ function PinterestServiceFlow({
           badge="кого вставляем"
           emptyLabel="Ваше фото"
           item={identity}
-          busy={busy}
+          busy={busy||(!previewOnly&&!launchAllowed)}
           uploading={phase === "uploading"}
           inputRef={identityInputRef}
           inputLabel="Загрузить ваше фото"
@@ -420,7 +406,7 @@ function PinterestServiceFlow({
             </div>
             <div className="flex flex-wrap gap-2">
               {identityExtras.map((item, index) => (
-                <div key={`${item.asset_id}-${index}`} className="relative size-14 overflow-hidden rounded-xl border border-border/60">
+                <div key={`${item.preview}-${index}`} className="relative size-14 overflow-hidden rounded-xl border border-border/60">
                   <img src={item.preview} alt={`Дополнительный ракурс ${index + 1}`} className="size-full object-cover" />
                   {!busy ? (
                     <button
@@ -443,7 +429,7 @@ function PinterestServiceFlow({
                     accept={ACCEPTED_PINTEREST_PHOTOS}
                     className="absolute inset-0 cursor-pointer opacity-0"
                     aria-label="Добавить дополнительные ракурсы"
-                    disabled={busy}
+                    disabled={busy||(!previewOnly&&!launchAllowed)}
                     onChange={(event) => {
                       const files = Array.from(event.currentTarget.files || []);
                       event.currentTarget.value = "";
@@ -520,12 +506,14 @@ function PinterestServiceFlow({
 
       {error ? <p className="rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{error}</p> : null}
 
-      <Button type="button" disabled={!ready} className="h-12 text-base font-semibold" onClick={() => void generate()}>
+      {activeQuote&&<p role="status">Стоимость: {formatCredits(activeQuote.cost_credits)} 💋 {activeQuote.can_run?"":"Недостаточно кредитов"}</p>}
+      <Button type="button" disabled={!ready||activeQuote?.can_run===false} className="h-12 text-base font-semibold" onClick={() => void generate()}>
         {phase === "generating" ? <LoaderCircle className="size-4 animate-spin" /> : null}
-        {phase === "generating" ? "Генерирую…" : `Создать · ${formatCredits(info.price_credits)} 💋 →`}
+        {previewOnly||!launchAllowed?"Запуск закрыт":phase==="generating"?"Проверяю…":activeQuote?"Подтвердить запуск":"Проверить цену"}
       </Button>
 
-      {!ready ? (
+      {previewOnly&&localReady?<p role="status" className="text-center text-xs">Тестовые настройки готовы. Фото не отправлены.</p>:null}
+      {!ready && !previewOnly ? (
         <p className="text-center text-[10px] text-muted-foreground">
           Для запуска нужны референс, ваше фото, рост и вес. Загрузка фото сама генерацию не запускает.
         </p>
@@ -560,15 +548,15 @@ function PinterestServicePortal() {
   }, []);
 
   useEffect(() => {
-    const onOpen = (event: Event) => {
-      const detail = (event as CustomEvent<PinterestServiceEventDetail>).detail || {};
-      if (detail.info) setInfo(detail.info);
-      setError("");
-      setOpen(true);
-      if (!detail.info) void loadInfo();
+    const activate=(detail:PinterestServiceEventDetail)=>{
+      pendingServiceOpen=null;
+      setInfo(detail.info??null);setError("");setOpen(true);
+      if(!detail.info)void loadInfo();
     };
-    window.addEventListener(PINTEREST_SERVICE_EVENT, onOpen);
-    return () => window.removeEventListener(PINTEREST_SERVICE_EVENT, onOpen);
+    const onOpen=(event:Event)=>activate((event as CustomEvent<PinterestServiceEventDetail>).detail||{});
+    window.addEventListener(PINTEREST_SERVICE_EVENT,onOpen);
+    if(pendingServiceOpen)activate(pendingServiceOpen);
+    return ()=>window.removeEventListener(PINTEREST_SERVICE_EVENT,onOpen);
   }, [loadInfo]);
 
   const refreshTask = useCallback(async (task: GenerationTask) => {
@@ -625,7 +613,7 @@ function PinterestServicePortal() {
       <Sheet
         open={open}
         title="Повтори фото с Pinterest"
-        description={info ? `${info.description} · запуск ${formatCredits(info.price_credits)} 💋` : "Отдельный сервис Pinterest AI"}
+        description={info ? info.preview_only ? `${info.description} · тестовый режим` : info.price_credits==null ? info.description : `${info.description} · ${formatCredits(info.price_credits)} 💋` : "Отдельный сервис Pinterest AI"}
         onOpenChange={(nextOpen) => {
           if (!nextOpen && busy) return;
           setOpen(nextOpen);

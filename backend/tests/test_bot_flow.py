@@ -205,7 +205,7 @@ def test_telegram_home_parity_and_admin_authority(env):
     assert 'Доступ ограничен' in send(env,callback('apix:menu:test'))['text']
     more=send(env,callback(choose(payload,'☰ Ещё')))
     assert rows(more)[0][0]['payload']=='section_library'
-    assert rows(more)[1][0]['payload']=='section_settings'
+    assert rows(more)[1][0]['payload']=='apix:menu:settings'
     assert 'Каталог моделей' in [b['text'] for row in rows(send(env,callback(choose(more,'❓ Как пользоваться')))) for b in row]
     pinterest=send(env,callback(choose(payload,'📌 Pinterest')))
     assert 'пока не подключён' in pinterest['text']

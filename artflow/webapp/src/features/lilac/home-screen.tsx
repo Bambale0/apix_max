@@ -19,6 +19,7 @@ interface HomeProps {
   data: BootstrapData;
   drafts: GenerationDraft[];
   testDrafts?:{image?:PreviewDraft;video?:PreviewDraft};
+  onPinterest?:()=>void;
   onNavigate: (tab: AppTab) => void;
   onResume: (tab: AppTab) => void;
   onTask: (task: GenerationTask) => void;
@@ -166,7 +167,7 @@ function WinterTopWorks({ api, en, reducedMotion, onNavigate, onFeedItem }: {
   </section>;
 }
 
-export function LilacHome({ api, data, drafts, testDrafts, onNavigate, onResume, onTask, onFeedItem, winter = false }: HomeProps) {
+export function LilacHome({ api, data, drafts, testDrafts, onPinterest, onNavigate, onResume, onTask, onFeedItem, winter = false }: HomeProps) {
   const photoPreview = safeExternalUrl(data.feed.find(item => item.gen_type === "image")?.preview_url);
   const trendPreview = safeExternalUrl(data.trends.find(item => item.kind === "video")?.preview_url);
   const testMode=data.user.test_model_previews!==undefined;
@@ -220,6 +221,7 @@ export function LilacHome({ api, data, drafts, testDrafts, onNavigate, onResume,
         <span>{title}</span>
       </button>)}
     </nav> : null}
+    {onPinterest&&<button type="button" className="lilac-row" onClick={onPinterest}><span className="lilac-mini-icon"><Sparkles/></span><span><strong>📌 Pinterest</strong><small>Повтори сцену со своей внешностью</small></span><ArrowRight size={18}/></button>}
     {testMode&&testDrafts&&(testDrafts.image||testDrafts.video)&&<section><div className="lilac-section-title"><h2>Продолжить черновик</h2></div>
       {(["image","video"] as const).map(kind=>{
         const draft=testDrafts[kind];if(!draft)return null;
@@ -251,7 +253,7 @@ export function LilacHome({ api, data, drafts, testDrafts, onNavigate, onResume,
   </div>;
 }
 
-export function LilacCreate({ onNavigate, testMode=false }: { onNavigate: (tab: AppTab) => void; testMode?:boolean }) {
+export function LilacCreate({ onNavigate, testMode=false, onPinterest }: { onNavigate: (tab: AppTab) => void; testMode?:boolean;onPinterest?:()=>void }) {
   const featured = tasks.filter(task => task.tab === "photo" || task.tab === "video");
   const tools = [...tasks.filter(task => task.tab !== "photo" && task.tab !== "video"), { tab: "services", title: "Инструменты", text: "Промпт по фото и видео", Icon: WandSparkles }];
   return <div className="lilac-page creation-menu">
@@ -264,6 +266,7 @@ export function LilacCreate({ onNavigate, testMode=false }: { onNavigate: (tab: 
       <span className="creation-tool-icon"><Icon aria-hidden="true" /></span>
       <span className="creation-tool-copy"><strong>{title}</strong><span>{text}</span></span>
     </button>)}</div>
+    {onPinterest&&<button type="button" className="creation-tool apix-focus-ring" onClick={onPinterest}><span className="creation-tool-icon"><Sparkles/></span><span className="creation-tool-copy"><strong>📌 Pinterest</strong><span>Повтори сцену со своей внешностью</span></span></button>}
     <div className="creation-shortcuts">
       <button type="button" className="creation-shortcut apix-focus-ring" onClick={() => onNavigate("trends")}><Sparkles aria-hidden="true" /><span><strong>Повторить готовый пример</strong><small>Выберите образец и добавьте свои материалы</small></span></button>
       <button type="button" className="creation-shortcut apix-focus-ring" onClick={() => onNavigate("models")}><Shapes aria-hidden="true" /><span><strong>Выбрать нейросеть</strong><small>{testMode?"Возможности и тестовые параметры":"Возможности, параметры и текущая стоимость"}</small></span></button>

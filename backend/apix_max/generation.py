@@ -16,6 +16,7 @@ from .wallet import Wallet, validate_key, validate_amount, WalletConflict
 from .media import MediaStore, MediaError, MediaMissing, Output
 from .reference_policy import ReferencePolicy
 from .image_dimensions import minimum_dimensions
+from .private_recipe import is_service_recipe
 
 Kind = Literal['image', 'video', 'music', 'analysis', 'assistant']
 
@@ -251,8 +252,9 @@ class GenerationService:
         # responses exposed. Unknown means held awaiting reconciliation.
         media_ids=(row.result or {}).get('media_ids',[]) if row.status=='done' else []
         urls=['/api/v1/media/'+item for item in media_ids]
-        return {'native_generation':True,'publication_allowed':False,'result_url':urls[0] if urls else None,'result_urls':urls,'id':row.id,'model':row.model_key,'gen_type':row.kind,'prompt':row.payload['prompt'] if row.repeat_source_id is None and row.trend_source_id is None else None,
-                'prompt_hidden':row.repeat_source_id is not None or row.trend_source_id is not None,'source_feed_gen_id':row.repeat_source_id,'curated_trend_id':row.trend_source_id,
+        hidden=row.repeat_source_id is not None or row.trend_source_id is not None or is_service_recipe(row)
+        return {**({'service_id':'pinterest'} if is_service_recipe(row) else {}),'native_generation':True,'publication_allowed':False,'result_url':urls[0] if urls else None,'result_urls':urls,'id':row.id,'model':row.model_key,'gen_type':row.kind,'prompt':None if hidden else row.payload['prompt'],
+                'prompt_hidden':hidden,'source_feed_gen_id':row.repeat_source_id,'curated_trend_id':row.trend_source_id,
                 'status': 'processing' if row.status in ('submitting','unknown') else row.status,
                 'recovery_required':row.status=='unknown','credits_spent':row.cost_minor/100 if row.status=='done' else 0,
                 'cost_minor':row.cost_minor,'result':row.result if row.status=='done' else None,
