@@ -2,7 +2,8 @@
 
 Every action runs in the webhook transaction. Content cards never expose
 private source files, recipe prompts, or credentials. Public media opens by
-an exact signed MAX Mini App hint; no network upload or generation here.
+an exact signed MAX Mini App hint or a scoped native preview claim.
+No network upload or generation here.
 """
 import hashlib
 import re
@@ -14,6 +15,7 @@ from .trends import TrendMissing
 from .generation import GenerationDisabled
 from .library import LibraryError
 from .private_recipe import is_service_recipe
+from .card_preview import attach_marker
 from .db import LibraryPrompt,FeedPublication,GenerationJob,CatalogModel
 from sqlalchemy import select
 
@@ -46,8 +48,8 @@ def nav(prefix,offset,previous,more,*,stride=1):
 
 
 class NativeContent:
-    def __init__(self,username,feed,trends,library):
-        self.username=username;self.feed=feed;self.trends=trends;self.library=library
+    def __init__(self,username,feed,trends,library,*,previews_enabled=False):
+        self.username=username;self.feed=feed;self.trends=trends;self.library=library;self.previews_enabled=previews_enabled
         self.sections=frozenset(name for name,service in [('feed',feed),('trends',trends),('library',library)] if service.enabled)
 
     def start(self,s,user,section):
@@ -90,7 +92,10 @@ class NativeContent:
         if item['repeat_available']:
             actions.append([hint(self.username,'💫 Повторить','remix',item['id'])])
         else:text+='\nПовтор пока недоступен.'
-        return body(text,self._feed_filters()+nav(f'apix:content:feed:{source}',offset,offset>0,len(rows)>1)+actions+([[button('📚 Библиотека промптов','apix:menu:library')]] if self.library.enabled else [])+self._base('feed'),self.username,append_app=False)
+        payload=body(text,self._feed_filters()+nav(f'apix:content:feed:{source}',offset,offset>0,len(rows)>1)+actions+([[button('📚 Библиотека промптов','apix:menu:library')]] if self.library.enabled else [])+self._base('feed'),self.username,append_app=False)
+        match=re.fullmatch(r'/api/v1/feed-media/([a-f0-9-]{36})/0',item['result_url'])
+        if self.previews_enabled and match:return attach_marker(self.feed.store,s,user.id,payload,'feed',match[1])
+        return payload
 
     def trend_folders(self,s,offset):
         if not self.trends.enabled:raise ValueError('Тренды недоступны')
@@ -100,10 +105,10 @@ class NativeContent:
         text='👑 Тренды\n\nВыбери категорию.' if rows else '👑 Тренды\n\nАдминистратор пока не опубликовал ни одного шаблона.'
         return body(text,rows+nav('apix:content:trends',offset,offset>0,found['has_more'],stride=PAGE)+self._base('trends'),self.username,append_app=False)
 
-    def trend_card(self,s,key,category_offset,index):
+    def trend_card(self,s,user,key,category_offset,index):
         if not self.trends.enabled or not re.fullmatch(r'cat-[a-f0-9]{24}',key):raise ValueError('Категория недоступна')
         found=self.trends.category_items_in(s,key,index,1)
-        if not found['items'] and index>0:return self.trend_card(s,key,category_offset,0)
+        if not found['items'] and index>0:return self.trend_card(s,user,key,category_offset,0)
         back=[[button('← Категории',f'apix:content:trends:{category_offset}')]]
         if not found['items']:return body('В этой категории пока нет шаблонов.',back+self._base('trends'),self.username,append_app=False)
         item=found['items'][0]
@@ -113,7 +118,10 @@ class NativeContent:
         if self.trends.generation.enabled:
             rows.append([hint(self.username,'🔥 Повторить шаблон','trend',item['id'])])
         else:text+='\nЗапуск пока недоступен.'
-        return body(text,rows+back+self._base('trends'),self.username,append_app=False)
+        payload=body(text,rows+back+self._base('trends'),self.username,append_app=False)
+        match=re.fullmatch(r'/api/v1/trend-cover/([a-f0-9-]{36})',item.get('preview_url') or '')
+        if self.previews_enabled and match:return attach_marker(self.trends.store,s,user.id,payload,'trend',match[1])
+        return payload
 
     def library_filters(self):
         return [[button(LIBRARY[k],f'apix:content:library:{k}:all:0') for k in ('popular','top')],
@@ -282,7 +290,7 @@ class NativeContent:
                 with s.begin_nested():self.library.react_in(s,user.id,ident,'like')
                 return self.prompt_card(s,user,ident)
             if action=='trends' and len(parts)==4:return self.trend_folders(s,bounded(parts[3]))
-            if action=='folder' and len(parts)==6:return self.trend_card(s,parts[3],bounded(parts[4]),bounded(parts[5]))
+            if action=='folder' and len(parts)==6:return self.trend_card(s,user,parts[3],bounded(parts[4]),bounded(parts[5]))
             if action=='library' and len(parts)==6 and parts[3] in LIBRARY:return self.library_page(s,user,parts[3],parts[4],bounded(parts[5]))
             if action=='collections' and len(parts)==4:return self.collections(s,user,bounded(parts[3]))
             if action=='tag' and len(parts)==5:

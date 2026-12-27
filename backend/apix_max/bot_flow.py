@@ -470,7 +470,11 @@ class BotFlow:
                 content+='\nДоставка в MAX: '+label
                 if state=='blocked':rows.insert(0,[button('Повторить подготовку','apix:deliver:'+raw)])
             elif row.status=='done':rows.insert(0,[button('Получить в MAX','apix:deliver:'+raw)])
-        return body(content,rows,self.username)
+        payload=body(content,rows,self.username)
+        if self.content and self.content.previews_enabled and not self.delivery_enabled and row.status=='done' and row.kind in ('image','video'):
+            from .card_preview import attach_marker
+            return attach_marker(self.store,s,user.id,payload,'own',row.id)
+        return payload
     def _pay_amount(self,q):
         return f"{balance(q['credits_minor'])} · {q['price_rub_minor']//100}.{q['price_rub_minor']%100:02d} ₽"+(" · Т-Банк" if q.get("provider")=="tbank" else " · Lava.TOP")
 

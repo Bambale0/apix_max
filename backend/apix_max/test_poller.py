@@ -16,6 +16,8 @@ from .app import Settings
 from .bot import parse_command
 from .db import Store
 from .worker import MAX_API, drain_once
+from .card_preview import UPLOAD_HOSTS
+from .max_results import MaxResultTransport
 
 TYPES = 'bot_started,message_created,message_callback'
 LIMIT = 30
@@ -89,13 +91,14 @@ def bounded_json(client, method, url, *, limit, **kwargs):
 class TestPoller:
     __test__ = False
 
-    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API):
+    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False):
         if local_api not in (LOCAL_API, 'http://127.0.0.1:8000'):
             raise ValueError('Local webhook must use the dedicated service or loopback')
         self.settings, self.store, self.client, self.cursor = settings, store, client, cursor
         self.local_api = local_api
         self.auth = {'Authorization': settings.bot_token}
         self.marker = read_marker(cursor)
+        self.card_preview_transport = MaxResultTransport(client,settings.bot_token,upload_hosts=UPLOAD_HOSTS,enabled=True) if card_previews else None
 
     def ready(self):
         info = bounded_json(self.client, 'GET', MAX_API+'/me', limit=65536, headers=self.auth)
@@ -142,7 +145,7 @@ class TestPoller:
         persist_marker(self.cursor, next_marker)
         self.marker = next_marker
         for _ in range(40):
-            state = drain_once(self.store, self.client, token=self.settings.bot_token, enabled=True)
+            state = drain_once(self.store, self.client, token=self.settings.bot_token, enabled=True,preview_transport=self.card_preview_transport)
             if state == 'idle':
                 break
             if state in ('rate_limited', 'busy'):
@@ -164,8 +167,10 @@ def main():
     if not cursor.is_absolute() or not cursor.parent.is_dir():
         raise ValueError('Dedicated persistent cursor directory required')
     with exclusive_cursor(cursor), httpx.Client(timeout=httpx.Timeout(40, connect=5), follow_redirects=False, trust_env=False, verify=os.environ.get('SSL_CERT_FILE') or True) as client:
-        poller = TestPoller(settings, Store(settings.database_url), client, cursor,
-                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API))
+        from .model_policy import NeironychOnly
+        store=Store(settings.database_url);store.model_policy=NeironychOnly()
+        poller = TestPoller(settings, store, client, cursor,
+                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True)
         last_check = None
         while True:
             try:
