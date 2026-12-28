@@ -175,7 +175,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         password=os.environ.get("MAX_PAYMENT_TBANK_WEBHOOK_PASSWORD", ""),
         enabled=os.environ.get("MAX_PAYMENT_TBANK_WEBHOOK_ENABLED") == "1")
 
-    @app.post("/api/max-payments/tbank/events")
+    @app.post("/api/v1/max-payments/tbank/events")
     async def tbank_events(request: Request):
         if not tbank_callback.enabled:
             raise HTTPException(404, "Not found")

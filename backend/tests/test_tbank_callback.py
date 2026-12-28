@@ -8,7 +8,7 @@ from apix_max.wallet import Wallet
 from test_foundation import TOKEN, SECRET
 from test_tbank import env, TERMINAL, PASSWORD, CONTEXT, HOSTS, raw
 
-PATH = '/api/max-payments/tbank/events'
+PATH = '/api/v1/max-payments/tbank/events'
 
 
 def signed(payload):
@@ -79,12 +79,12 @@ def test_duplicate_out_of_order_and_refund_are_only_reconciliation_hints(env, mo
         if req.url.path == '/v2/Init':
             import json
             body = json.loads(req.content)
-            assert body['NotificationURL'] == 'https://max.example.test/api/max-payments/tbank/events'
+            assert body['NotificationURL'] == 'https://max.example.test/api/v1/max-payments/tbank/events'
             assert body['Token'] == make_token(body, PASSWORD)
             return httpx.Response(200, json={**raw(invoice_id, status='NEW'), 'PaymentURL':'https://checkout.example.test/pay'})
         return httpx.Response(200, json=raw(invoice_id))
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-        adapter = TbankAdapter(client, terminal_key=TERMINAL, password=PASSWORD, merchant_ref='mock-bank', context=CONTEXT, checkout_hosts=HOSTS, enabled=True, notification_url='https://max.example.test/api/max-payments/tbank/events')
+        adapter = TbankAdapter(client, terminal_key=TERMINAL, password=PASSWORD, merchant_ref='mock-bank', context=CONTEXT, checkout_hosts=HOSTS, enabled=True, notification_url='https://max.example.test/api/v1/max-payments/tbank/events')
         assert bank.create_once(adapter) == 'awaiting_payment'
         with TestClient(app(store, monkeypatch)) as web:
             event = signed(raw(invoice_id))

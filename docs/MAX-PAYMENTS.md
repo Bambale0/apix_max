@@ -179,7 +179,7 @@ until exact authoritative evidence is available.
 ## T-Bank HTTP notification callback (MAX only)
 
 Configure the dedicated MAX terminal's **NotificationURL** to
-`https://max.apixbotai.com/api/max-payments/tbank/events` **after the route is deployed and configured**.
+`https://max.apixbotai.com/api/v1/max-payments/tbank/events` **after the route is deployed and configured**.
 Do not use the Telegram merchant callback. The [official notification contract](https://developer.tbank.ru/eacq/intro/developer/notification)
 requires a signed JSON POST and exact `200 OK` (body `OK`). The API verifies
 SHA-256 of sorted scalar root parameters with the terminal password, rejects
