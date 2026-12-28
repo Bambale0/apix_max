@@ -22,7 +22,7 @@ class TbankAdapter:
         self.client=client;self.terminal_key=terminal_key;self.password=password;self.merchant_ref=merchant_ref
         self.hosts=frozenset(checkout_hosts);self.context=context;self.bearer=bearer
         self.notification_url=checkout_url(notification_url) if notification_url else None
-        if self.notification_url and (urlsplit(self.notification_url).path!="/api/max-payments/tbank/events" or urlsplit(self.notification_url).query):
+        if self.notification_url and (urlsplit(self.notification_url).path!="/api/v1/max-payments/tbank/events" or urlsplit(self.notification_url).query):
             self.notification_url=None
         self.enabled=bool(enabled and password and merchant_ref and self.hosts and context_valid(context)
             and terminal_hash(terminal_key)==context["terminal_hash"] and (not notification_url or self.notification_url))
