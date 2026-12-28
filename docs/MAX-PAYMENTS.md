@@ -175,3 +175,27 @@ No server configuration, live request, webhook registration or refund performed.
 The inbox and separate reconciliation worker all require explicit review and
 enable flags; default off. Partial and dispute final accounting remain blocked
 until exact authoritative evidence is available.
+
+## T-Bank HTTP notification callback (MAX only)
+
+Configure the dedicated MAX terminal's **NotificationURL** to
+`https://max.apixbotai.com/api/max-payments/tbank/events` **after the route is deployed and configured**.
+Do not use the Telegram merchant callback. The [official notification contract](https://developer.tbank.ru/eacq/intro/developer/notification)
+requires a signed JSON POST and exact `200 OK` (body `OK`). The API verifies
+SHA-256 of sorted scalar root parameters with the terminal password, rejects
+duplicate JSON keys, mismatched terminal/order/payment/amount/currency, and
+bounds the body. `MAX_PAYMENT_TBANK_WEBHOOK_ENABLED=1` plus reviewed worker
+configuration and `MAX_PAYMENT_TBANK_WEBHOOK_PASSWORD` (same terminal password,
+API-side verification secret) permit the endpoint. Disabled by default; no
+bearer or account access is needed in the web process. Never log/store the raw
+body or card data. Migration 0033 stores only invoice/status/digest/timestamp.
+Repeated status deliveries return `OK` without resetting worker backoff.
+A matching callback accelerates a scheduled read of the order or payment;
+only exact authenticated GetState authorizes a credit/refund. No callback
+adopts PaymentId, posts a payment, changes credits, or bypasses fiscal gates.
+The separately scheduled T-Bank payment and refund workers must run when
+payments/refunds are activated; webhook alone does not credit. Optional
+`MAX_PAYMENT_TBANK_NOTIFICATION_URL` on the worker explicitly sets the same
+HTTPS callback URI in Init (otherwise uses the bank's terminal setting).
+Dedicated preprod can configure callback verification independently of disabled
+payment admission. No real payment or bank terminal setup was performed.

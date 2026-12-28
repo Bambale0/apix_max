@@ -22,6 +22,7 @@ from .payments import PaymentService, PaymentHub, PaymentQuote, PaymentSubmit, P
 from .payment_admin import PaymentAdmin, PaymentConfig, PaymentDenied
 from .payment_runtime import PaymentRuntime, TbankRuntime
 from .lava_refunds import LavaRefundInbox,NoticeError,MAX_BODY
+from .tbank_callback import TbankCallbackInbox, CallbackError, MAX_BODY as TBANK_MAX_BODY
 from .referrals import ReferralService, PolicyChange, ReferralDenied, ReferralConflict, ReferralError
 from .feed_rewards import FeedRewardService,RewardPolicyChange
 from .referral_risk import ReferralRiskService,RiskPolicyChange,RiskReview
@@ -68,7 +69,7 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False, pinterest_enabled:bool=False, pinterest_private_recipe:str|None=None, native_card_previews_enabled:bool=False, preview_reference_hosts:tuple=(), preprod_context=None) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, tbank_callback_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False, pinterest_enabled:bool=False, pinterest_private_recipe:str|None=None, native_card_previews_enabled:bool=False, preview_reference_hosts:tuple=(), preprod_context=None) -> FastAPI:
     if native_card_previews_enabled and (not bot_flows_enabled or settings is None or store is None or store.engine.dialect.name!="sqlite"):
         raise ValueError("Native card previews require an explicit isolated MAX runtime")
     if pinterest_enabled and (not generation_enabled or not synthetic_model_catalog or settings is None or store is None or store.engine.dialect.name!="sqlite"):
@@ -169,6 +170,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
                 request.headers.get("Lava-Event-Id",""),request.headers.get("Lava-Event-Type",""))
         except NoticeError:raise HTTPException(400,"Unverified event") from None
         return Response(status_code=204)
+
+    tbank_callback = TbankCallbackInbox(store, runtime=tbank_callback_runtime or tbank_runtime,
+        password=os.environ.get("MAX_PAYMENT_TBANK_WEBHOOK_PASSWORD", ""),
+        enabled=os.environ.get("MAX_PAYMENT_TBANK_WEBHOOK_ENABLED") == "1")
+
+    @app.post("/api/max-payments/tbank/events")
+    async def tbank_events(request: Request):
+        if not tbank_callback.enabled:
+            raise HTTPException(404, "Not found")
+        body = bytearray()
+        async for part in request.stream():
+            body.extend(part)
+            if len(body) > TBANK_MAX_BODY:
+                raise HTTPException(413, "Request too large")
+        try:
+            await run_in_threadpool(tbank_callback.receive, bytes(body))
+        except CallbackError:
+            raise HTTPException(400, "Unverified event") from None
+        return Response(content="OK", media_type="text/plain", status_code=200)
 
     @app.middleware("http")
     async def no_cache(request: Request, call_next):

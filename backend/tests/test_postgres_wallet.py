@@ -828,3 +828,38 @@ def test_pg_funding_shadow_read_only_snapshot_paid_vs_manual(monkeypatch):
     assert svc._settle(funded,'submitting',ProviderOutcome('done',media=(Output(b'synthetic','private.png','image/png'),)))
     assert audit.audit(admin,funded)['forward_evidence']=='captured_candidate_only'
     store.engine.dispose()
+
+
+@pytest.mark.skipif(not URL, reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_tbank_concurrent_callback_deduplicates_before_any_credit(monkeypatch):
+    import json
+    from sqlalchemy import select, func
+    from apix_max.db import PaymentInvoice, TbankCallbackNotice
+    from apix_max.payment_runtime import TbankRuntime
+    from apix_max.tbank_callback import TbankCallbackInbox
+    from test_tbank import setup_tbank, raw, CONTEXT, HOSTS, PASSWORD
+    from test_tbank_callback import signed
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path == '/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL', URL)
+    cfg = Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    cfg.set_main_option('script_location', str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(cfg, 'head')
+    store = Store(URL)
+    try:
+        hub, bank, uid, _, request = setup_tbank(store, 'callback-'+uuid.uuid4().hex)
+        invoice_id = hub.submit(uid, request)['id']
+        external = str(uuid.uuid4().int % (10**18) + 1)
+        with store.transaction() as s:
+            row = s.get(PaymentInvoice, invoice_id)
+            row.status = 'awaiting_payment'; row.external_id = external
+        runtime = TbankRuntime('mock-bank', HOSTS, CONTEXT, True, False, False, False)
+        inbox = TbankCallbackInbox(store, runtime=runtime, password=PASSWORD, enabled=True)
+        body = json.dumps(signed(raw(invoice_id, payment=external))).encode()
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(lambda _: inbox.receive(body), range(8)))
+        with store.transaction() as s:
+            assert s.scalar(select(func.count()).select_from(TbankCallbackNotice).where(TbankCallbackNotice.invoice_id==invoice_id)) == 1
+            assert s.get(PaymentInvoice, invoice_id).status == 'awaiting_payment'
+        assert Wallet(store).balance(uid) == 0
+    finally:
+        store.engine.dispose()

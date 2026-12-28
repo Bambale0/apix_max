@@ -298,6 +298,14 @@ class PaymentInvoice(Base):
     refund_review: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
 
+class TbankCallbackNotice(Base):
+    __tablename__ = "max_tbank_callback_notices"
+    invoice_id: Mapped[str] = mapped_column(ForeignKey("max_payment_invoices.id"), primary_key=True)
+    status: Mapped[str] = mapped_column(String(32), primary_key=True)
+    evidence_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class PaymentRefundEvent(Base):
     __tablename__="max_payment_refund_events"
     __table_args__=(UniqueConstraint("invoice_id","cumulative_minor",name="uq_max_refund_cumulative"),

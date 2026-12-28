@@ -24,7 +24,8 @@ def main():
     password=os.environ.get("MAX_PAYMENT_TBANK_PASSWORD","")
     with httpx.Client(timeout=httpx.Timeout(10,connect=3),follow_redirects=False,trust_env=False) as client:
         adapter=TbankAdapter(client,terminal_key=terminal,password=password,merchant_ref=config.merchant_ref,
-            context=config.context,checkout_hosts=config.checkout_hosts,enabled=True,bearer=os.environ.get("MAX_PAYMENT_TBANK_BEARER_TOKEN"))
+            context=config.context,checkout_hosts=config.checkout_hosts,enabled=True,bearer=os.environ.get("MAX_PAYMENT_TBANK_BEARER_TOKEN"),
+            notification_url=os.environ.get("MAX_PAYMENT_TBANK_NOTIFICATION_URL") or None)
         if not adapter.enabled:
             print("MAX T-Bank credential or terminal binding unavailable")
             return

@@ -22,6 +22,7 @@ def app():
                           library_enabled=True,trends_enabled=True,publication_enabled=True,repeat_enabled=True,
                           user_admin_enabled=True,operations_admin_enabled=True,finance_admin_enabled=True,manual_credit_test_enabled=True,
                           payments_enabled=False,payment_admin_enabled=False,tbank_runtime=TbankRuntime.from_env({}),
+                          tbank_callback_runtime=TbankRuntime.from_env(os.environ),
                           referrals_enabled=False,referral_commissions_enabled=False,referral_admin_enabled=False,
                           referral_risk_enabled=False,referral_risk_review_enabled=False,referral_review_enabled=False,
                           lava_refund_inbox=LavaRefundInbox(store,merchant_ref=None,secret="",enabled=False))

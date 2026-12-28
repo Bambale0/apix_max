@@ -2,6 +2,7 @@
 import hashlib
 import json
 import httpx
+from urllib.parse import urlsplit
 from .payment_runtime import checkout_url
 from .tbank_contract import context_valid,terminal_hash,payment_id,order_id,identity,amount_matches
 
@@ -17,11 +18,14 @@ def make_token(payload,password):
 
 class TbankAdapter:
     provider="tbank"
-    def __init__(self,client,*,terminal_key,password,merchant_ref,context,checkout_hosts=(),enabled=False,bearer=None):
+    def __init__(self,client,*,terminal_key,password,merchant_ref,context,checkout_hosts=(),enabled=False,bearer=None,notification_url=None):
         self.client=client;self.terminal_key=terminal_key;self.password=password;self.merchant_ref=merchant_ref
         self.hosts=frozenset(checkout_hosts);self.context=context;self.bearer=bearer
+        self.notification_url=checkout_url(notification_url) if notification_url else None
+        if self.notification_url and (urlsplit(self.notification_url).path!="/api/max-payments/tbank/events" or urlsplit(self.notification_url).query):
+            self.notification_url=None
         self.enabled=bool(enabled and password and merchant_ref and self.hosts and context_valid(context)
-            and terminal_hash(terminal_key)==context["terminal_hash"])
+            and terminal_hash(terminal_key)==context["terminal_hash"] and (not notification_url or self.notification_url))
 
     def _request(self,path,body):
         if not self.enabled:return None
@@ -51,6 +55,7 @@ class TbankAdapter:
         body={"Amount":row.price_rub_minor,"OrderId":order_id(row),"PayType":"O","Language":"ru",
             "Description":row.product_name,"Receipt":{"Email":row.email,
             "Taxation":context["taxation"],"Items":[item],"Payments":{"Electronic":row.price_rub_minor}}}
+        if self.notification_url:body["NotificationURL"]=self.notification_url
         result=self._request("/v2/Init",body)
         if not result:return None,None
         external=payment_id(result.get("PaymentId"))
