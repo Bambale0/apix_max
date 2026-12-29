@@ -117,3 +117,42 @@ def test_native_admin_owner_self_credit_idempotent(env):
     assert 'учтено' in send(bot,callback(confirm))['text']
     assert Wallet(store).balance(uid)==10000
     assert 'Панель администратора' in send(bot,message('/admin'))['text']
+
+
+def test_preprod_bank_requires_explicit_opt_in_and_verified_owner(env, monkeypatch):
+    from apix_max import test_runtime, preprod_runtime
+    from apix_max.db import CreditPlan, PaymentBinding
+    from apix_max.tbank_contract import terminal_hash
+    store, uid, _, ctx = env
+    with store.transaction() as s:
+        plan = s.scalar(select(CreditPlan).order_by(CreditPlan.position))
+        plan.enabled = True
+        s.add(PaymentBinding(plan_key=plan.key, provider="tbank", merchant_ref="synthetic-bank",
+                             offer_id=str(uuid4()), product_name="Synthetic service",
+                             offer_name="Synthetic offer", enabled=True))
+    monkeypatch.setattr(preprod_runtime, "configuration", lambda local_store, environ: ctx)
+    for k, v in {
+        "APIX_MAX_DATABASE_URL": str(store.engine.url), "MAX_BOT_TOKEN": TOKEN,
+        "MAX_BOT_USERNAME": "test_max_bot", "MAX_WEBHOOK_SECRET": SECRET,
+        "MAX_DEDICATED_TEST_RUNTIME": "1", "MAX_DEDICATED_PREPROD": "1",
+        "MAX_PAYMENT_TBANK_MERCHANT_REF": "synthetic-bank",
+        "MAX_PAYMENT_TBANK_CHECKOUT_HOSTS": "checkout.example.test",
+        "MAX_PAYMENT_TBANK_TERMINAL_HASH": terminal_hash("synthetic"),
+        "MAX_PAYMENT_TBANK_TAXATION": "usn_income", "MAX_PAYMENT_TBANK_TAX": "none",
+        "MAX_PAYMENT_TBANK_PAYMENT_OBJECT": "service", "MAX_PAYMENT_TBANK_PAYMENT_METHOD": "full_payment",
+        "MAX_PAYMENT_TBANK_FFD": "1.05", "MAX_PAYMENT_TBANK_REVIEWED": "1",
+        "MAX_PAYMENT_TBANK_FISCAL_REVIEWED": "1", "MAX_PAYMENT_TBANK_WORKER_ENABLED": "1",
+        "MAX_PAYMENT_TBANK_CREATE_ENABLED": "1", "MAX_PAYMENT_TBANK_ADMISSION_ENABLED": "1",
+    }.items():
+        monkeypatch.setenv(k,v)
+    monkeypatch.delenv("MAX_DEDICATED_PREPROD_TBANK", raising=False)
+    with TestClient(test_runtime.app()) as client:
+        assert client.get("/api/v1/payment-methods",headers=auth(1)).json() == []
+    monkeypatch.setenv("MAX_DEDICATED_PREPROD_TBANK","1")
+    with TestClient(test_runtime.app()) as client:
+        assert client.get("/api/v1/payment-methods",headers=auth(1)).json() == ["tbank"]
+        assert client.get("/api/v1/payment-methods",headers=auth(2)).status_code == 403
+        assert client.get("/api/v1/capabilities",headers=auth(1)).json()["payments"] is True
+    monkeypatch.setenv("MAX_PAYMENT_TBANK_ADMISSION_ENABLED","0")
+    with TestClient(test_runtime.app()) as client:
+        assert client.get("/api/v1/payment-methods",headers=auth(1)).json() == []

@@ -1,4 +1,4 @@
-"""Opt-in standalone test web runtime; never activates paid admission."""
+"""Opt-in standalone MAX test runtime; merchant admission requires explicit reviewed preproduction configuration."""
 import os
 from .app import Settings, create_app
 from .lava_refunds import LavaRefundInbox
@@ -17,12 +17,14 @@ def app():
     if os.environ.get("MAX_DEDICATED_PREPROD")=="1":
         from .preprod_runtime import configuration
         ctx=configuration(store,os.environ)
+        bank = TbankRuntime.from_env(os.environ)
+        admission_bank = bank if os.environ.get("MAX_DEDICATED_PREPROD_TBANK") == "1" else TbankRuntime.from_env({})
         return create_app(settings,store,generation_enabled=True,bot_flows_enabled=True,bot_media_enabled=True,bot_delivery_enabled=True,
                           preview_reference_hosts=download_hosts(),preprod_context=ctx,native_card_previews_enabled=True,
                           library_enabled=True,trends_enabled=True,publication_enabled=True,repeat_enabled=True,
                           user_admin_enabled=True,operations_admin_enabled=True,finance_admin_enabled=True,manual_credit_test_enabled=True,
-                          payments_enabled=False,payment_admin_enabled=False,tbank_runtime=TbankRuntime.from_env({}),
-                          tbank_callback_runtime=TbankRuntime.from_env(os.environ),
+                          payments_enabled=False,payment_admin_enabled=False,tbank_runtime=admission_bank,
+                          tbank_callback_runtime=bank,
                           referrals_enabled=False,referral_commissions_enabled=False,referral_admin_enabled=False,
                           referral_risk_enabled=False,referral_risk_review_enabled=False,referral_review_enabled=False,
                           lava_refund_inbox=LavaRefundInbox(store,merchant_ref=None,secret="",enabled=False))
