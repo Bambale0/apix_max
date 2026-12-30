@@ -2,25 +2,29 @@
 from .model_registry import load_candidates
 from .generation import VerifiedModel
 from .neironych import Route
-from .happywan_billing import REFERENCE_TOTAL_VERSION, REFERENCE_LIMITS, REFERENCE_TOTAL_BYTES
+from .happywan_billing import REFERENCE_TOTAL_VERSION, REFERENCE_LIMITS, REFERENCE_TOTAL_BYTES, EDIT_VERSION
 
 HAPPYWAN_RATIOS=('9:16','adaptive','1:1','16:9','4:3','3:4','21:9')
 
-def happywan_candidate(*,legacy=False,expanded=False):
+def happywan_candidate(*,legacy=False,expanded=False,edit=False):
+    if edit and not expanded:raise ValueError("Edit requires expanded HappyWan contract")
     if legacy and expanded:raise ValueError("Conflicting HappyWan route versions")
     base=next(r for r in load_candidates() if r['key']=='happywan')
-    version=REFERENCE_TOTAL_VERSION if expanded else 'sdk-d27b658-omni-v1:happywan' if legacy else 'sdk-d27b658-omni-v2:happywan-ratios'
+    version=EDIT_VERSION if edit else REFERENCE_TOTAL_VERSION if expanded else 'sdk-d27b658-omni-v1:happywan' if legacy else 'sdk-d27b658-omni-v2:happywan-ratios'
     # Documented same-rate video-reference seconds; fractional durations measured
     # server-side, credits rounded to the smallest ledger unit. Actual confirmed
     # usage must be verified within the immutable admitted cap or settlement stays unconfirmed.
     generation=VerifiedModel.model_validate({**base['generation'],'provider_route_version':version,
-        'modes':['text','image','video','audio'],'max_refs':70 if expanded else 50,'reference_kinds':['image','video','audio'],
+        'modes':['text','image','video','audio']+(['edit'] if edit else []),'max_refs':70 if expanded else 50,'reference_kinds':['image','video','audio'],
         'reference_limits':REFERENCE_LIMITS,'max_reference_bytes':REFERENCE_TOTAL_BYTES,
         'pricing':'per_second_with_video_refs','generate_audio_option':True,
-        'aspect_ratio':list(base['generation']['aspect_ratio'] if legacy else HAPPYWAN_RATIOS)})
+        'aspect_ratio':list(base['generation']['aspect_ratio'] if legacy else HAPPYWAN_RATIOS),
+        **({'aspect_ratio_modes':['text','image','video','audio']} if edit else {})})
     route=Route('happywan','video','video',('duration','resolution','aspect_ratio'),version=version,
         omni_refs=True,require_billed_duration=True,generate_audio_option=True,
-        video_ratios=() if legacy else HAPPYWAN_RATIOS)
+        video_ratios=() if legacy else HAPPYWAN_RATIOS,
+        allowed_modes=('text','image','video','audio','edit') if edit else (),
+        video_durations=tuple(range(2,46)) if edit else (),video_resolutions=('480p','720p','1080p') if edit else ())
     return generation,route
 
 def seedance25_transport_candidate():

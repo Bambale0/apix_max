@@ -101,7 +101,7 @@ export function HappyWanMaterials({value, nativeModel, prompt, busy, onBusyChang
         })}>
           <option value="text">Быстро · по описанию</option>
           <option value="reference" disabled={Boolean(nativeModel&&!nativeModel.native_omni)}>PRO · с референсами</option>
-          <option value="edit" disabled={Boolean(nativeModel)}>PRO · редактирование видео{nativeModel ? " (пока недоступно)" : ""}</option>
+          <option value="edit" disabled={Boolean(nativeModel&&!nativeModel.modes.includes("edit"))}>PRO · редактирование видео{nativeModel&&!nativeModel.modes.includes("edit") ? " (пока недоступно)" : ""}</option>
         </Select>
       </label>
       <label className="grid gap-1 text-xs">Разрешение
@@ -136,7 +136,7 @@ export function HappyWanMaterials({value, nativeModel, prompt, busy, onBusyChang
             ...value, aspect_ratio: event.target.value as HappyWanOptions["aspect_ratio"],
           })}>{!ratios.includes(value.aspect_ratio) ? <option value={value.aspect_ratio} disabled>Выберите формат</option>:null}{ratios.map(item => <option key={item} value={item}>{item === "adaptive" ? "Авто" : item}</option>)}</Select>
         </label>
-      </div> : <p className="text-xs text-muted-foreground">Формат и длительность результата задаёт первое видео.</p>}
+      </div> : <p className="text-xs text-muted-foreground">Формат и длительность результата задаёт первое видео. Нужен видеореференс; резерв до 45 секунд результата плюс исходные видео. Неиспользованный остаток вернётся.</p>}
       <label className="flex items-center gap-2 text-xs">
         <input type="checkbox" checked={value.generate_audio} onChange={event =>
           onChange({ ...value, generate_audio: event.target.checked })}/> Видео со звуком

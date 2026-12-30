@@ -248,3 +248,43 @@ def test_happywan_v3_accepts_70_ordered_owner_refs_but_preserves_all_bounds(tmp_
         assert [x['type'] for x in tickets]==kinds
         for kind,field in [('image','reference_images'),('video','reference_videos'),('audio','reference_audios')]:
             assert [x['url'] for x in posts[0][field]]==[f'https://media.example.test/ref/{i+1}?signed=synthetic' for i,k in enumerate(kinds) if k==kind]
+
+def test_happywan_v4_edit_reserves_cap_then_settles_exact_provider_usage(tmp_path,local):
+    store,media,svc,w,uid,_,_=local
+    w.credit(uid,'edit-synthetic',50000)
+    mid=media.create_reference(uid,Output(clip_bytes(tmp_path),'movie.mp4','video/mp4'))['id']
+    from apix_max.db import MediaObject
+    with store.transaction() as s:s.get(MediaObject,mid).duration_us=2_253_001
+    p=GenerationInput(model='happywan',prompt='Edit @Video 1',mode='edit',resolution='720p',
+        reference_ids=[mid],generate_audio=False)
+    with pytest.raises(GenerationError):svc.quote(uid,'video',p)
+    spec,route=happywan_candidate(expanded=True,edit=True)
+    with store.transaction() as s:
+        row=s.get(CatalogModel,'happywan');row.contract={**row.contract,'generation':spec.model_dump()}
+    q=svc.quote(uid,'video',p);assert (q.billable_duration_us,q.cost_minor)==(47_260_000,18904)
+    for invalid in [p.model_copy(update={'duration':5}),p.model_copy(update={'aspect_ratio':'9:16'}),p.model_copy(update={'reference_ids':[]})]:
+        with pytest.raises(GenerationError):svc.quote(uid,'video',invalid)
+    job=svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key='edit',quote_revision=q.revision,quoted_minor=q.cost_minor))
+    assert w.balance(uid)==41096
+    posts=[];task=str(uuid4());usage=['47.27']
+    def provider(req):
+        if req.url.path=='/v1/media/uploads':return httpx.Response(200,json=make_ticket(1))
+        if req.url.path=='/v1/videos/generations':
+            body=json.loads(req.content);posts.append(body)
+            assert body['omni_reference_task_type']=='edit' and 'duration' not in body and 'aspect_ratio' not in body
+            assert body['generate_audio'] is False
+            return httpx.Response(202,json={'request_id':task})
+        if req.url.path.startswith('/api/v1/generations/by-client-request-id/'):
+            return httpx.Response(200,json={'id':task,'client_request_id':req.url.path.rsplit('/',1)[1],'model_slug':'happywan','status':'done'})
+        if req.url.path.endswith('/content'):return httpx.Response(200,content=RESULT)
+        return httpx.Response(200,json={'request_id':task,'status':'done','usage':{'billed_seconds':usage[0]}})
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client,httpx.Client(transport=httpx.MockTransport(lambda req:httpx.Response(200))) as storage:
+        adapter=NeironychAdapter(client,KEY,{'happywan':route},media,enabled=True,upload_transport=UploadTicketTransport(storage,{'upload.example.test','media.example.test'}))
+        assert svc.run_once(adapter)
+        assert svc.poll_once(adapter,now=datetime.now(timezone.utc)+timedelta(seconds=15))
+        assert svc.get(uid,job['id'])['recovery_required'] and w.balance(uid)==41096
+        assert svc.reconcile_unknown_once(adapter,now=datetime.now(timezone.utc)+timedelta(seconds=30))
+        usage[0]='7.25'
+        assert svc.poll_once(adapter,now=datetime.now(timezone.utc)+timedelta(seconds=45))
+        assert svc.get(uid,job['id'])['status']=='done' and svc.get(uid,job['id'])['cost_minor']==2900
+        assert w.balance(uid)==57100 and len(posts)==1

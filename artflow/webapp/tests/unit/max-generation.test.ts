@@ -260,3 +260,23 @@ test("native HappyWan v3 retains all 70 ordered private references; v2 and per-k
  assert.throws(()=>nativeHappyWanInput(options,prompt,{...model,max_refs:50},"https://app.example"));
  assert.throws(()=>nativeHappyWanInput({...options,audio_urls:[...options.audio_urls,refs[0]]},prompt,model,"https://app.example"));
 });
+
+test("HappyWan v4 edit inherits source duration and ratio, confirms a bounded reserve and restores own recipe",async()=>{
+ const {nativeHappyWanInput,nativeHappyWanDefaults,nativeVideoDisplayQuote}=await import("../../src/lib/max-generation.ts");
+ const {ownRecipeDraft}=await import("../../src/lib/own-recipe.ts");
+ const model={key:"happywan",display_name:"HappyWan",credits:1,native_generation:true,native_omni:true,generate_audio_option:true,
+  modes:["text","image","video","audio","edit"],aspect_ratios:["9:16","16:9"],resolution_options:["720p"],duration_options:[5],max_refs:70,
+  reference_limits:{image:50,video:10,audio:10}};
+ const url="/api/v1/media/"+key;
+ const options={...nativeHappyWanDefaults(model),scenario:"edit",video_urls:[url],generate_audio:false};
+ const result=nativeHappyWanInput(options,"Edit @Video 1",model,"https://app.example");
+ assert.deepEqual(result,{model:"happywan",mode:"edit",prompt:"Edit @Video 1",count:1,resolution:"720p",generate_audio:false,reference_ids:[key]});
+ const display=nativeVideoDisplayQuote(result,{...quote,billable_duration_us:47_250_000},model);
+ assert.equal(display.is_reserve,true);assert.equal(display.output_seconds,null);assert.equal(display.reference_seconds,2.25);assert.equal(display.billable_seconds,47.25);
+ assert.throws(()=>nativeHappyWanInput({...options,video_urls:[]},"Edit",model,"https://app.example"));
+ assert.throws(()=>nativeHappyWanInput(options,"Edit",{...model,modes:["text","video"]},"https://app.example"));
+ assert.throws(()=>nativeVideoDisplayQuote(result,{...quote,billable_duration_us:90_010_000},model));
+ const base={kind:"video",model:"",prompt:"",promptId:null,mode:"text",referenceUrls:[],videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seed:null,grokMode:"normal",wanAudio:true,wanNsfwChecker:true,taskCount:1,duration:5,aspectRatio:"16:9",resolution:"720p",quality:"basic",count:1} as import("../../src/lib/types.ts").GenerationDraft;
+ const recipe={job_id:1,kind:"video",model:"happywan",prompt:"Edit @Video 1",mode:"edit",count:1,duration:null,aspect_ratio:null,quality:null,resolution:"720p",generate_audio:false,references:[{url,kind:"video"}]} as import("../../src/lib/own-recipe.ts").OwnRecipe;
+ assert.deepEqual(nativeHappyWanInput(ownRecipeDraft(recipe,base,model,"https://app.example").happywan,recipe.prompt,model,"https://app.example"),result);
+});

@@ -2,7 +2,7 @@ import {emptyTypedRefs,typedReferenceIssue} from "./typed-video-references.ts";
 import type { GenerationDraft, GenerationTask, ModelInfo } from "./types";
 import { decodeHappyWan, defaultHappyWan, happyWanPromptTooLong, type HappyWanOptions } from "./happywan.ts";
 
-export type NativeInput = { model:string; prompt:string; mode:"text"|"image"|"video"|"audio"; count:number;
+export type NativeInput = { model:string; prompt:string; mode:"text"|"image"|"video"|"audio"|"edit"; count:number;
   duration?:number; aspect_ratio?:string; quality?:string; resolution?:string; generate_audio?:boolean; reference_ids:string[]; conversation?:{role:"user"|"assistant";content:string}[] };
 export type NativeQuote = { quote_revision:number; cost_minor:number; cost_credits:number; balance_credits:number; can_run:boolean; billable_duration_us?:number|null };
 export type NativeKind = "image" | "video" | "assistant" | "analysis";
@@ -27,24 +27,31 @@ export function nativeHappyWanInput(raw:unknown,prompt:string,model:ModelInfo,or
     throw new Error("Расширенный HappyWan пока не подключён к MAX.");
   const value=decodeHappyWan(raw);
   if(!value)throw new Error("Проверьте параметры HappyWan.");
-  if(value.scenario==="edit")throw new Error("Редактирование видео пока недоступно в MAX. Материалы сохранены.");
+  const edit=value.scenario==="edit";
+  if(edit&&!model.modes.includes("edit"))throw new Error("Редактирование видео пока недоступно в MAX. Материалы сохранены.");
+  if(edit&&!value.video_urls.length)throw new Error("Для редактирования нужен видеореференс.");
   if(!prompt.trim()||happyWanPromptTooLong(prompt))throw new Error("Введите промпт до 20 000 символов.");
-  if(!model.aspect_ratios?.includes(value.aspect_ratio)||!model.resolution_options?.includes(value.resolution)||!model.duration_options?.includes(value.duration))
+  if(!model.resolution_options?.includes(value.resolution)||(!edit&&(!model.aspect_ratios?.includes(value.aspect_ratio)||!model.duration_options?.includes(value.duration))))
     throw new Error("Выберите доступные формат, разрешение и длительность.");
   const groups=[["image",value.image_urls],["video",value.video_urls],["audio",value.audio_urls]] as const;
   const refs:string[]=[];
-  if(value.scenario==="reference")for(const [kind,urls] of groups){
+  if(value.scenario==="reference"||edit)for(const [kind,urls] of groups){
     if(urls.length>(model.reference_limits?.[kind]??0))throw new Error("Превышен лимит референсов.");
     for(const url of urls){const id=privateMediaId(url,origin);if(!id)throw new Error("Загрузите референс с устройства в MAX.");refs.push(id);}
   }
-  if(value.scenario==="reference"&&(!refs.length||refs.length>(model.max_refs??0)))throw new Error("Проверьте общее число референсов.");
-  const mode=value.scenario==="text"?"text":value.video_urls.length?"video":value.image_urls.length?"image":"audio";
+  if((value.scenario==="reference"||edit)&&(!refs.length||refs.length>(model.max_refs??0)))throw new Error("Проверьте общее число референсов.");
+  const mode=edit?"edit":value.scenario==="text"?"text":value.video_urls.length?"video":value.image_urls.length?"image":"audio";
   if(!model.modes.includes(mode))throw new Error("Выбранный режим недоступен.");
-  return {model:model.key,prompt:prompt.trim(),mode,count:1,duration:value.duration,aspect_ratio:value.aspect_ratio,resolution:value.resolution,generate_audio:value.generate_audio,reference_ids:refs};
+  return {model:model.key,prompt:prompt.trim(),mode,count:1,...(edit?{}:{duration:value.duration,aspect_ratio:value.aspect_ratio}),resolution:value.resolution,generate_audio:value.generate_audio,reference_ids:refs};
 }
 export function nativeVideoDisplayQuote(input:NativeInput,quote:NativeQuote,model:ModelInfo){
   const output=input.duration??0;
   const us=quote.billable_duration_us;
+  if(input.mode==="edit"){
+    if(model.key!=="happywan"||!model.modes.includes("edit")||input.duration!=null||input.aspect_ratio!=null||!Number.isSafeInteger(us)||Number(us)<=45_000_000||Number(us)>90_000_000||Number(us)%10000)
+      throw new Error("Сервер не подтвердил максимальный резерв для редактирования.");
+    return {...quote,output_seconds:null,reference_seconds:(Number(us)-45_000_000)/1_000_000,billable_seconds:Number(us)/1_000_000,is_reserve:true};
+  }
   if(model.native_typed_references&&us!==output*1_000_000)throw new Error("Сервер не подтвердил точную длительность.");
   if(model.native_omni&&(!Number.isSafeInteger(us)||Number(us)<output*1_000_000))
     throw new Error("Сервер не подтвердил тарифицируемую длительность.");

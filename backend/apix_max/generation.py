@@ -17,7 +17,7 @@ from .media import MediaStore, MediaError, MediaMissing, Output, StreamedOutput,
 from .reference_policy import ReferencePolicy
 from .image_dimensions import minimum_dimensions
 from .private_recipe import is_service_recipe
-from .happywan_billing import POLICY, round_reserve, actual_cost, REFERENCE_TOTAL_VERSION, REFERENCE_LIMITS, REFERENCE_TOTAL_BYTES
+from .happywan_billing import POLICY, round_reserve, actual_cost, REFERENCE_TOTAL_VERSION, REFERENCE_LIMITS, REFERENCE_TOTAL_BYTES, EDIT_VERSION, EDIT_OUTPUT_CAP_US
 
 Kind = Literal['image', 'video', 'music', 'analysis', 'assistant']
 
@@ -35,7 +35,7 @@ class GenerationMissing(GenerationError):
 class VerifiedModel(BaseModel):
     model_config=ConfigDict(extra='forbid')
     verified: Literal[True]
-    modes: list[Literal['text','image','video','audio']]
+    modes: list[Literal['text','image','video','audio','edit']]
     counts: list[int]
     max_prompt: int = Field(ge=1,le=20000,strict=True)
     max_refs: int = Field(ge=0,le=70,strict=True)
@@ -67,6 +67,7 @@ class VerifiedModel(BaseModel):
     resolution_price_minor: dict[str,StrictInt] = Field(default_factory=dict)
 
     def options_for(self,name,mode,refs):
+        if mode=='edit' and name in ('duration','aspect_ratio'):return []
         choices=getattr(self,name)
         if name=='aspect_ratio' and ((self.aspect_ratio_modes and mode not in self.aspect_ratio_modes) or (self.aspect_ratio_min_refs and refs<self.aspect_ratio_min_refs)):return []
         if name=='quality' and self.quality_by_mode:return self.quality_by_mode.get(mode,[])
@@ -74,8 +75,9 @@ class VerifiedModel(BaseModel):
 
     @model_validator(mode='after')
     def tier_contract(self):
-        if self.max_refs>50 or self.provider_route_version==REFERENCE_TOTAL_VERSION:
-            if (self.provider_route_version!=REFERENCE_TOTAL_VERSION or self.max_refs!=70 or self.reference_limits!=REFERENCE_LIMITS
+        if ('edit' in self.modes)!=(self.provider_route_version==EDIT_VERSION):raise ValueError('Unreviewed edit mode')
+        if self.max_refs>50 or self.provider_route_version in (REFERENCE_TOTAL_VERSION,EDIT_VERSION):
+            if (self.provider_route_version not in (REFERENCE_TOTAL_VERSION,EDIT_VERSION) or self.max_refs!=70 or self.reference_limits!=REFERENCE_LIMITS
                 or set(self.reference_kinds)!=set(REFERENCE_LIMITS) or self.max_reference_bytes!=REFERENCE_TOTAL_BYTES
                 or self.pricing!='per_second_with_video_refs' or self.reference_policy is not None):
                 raise ValueError('Expanded reference contract is HappyWan only')
@@ -111,7 +113,7 @@ class GenerationInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
     model: str = Field(min_length=1, max_length=128)
     prompt: str = Field(min_length=1, max_length=20000)
-    mode: Literal['text','image','video','audio'] = 'text'
+    mode: Literal['text','image','video','audio','edit'] = 'text'
     count: int = Field(default=1, ge=1, le=4, strict=True)
     duration: int | None = Field(default=None, ge=1, le=120, strict=True)
     aspect_ratio: str | None = Field(default=None, max_length=24)
@@ -124,6 +126,7 @@ class GenerationInput(BaseModel):
 
     @model_validator(mode='after')
     def extended_reference_scope(self):
+        if self.model!='happywan' and self.mode=='edit':raise ValueError('Edit mode is HappyWan only')
         if self.model!='happywan' and len(self.reference_ids)>50:raise ValueError('Reference limit exceeded')
         return self
 
@@ -189,6 +192,7 @@ class GenerationService:
         except ValidationError as exc:raise GenerationDisabled('Контракт модели не подтверждён') from exc
         if self.route_scope is not None and (model.key,kind,spec.provider_route_version) not in self.route_scope:raise GenerationDisabled('Модель пока недоступна')
         if (config['fixed_bundle_outputs'] is not None or config['task_price_for_counts']) and kind!='image':raise GenerationError('Неподдерживаемый пакет результатов')
+        if params.mode=='edit' and (model.key!='happywan' or config['provider_route_version']!=EDIT_VERSION):raise GenerationError('Редактирование пока недоступно')
         if params.mode not in config.get('modes',[]) or params.count not in config.get('counts',[]):
             raise GenerationError('Неподдерживаемые параметры')
         if not params.prompt.strip(): raise GenerationError('Введите промпт')
@@ -223,7 +227,7 @@ class GenerationService:
                     if type(measured_us) is not int or measured_us<=0:raise GenerationError('Не удалось измерить длительность видеореференса')
                     extra_us+=measured_us
                 total+=media_size
-            if config['reference_limits'] and params.mode not in counts:raise GenerationError('Режим не совпадает с референсами')
+            if config['reference_limits'] and ('video' if params.mode=='edit' else params.mode) not in counts:raise GenerationError('Режим не совпадает с референсами')
             if config['max_reference_bytes'] is not None and total>config['max_reference_bytes']:
                 raise GenerationError('Общий размер референсов превышает лимит')
             if config['reference_min_dimension']:
@@ -252,8 +256,9 @@ class GenerationService:
         elif config.get('pricing')=='per_second' and params.duration:
             cost=unit*params.duration*params.count
             if config['require_billed_duration']:billable_us=params.duration*1_000_000*params.count
-        elif config.get('pricing')=='per_second_with_video_refs' and params.duration:
-            billable_us=params.duration*1_000_000+extra_us
+        elif config.get('pricing')=='per_second_with_video_refs' and (params.duration or params.mode=='edit'):
+            if params.mode=='edit' and not extra_us:raise GenerationError('Для редактирования нужен видеореференс')
+            billable_us=(EDIT_OUTPUT_CAP_US if params.mode=='edit' else params.duration*1_000_000)+extra_us
             if model.key=='happywan' and extra_us:
                 if extra_us>45_000_000 or params.count!=1:
                     raise GenerationError('Общая длительность видеореференсов превышает лимит')

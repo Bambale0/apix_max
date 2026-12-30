@@ -120,3 +120,40 @@ def upgrade_happywan_reference_total(store,config):
         if not store.model_allowed(row):raise ValueError('Unreviewed expanded reference route')
         row.revision+=1;s.add(CatalogChange(model_key=row.key,admin_user_id=user.id,revision=row.revision,before=before,after=row.contract))
         return True
+
+
+def upgrade_happywan_edit(store,config):
+    """Owner-only v3 -> v4 upgrade after quote/worker quiescence.
+
+    The explicit v3 route stays registered for historical jobs. No price, media
+    or wallet data changes; the catalog revision invalidates stale quotes.
+    """
+    from .preprod_runtime import Preprod
+    if not isinstance(config,Preprod) or store.engine.dialect.name!='sqlite':
+        raise ValueError('Dedicated owner preproduction required')
+    prior_spec,prior_route=happywan_candidate(expanded=True)
+    spec,route=happywan_candidate(expanded=True,edit=True)
+    with store.transaction() as s:
+        user=s.get(User,config.owner_id)
+        if not user or user.is_blocked or user.max_user_id!=config.owner_max_id or not s.get(CatalogAdmin,user.id):
+            raise ValueError('Verified tester/admin required')
+        row=s.scalar(select(CatalogModel).where(CatalogModel.key=='happywan').with_for_update())
+        if row is None or not row.enabled:raise ValueError('Active HappyWan required')
+        if row.contract.get('provider',{}).get('version')==route.version:return False
+        changed=s.scalar(update(CatalogModel).where(CatalogModel.key==row.key,CatalogModel.revision==row.revision)
+            .values(revision=CatalogModel.revision).returning(CatalogModel.key))
+        if changed is None:raise ValueError('Catalog changed during upgrade')
+        if config.runtime.routes.get(row.key)!=prior_route or row.contract.get('provider')!={'upstream_model':prior_route.upstream_model,'endpoint':prior_route.endpoint,'version':prior_route.version}:
+            raise ValueError('Reviewed v3 route required')
+        if s.scalar(select(GenerationJob.id).where(GenerationJob.model_key==row.key,GenerationJob.status.not_in(('done','failed'))).limit(1)) is not None:
+            raise ValueError('Quiesce unfinished HappyWan jobs before catalog upgrade')
+        before=deepcopy(row.contract);prior=VerifiedModel.model_validate(before['generation'])
+        expected=VerifiedModel.model_validate({**prior_spec.model_dump(),'require_billed_duration':True})
+        if prior.model_dump(exclude={'resolution_price_minor'})!=expected.model_dump(exclude={'resolution_price_minor'}) or set(prior.resolution_price_minor)!=set(expected.resolution_price_minor):
+            raise ValueError('Unreviewed prior HappyWan capabilities')
+        new=VerifiedModel.model_validate({**prior.model_dump(),'modes':spec.modes,'aspect_ratio_modes':spec.aspect_ratio_modes,'provider_route_version':route.version})
+        row.contract={**before,'generation':new.model_dump(),'provider':{'upstream_model':route.upstream_model,'endpoint':route.endpoint,'version':route.version},
+            'candidate_evidence':{**before.get('candidate_evidence',{}),'route_version':route.version,'supersedes':prior_route.version}}
+        if not store.model_allowed(row):raise ValueError('Unreviewed edit route')
+        row.revision+=1;s.add(CatalogChange(model_key=row.key,admin_user_id=user.id,revision=row.revision,before=before,after=row.contract))
+        return True

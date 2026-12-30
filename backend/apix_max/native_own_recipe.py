@@ -46,7 +46,7 @@ def prepare(bot,s,user,d,ident):
             elif kind=='video':
                 from .video_editor import configure,render
                 seed=bot._state('video_models',kind=kind,video_editor=True,prompt=value.prompt,params=params,planned_video_refs=dict(slots))
-                prepared,_=configure(bot,s,seed,value.model,requested_mode='text' if value.mode=='text' else 'reference')
+                prepared,_=configure(bot,s,seed,value.model,requested_mode=value.mode if value.mode in ('text','edit') else 'reference')
             else:raise GenerationMissing('Рецепт недоступен')
             if prepared.get('model')!=value.model or not prepared.get('draft_id'):raise GenerationMissing('Рецепт недоступен')
             # Keep original repeated IDs and exact display order. _input below

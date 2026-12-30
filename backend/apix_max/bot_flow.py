@@ -19,7 +19,7 @@ from .wallet import InsufficientCredits,WalletConflict
 from .reference_policy import MARKER
 
 MENU={'image':'Фото','video':'Видео','assistant':'Помощник','analysis':'Анализ'}
-MODES={'text':'По описанию','image':'С фото','video':'С видео','audio':'С аудио','reference':'С референсами'}
+MODES={'text':'По описанию','image':'С фото','video':'С видео','audio':'С аудио','reference':'С референсами','edit':'Редактирование видео'}
 # Recognize canonical numbered slots and legacy bare/underscore labels.
 # Removal must not silently retarget an existing prompt.
 REFERENCE_MENTION=re.compile(r'(?<![\w@])@?(image|video|audio)[ _]*[1-9][0-9]*(?!\w)',re.I)
@@ -239,6 +239,7 @@ class BotFlow:
         return [self._control(d,'cancel','← К задаче фото' if d.get('return_photo') else 'Отменить черновик')]
     def _options(self,d,field):
         mode=d.get('input_mode');choices=d['options'].get(field,[])
+        if mode=='edit' and field in ('duration','aspect_ratio'):return []
         if field=='aspect_ratio' and d.get('aspect_ratio_modes') and mode not in d['aspect_ratio_modes']:return []
         if field=='quality' and d.get('quality_by_mode'):return d['quality_by_mode'].get(mode,[])
         return choices
@@ -313,10 +314,10 @@ class BotFlow:
                 [[self._control(d,'edit','Изменить промпт')],[self._control(d,'change_model','Выбрать другую модель')],self._cancel_row(d)],self.username)
         if step=='confirm':
             q=d['quote']
-            billable=f"\nК оплате: {q['billable_us']/1000000:g} сек." if q.get('billable_us') is not None else ''
+            billable=f"\n{'Максимальный резерв (остаток вернётся)' if q.get('input',{}).get('mode')=='edit' else 'К оплате'}: {q['billable_us']/1000000:g} сек." if q.get('billable_us') is not None else ''
             summary=', '.join(f"{FIELDS[k]}: {v}" for k,v in d['params'].items() if not (k=='aspect_ratio' and d.get('aspect_ratio_min_refs') and q.get('input',{}).get('aspect_ratio') is None))
             if d.get('aspect_ratio_min_refs') and q.get('input',{}).get('aspect_ratio') is None:summary+=', формат: по исходному фото'
-            rows=[[self._control(d,'confirm','Запустить')]] if q['can_run'] else [[button('Пополнить баланс','apix:menu:balance')]]
+            rows=[[self._control(d,'confirm','Зарезервировать и запустить' if q.get('input',{}).get('mode')=='edit' else 'Запустить')]] if q['can_run'] else [[button('Пополнить баланс','apix:menu:balance')]]
             media_info='\n'+d.get('media_summary','Пока нет референсов.') if d.get('input_mode','text')!='text' else ''
             return body(prefix+f"{d['label']}\n{summary}\nПромпт: {len(d['prompt'])} символов{media_info}\nСтоимость: {money(q['minor'])}{billable}\nБаланс: {balance(credits)}\nПроверьте параметры. Без подтверждения задача не уйдёт.",
                 rows+[[self._control(d,'edit','Изменить промпт')],[self._control(d,'quote','Обновить цену')]]+self._media_controls(d)+[self._cancel_row(d)],self.username)
