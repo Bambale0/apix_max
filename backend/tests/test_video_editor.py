@@ -136,3 +136,23 @@ def test_legacy_video_preview_draft_is_migrated_without_prompt_or_settings_loss(
         assert 'Длительность · 14 с' in labels(page)
         foreign=send(bot,callback(choose(page,'Очистить промпт'),uid=2))
         assert 'Старый промпт' not in foreign['text'] and state(store,uid)['prompt']=='Старый промпт'
+
+
+def test_max_long_paste_exact_twenty_thousand_and_overflow_blocks_quote(tmp_path):
+    url='sqlite:///'+str(tmp_path/'paste.db');store=Store(url);store.initialize_local_schema()
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,bot_flows_enabled=True,test_model_preview_enabled=True)) as c:
+        bot=store,None,c
+        def press(page,label):return send(bot,callback(choose(page,label)))
+        page=press(send(bot,message('/video')),'HappyWan · Видео')
+        page=press(page,'Длинный промпт')
+        parts=['я'*3999+' ', '\n'+'б'*3999, 'в'*4000, 'г'*4000, 'д'*4000]
+        for chunk in parts:page=send(bot,message(chunk))
+        with store.transaction() as s:uid=s.scalar(select(BotFlowState.user_id))
+        assert state(store,uid)['prompt']==''.join(parts)
+        assert len(state(store,uid)['prompt'])==20000
+        overflow=send(bot,message('лишнее'))
+        assert 'Лимит промпта' in overflow['text'] and state(store,uid)['prompt']==''.join(parts)
+        rejected=press(overflow,'Проверить настройки')
+        assert 'Лимит промпта' in rejected['text'] and state(store,uid)['step']=='video_edit'
+        page=press(rejected,'✏️ Изменить промпт');page=send(bot,message('Новое описание'))
+        page=press(page,'Проверить настройки');assert 'Задача не создана' in page['text']

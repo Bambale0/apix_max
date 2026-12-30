@@ -125,6 +125,7 @@ def render(bot,s,d,credits,notice=''):
     info+=f'\n📐 Формат: {_label("aspect_ratio",params.get("aspect_ratio"))}'
     info+=f'\n💎 Качество: {_label("quality",params.get("quality"))}'
     info+=f'\n🔢 Количество: {params.get("count",1)}\n\nПромпт: {len(prompt)}/{spec.max_prompt} символов'+suffix
+    if d.get('long_prompt'):info+='\nРежим длинного промпта включён: отправляйте части без изменений.'
     if d.get('replace_prompt'):info+='\nОтправьте новый текст для замены. Предыдущий сохранён до принятия нового.'
     if step=='photo_review':info+='\n\nНастройки сохранены. Задача не создана.'
     rows=[]
@@ -141,6 +142,7 @@ def render(bot,s,d,credits,notice=''):
     if not d.get('fast'):rows.append([control('photo_fast','🍌 nana banano · быстрый режим')])
     rows.append([control('photo_replace','✏️ Изменить промпт'),control('photo_clear','Очистить промпт')])
     rows.append([control('photo_analysis:image','📸 Промпт по фото'),control('photo_analysis:video','🎬 Промпт по видео')])
+    if spec.max_prompt>4000:rows.append([control('photo_long','Длинный промпт')])
     rows.append([control('photo_check','Проверить цену' if bot.native_paid_enabled else 'Проверить настройки')])
     rows.append([control('photo_home','← Назад'),control('cancel','Отменить черновик')])
     return body(prefix+info,rows,bot.username,append_app=False)
@@ -158,7 +160,7 @@ def handle(bot,s,user,d,event):
         if not pair:return rejected('Модель недоступна.')
         _,spec=pair
         state,notice,ok=queue(bot,s,user,d,event,{'image':ref_limit(spec)},ref_limit(spec))
-        if not ok:return rejected(notice)
+        if not ok:return changed(bot._rotate(state,step='photo_edit'),notice)
         state,adjust=_configure(bot,s,state,d['model'],fast=d.get('fast',False),requested_mode='image',step='photo_edit')
         return changed(state,notice+' '+adjust)
     if name in ('text','/prompt','attachment'):
@@ -168,9 +170,9 @@ def handle(bot,s,user,d,event):
             if not value.strip():return rejected('Тестовый режим: файл не загружен и не использован.')
             notice='Тестовый режим: файл не загружен; подпись сохранена как описание.'
         else:notice=''
-        new=value.strip() if d.get('replace_prompt') else '\n'.join(filter(None,[d.get('prompt',''),value.strip()]))
-        if not new or len(new)>d['max_prompt']:return rejected('Лимит промпта превышен или текст пуст. Предыдущий текст сохранён.')
-        return changed(bot._rotate(d,step='photo_edit',prompt=new,replace_prompt=False,quote=None),notice)
+        from .prompt_compose import compose
+        state,error,ok=compose(d,event)
+        return changed(bot._rotate(state,step='photo_edit'),notice if ok else error)
     if name=='/quote':action='photo_check';args=[]
     else:
         parts=value.split(':')
@@ -234,9 +236,13 @@ def handle(bot,s,user,d,event):
         values=choices(spec,'quality',mode,slots)
         if args[0] in values:return changed(bot._rotate(d,step='photo_edit',params={**d['params'],'quality':args[0]},quote=None))
     if step in ('photo_edit','photo_review') and not args:
+        if action=='photo_long' and spec.max_prompt>4000:return changed(bot._rotate(d,step='photo_edit',long_prompt=not d.get('long_prompt',False)))
         if action=='photo_replace':return changed(bot._rotate(d,step='photo_edit',replace_prompt=True))
-        if action=='photo_clear':return changed(bot._rotate(d,step='photo_edit',prompt='',replace_prompt=False,quote=None))
+        if action=='photo_clear':return changed(bot._rotate(d,step='photo_edit',prompt='',replace_prompt=False,prompt_overflow=False,quote=None))
         if action=='photo_check':
+            if d.get('prompt_overflow'):
+                from .prompt_compose import OVERFLOW
+                return rejected(OVERFLOW)
             if not d.get('prompt','').strip():return rejected('Введите описание.')
             if mode=='image' and not slots:return rejected('Пришлите фото в чат.' if bot.preview_reference_hosts else 'Добавьте тестовый слот референса. Файлы не загружаются.')
             if bot.preview_reference_hosts and d.get('ref_ready',0)!=slots:return rejected('Дождитесь загрузки всех файлов или удалите непринятые.')
