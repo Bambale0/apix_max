@@ -6,6 +6,17 @@ An unsupported or malformed header is not usable as dimension evidence.
 def dimensions(data:bytes,mime:str)->tuple[int,int]|None:
     def le(b):return int.from_bytes(b,'little')
     def be(b):return int.from_bytes(b,'big')
+    if mime=='image/gif':
+        if len(data)<10 or not data.startswith((b'GIF87a',b'GIF89a')):return None
+        return le(data[6:8]),le(data[8:10])
+    if mime=='image/bmp':
+        if len(data)<26 or data[:2]!=b'BM':return None
+        dib=le(data[14:18])
+        if dib==12:return le(data[18:20]),le(data[20:22])
+        if dib>=40:
+            w=int.from_bytes(data[18:22],'little',signed=True);h=int.from_bytes(data[22:26],'little',signed=True)
+            return w,abs(h)
+        return None
     if mime=='image/png':
         if len(data)<33 or data[:16]!=b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR':return None
         return be(data[16:20]),be(data[20:24])

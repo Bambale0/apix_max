@@ -130,3 +130,26 @@ def test_changed_route_version_refuses_before_post(media):
     store,a,_=media
     def no_call(_):pytest.fail('Unverified route must not dispatch')
     assert adapter(no_call,store).submit(request_key=str(uuid4()),actor_id=a,kind='image',payload=params(provider_route_version='old')).state=='rejected'
+
+
+def test_streamed_image_batch_rejects_bad_second_and_cleans_first(media,tmp_path,monkeypatch):
+    import struct,zlib,shutil,tempfile
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):pytest.skip('ffmpeg required')
+    def png_chunk(tag,data):
+        return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data))
+    real_png=b'\x89PNG\r\n\x1a\n'+png_chunk(b'IHDR',struct.pack('>IIBBBBB',1,1,8,2,0,0,0))+png_chunk(b'IDAT',zlib.compress(b'\x00\x00\x00\x00'))+png_chunk(b'IEND',b'')
+    temps=[];original=tempfile.TemporaryDirectory
+    def track(*args,**kwargs):
+        item=original(*args,**kwargs);temps.append(item.name);return item
+    monkeypatch.setattr(tempfile,'TemporaryDirectory',track)
+    calls=[];store,a,_=media
+    def handler(req):
+        calls.append(req.method)
+        return httpx.Response(200,json={'data':[{'b64_json':base64.b64encode(real_png).decode()},{'b64_json':base64.b64encode(PNG).decode()}]})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        value=NeironychAdapter(client,KEY,{'muse':Route('muse-image-2','image','image',('aspect_ratio','resolution'),True,'1k')},store,
+                              enabled=True,stream_image_results=True)
+        result=value.submit(request_key=str(uuid4()),actor_id=a,kind='image',payload=params(count=2,aspect_ratio='1:1'))
+    assert result.state=='unknown' and not result.media and calls==['POST']
+    from pathlib import Path
+    assert len(temps)==2 and all(not Path(p).exists() for p in temps)

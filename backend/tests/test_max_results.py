@@ -152,3 +152,28 @@ def test_unreviewed_upload_ticket_and_redirect_never_send_data_or_auth():
         tr=MaxResultTransport(client,'synthetic',upload_hosts={'image':[HOST]},enabled=True)
         with pytest.raises(ValueError):tr.upload('image',Output(PNG,'x.png','image/png'))
     assert calls==['platform-api2.max.ru',HOST]
+
+
+def test_small_original_with_large_image_edge_is_file_not_native_photo(env):
+    import struct,zlib
+    def chunk(tag,data):return struct.pack('>I',len(data))+tag+data+struct.pack('>I',zlib.crc32(tag+data))
+    png=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',8000,1,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b'\x00'+bytes(8000*3)))+chunk(b'IEND',b'')
+    store,uid,c=env;job=make_job(env,'image',Output(png,'wide.png','image/png'))
+    with store.transaction() as s:request_result(store,s,uid,job)
+    assert materialize_once(store,enabled=True)=='materialized'
+    calls=[]
+    def handler(req):
+        calls.append(req.url.path)
+        if req.url.path=='/uploads':
+            assert req.url.params['type']=='file'
+            return httpx.Response(200,json={'url':f'https://{HOST}/file'})
+        if req.url.host==HOST:
+            assert png in req.content and b'wide.png' in req.content
+            return httpx.Response(200,json={'fileId':1,'token':'file-token'})
+        assert json.loads(req.content)['attachments']==[{'type':'file','payload':{'token':'file-token'}}]
+        return httpx.Response(200,json={'message':{'body':{'mid':'m'},'recipient':{'user_id':1,'chat_type':'dialog'}}})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c:
+        tr=MaxResultTransport(c,'synthetic',upload_hosts={'file':[HOST]},enabled=True)
+        assert drain_result_once(store,tr,enabled=True)=='ready'
+        assert drain_result_once(store,tr,enabled=True,now=datetime.now(timezone.utc)+timedelta(seconds=10))=='sent'
+    assert calls==['/uploads','/file','/messages']
