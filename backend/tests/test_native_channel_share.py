@@ -9,6 +9,7 @@ from apix_max.feed import FeedService
 from apix_max.generation import ProviderOutcome
 from apix_max.media import Output
 from test_generation import env,payload,MockProvider,SAMPLE
+from test_preprod import env as preprod_env
 from test_foundation import TOKEN,SECRET
 from test_bot_flow import send,choose,callback,message,stamp,H
 
@@ -185,3 +186,31 @@ def test_channel_registry_rejects_untrusted_and_non_channel_events_and_default_c
         assert c.post('/api/max/webhook',headers={'X-Max-Bot-Api-Secret':'invalid'},json=registry_event()).status_code==401
         assert c.post('/api/max/webhook',headers=H,json=registry_event(is_channel=False)).status_code==200
         with store.transaction() as s:assert s.scalar(select(func.count()).select_from(MaxChannelRegistry))==0
+
+
+def test_real_preprod_factory_starts_with_old_schema_when_channel_off(request,monkeypatch):
+    """No implicit DDL or table access while dedicated runtime is default-off."""
+    from apix_max import test_runtime,preprod_runtime
+    from sqlalchemy import inspect
+    # Reuse actual isolated owner context and current catalog, then emulate
+    # the previous live DB by removing only the two new, unused empty tables.
+    # This fixture is resolved explicitly to avoid shadowing the synthetic
+    # public feed env above.
+    store,uid,_,ctx=request.getfixturevalue('preprod_env')
+    with store.engine.begin() as conn:
+        conn.exec_driver_sql('DROP TABLE max_channel_share_intents')
+        conn.exec_driver_sql('DROP TABLE max_channel_registry')
+    monkeypatch.setattr(preprod_runtime,'configuration',lambda local_store,environ:ctx)
+    for k,v in {'APIX_MAX_DATABASE_URL':str(store.engine.url),'MAX_BOT_TOKEN':TOKEN,
+        'MAX_BOT_USERNAME':'test_max_bot','MAX_WEBHOOK_SECRET':SECRET,
+        'MAX_DEDICATED_TEST_RUNTIME':'1','MAX_DEDICATED_PREPROD':'1',
+        'MAX_DEDICATED_PREPROD_TBANK':'0'}.items():monkeypatch.setenv(k,v)
+    with TestClient(test_runtime.app()) as client:
+        from test_foundation import auth
+        assert client.get('/health').json()['status']=='ok'
+        assert client.get('/api/v1/me',headers=auth(1)).status_code==200
+        assert client.get('/api/v1/me',headers=auth(2)).status_code==403
+        assert client.post('/api/max/webhook',headers=H,json=registry_event()).json()=={'ok':True,'queued':False}
+        assert 'APIX' in send((store,uid,client),message('/menu'))['text']
+        assert 'недоступ' in send((store,uid,client),callback('apix:chshare:start:1'))['text'].lower()
+    assert not {'max_channel_registry','max_channel_share_intents'}&set(inspect(store.engine).get_table_names())

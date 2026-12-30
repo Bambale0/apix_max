@@ -38,7 +38,7 @@ def reviewed_previews():
         **reviewed_image_candidates(), **advanced_candidates()
     }.items():
         entries[key] = (labels[key], spec, route)
-    spec, route = happywan_candidate()
+    spec, route = happywan_candidate(expanded=True)
     entries['happywan'] = (labels['happywan'], spec, route)
     for key, (label, spec, route, _, _) in candidates().items():
         entries[key] = (label, spec, route)

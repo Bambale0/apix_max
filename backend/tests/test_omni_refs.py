@@ -197,3 +197,54 @@ def test_partial_capture_financial_evidence_and_legacy_strict(tmp_path,local):
     with httpx.Client(transport=httpx.MockTransport(provider)) as api:
         adapter=NeironychAdapter(api,KEY,{'happywan':route},media,enabled=True)
         assert adapter.poll(task_id=task,request_key=op,actor_id=uid,payload=old).result=={'reason':'billing_mismatch'}
+
+def test_happywan_v3_accepts_70_ordered_owner_refs_but_preserves_all_bounds(tmp_path,local):
+    from apix_max.generation import VerifiedModel
+    from pydantic import ValidationError
+    store,media,svc,w,uid,other,_=local
+    spec,route=happywan_candidate(expanded=True)
+    assert spec.max_refs==70 and spec.reference_limits=={'image':50,'video':10,'audio':10} and spec.max_reference_bytes==96*1024*1024
+    with store.transaction() as s:
+        row=s.get(CatalogModel,'happywan');row.contract={**row.contract,'generation':spec.model_dump()}
+    img=media.create_reference(uid,Output(PNG,'x.png','image/png'))['id']
+    clip=media.create_reference(uid,Output(clip_bytes(tmp_path),'x.mp4','video/mp4'))['id']
+    aud=media.create_reference(uid,Output(audio_bytes(),'x.wav','audio/wav'))['id']
+    foreign=media.create_reference(other,Output(PNG,'foreign.png','image/png'))['id']
+    ids=[img,clip,aud]*10+[img]*40
+    p=GenerationInput(model='happywan',prompt='@Image 50 @Video 10 @Audio 10',mode='video',reference_ids=ids,duration=5,resolution='720p',aspect_ratio='16:9')
+    q=svc.quote(uid,'video',p);assert q.billable_duration_us==27_500_000
+    with pytest.raises(ValidationError):GenerationInput(**{**p.model_dump(),'model':'other'})
+    with pytest.raises(ValidationError):GenerationInput(**{**p.model_dump(),'reference_ids':ids+[img]})
+    with pytest.raises(ValidationError):VerifiedModel.model_validate({**spec.model_dump(),'provider_route_version':'unreviewed'})
+    for invalid in [ids[:-1]+[clip],ids[:-1]+[aud],ids[:-1]+[foreign],[img]*51+[clip]+[aud]*10]:
+        with pytest.raises(GenerationError):svc.quote(uid,'video',p.model_copy(update={'reference_ids':invalid}))
+    from apix_max.db import MediaObject
+    with store.transaction() as s:
+        image=s.get(MediaObject,img);old_size=image.size_bytes;image.size_bytes=3*1024*1024
+    with pytest.raises(GenerationError,match='Общий размер'):svc.quote(uid,'video',p)
+    with store.transaction() as s:
+        s.get(MediaObject,img).size_bytes=old_size
+        obj=s.get(MediaObject,clip);old_us=obj.duration_us;obj.duration_us=4_600_000
+    with pytest.raises(GenerationError,match='длительность'):svc.quote(uid,'video',p)
+    with store.transaction() as s:s.get(MediaObject,clip).duration_us=old_us
+    tickets=[];posts=[];uploads=[]
+    def api(req):
+        body=json.loads(req.content)
+        if req.url.path=='/v1/media/uploads':
+            tickets.append(body);return httpx.Response(200,json=make_ticket(len(tickets)))
+        posts.append(body);return httpx.Response(202,json={'request_id':str(uuid4())})
+    def storage(req):
+        uploads.append(req.content);return httpx.Response(200)
+    payload={**p.model_dump(),'provider_route_version':route.version,'billable_duration_us':q.billable_duration_us}
+    with httpx.Client(transport=httpx.MockTransport(api)) as client,httpx.Client(transport=httpx.MockTransport(storage)) as storage_client:
+        adapter=NeironychAdapter(client,KEY,{'happywan':route},media,enabled=True,upload_transport=UploadTicketTransport(storage_client,{'upload.example.test','media.example.test'}))
+        # Invalid count/type and foreign media fail before even a ticket request.
+        for invalid in [ids+[img],ids[:-1]+[clip],ids[:-1]+[foreign]]:
+            out=adapter.submit(request_key=str(uuid4()),actor_id=uid,kind='video',payload={**payload,'reference_ids':invalid})
+            assert out.state=='rejected' and not tickets and not posts
+        out=adapter.submit(request_key=str(uuid4()),actor_id=uid,kind='video',payload=payload)
+        assert out.state=='accepted' and len(tickets)==70 and len(uploads)==70 and len(posts)==1
+        kinds=['image','video','audio']*10+['image']*40
+        assert [x['type'] for x in tickets]==kinds
+        for kind,field in [('image','reference_images'),('video','reference_videos'),('audio','reference_audios')]:
+            assert [x['url'] for x in posts[0][field]]==[f'https://media.example.test/ref/{i+1}?signed=synthetic' for i,k in enumerate(kinds) if k==kind]

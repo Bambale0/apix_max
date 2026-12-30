@@ -21,7 +21,7 @@ from .generation import ProviderOutcome
 from .media import MediaStore, MediaError, Output, StreamedOutput, MAX_MEDIA_BYTES, native_video_result_limit, native_image_result_limit,spill_http_response,ensure_media_space
 from .vision_frames import sampled_frames
 from .reference_policy import ReferencePolicy
-from .happywan_billing import actual_cost, parse_usage
+from .happywan_billing import actual_cost, parse_usage, REFERENCE_TOTAL_VERSION, REFERENCE_LIMITS, REFERENCE_TOTAL_BYTES
 
 ORIGIN='https://api.xn--e1aikcel5c5a.online'
 MAX_JSON=96*1024*1024
@@ -189,6 +189,22 @@ class NeironychAdapter:
                 body['prompt']=route.reference_policy.provider_prompt(payload['prompt'])
             if refs:
                 if not route.omni_refs or self.upload_transport is None:raise ValueError('Reference upload not configured')
+                if files is None and route.upstream_model=='happywan':
+                    # Before asking for any signed tickets, bound even a corrupted
+                    # persisted recipe by type, count, cumulative bytes and duration.
+                    cap=70 if route.version==REFERENCE_TOTAL_VERSION else 50
+                    if len(refs)>cap or payload['mode']=='text':raise ValueError('Unverified HappyWan reference count')
+                    files=[]; total=0; counts={}; video_us=0
+                    for ref in refs:
+                        f=self.media.get(actor_id,ref,'reference')
+                        counts[f.kind]=counts.get(f.kind,0)+1;total+=f.size_bytes
+                        if counts[f.kind]>REFERENCE_LIMITS.get(f.kind,0) or total>REFERENCE_TOTAL_BYTES:raise ValueError('Unverified HappyWan reference bound')
+                        if f.kind=='video':
+                            if type(f.duration_us) is not int or f.duration_us<=0:raise ValueError('Unverified video duration')
+                            video_us+=f.duration_us
+                            if video_us>45_000_000:raise ValueError('Video reference duration exceeds bound')
+                        files.append(f)
+                    if payload['mode'] not in counts:raise ValueError('Reference mode mismatch')
                 if files is None:files=[self.media.get(actor_id,ref,'reference') for ref in refs]
                 if any(f.kind not in ('image','video','audio') for f in files):raise ValueError('Unsupported reference type')
                 if sum(f.size_bytes for f in files)>96*1024*1024:raise ValueError('Reference bytes exceed local bound')

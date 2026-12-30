@@ -2,6 +2,9 @@
 from decimal import Decimal, InvalidOperation
 
 POLICY='happywan_hundredths_v1'
+REFERENCE_TOTAL_VERSION='sdk-d27b658-omni-v3:happywan-70-refs'
+REFERENCE_LIMITS={'image':50,'video':10,'audio':10}
+REFERENCE_TOTAL_BYTES=96*1024*1024
 KEYS=('settlement_policy','reserved_cost_minor','unit_price_minor','billable_duration_us','actual_billable_duration_us')
 
 def charge(rate, micros):
