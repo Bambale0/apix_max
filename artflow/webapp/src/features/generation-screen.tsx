@@ -871,7 +871,7 @@ function GenerationScreen({
                     : isWan30 && !quoteReady ? "Проверяем цену…" :
                       referenceVideoPricePending ? "После проверки видео" : `${formatCredits(estimate)} кр.`}
                 </p>
-                {happyWanSelected && happyQuote?.quote ? <p className="mt-1 text-[10px] text-muted-foreground">{happyQuote.quote.billable_seconds} сек к оплате</p> : null}
+                {happyWanSelected && happyQuote?.quote ? <p className="mt-1 text-[10px] text-muted-foreground">{happyQuote.quote.billable_seconds} сек {happyQuote.quote.is_reserve?"в максимальном резерве":"к оплате"}</p> : null}
                 {isWan30 && quoteReady ? <p className="mt-1 text-[10px] text-muted-foreground">
                   {wanQuote?.billableSeconds} сек к оплате
                   {wanQuote?.inputSeconds ? ` · включая ${wanQuote.inputSeconds} сек исходного видео` : ""}

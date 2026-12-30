@@ -21,7 +21,7 @@ from .generation import ProviderOutcome
 from .media import MediaStore, MediaError, Output, StreamedOutput, MAX_MEDIA_BYTES, native_video_result_limit, native_image_result_limit,spill_http_response,ensure_media_space
 from .vision_frames import sampled_frames
 from .reference_policy import ReferencePolicy
-from .happywan_billing import actual_cost, parse_usage, REFERENCE_TOTAL_VERSION, REFERENCE_LIMITS, REFERENCE_TOTAL_BYTES
+from .happywan_billing import actual_cost, parse_usage, REFERENCE_TOTAL_VERSION, REFERENCE_LIMITS, REFERENCE_TOTAL_BYTES, EDIT_VERSION
 
 ORIGIN='https://api.xn--e1aikcel5c5a.online'
 MAX_JSON=96*1024*1024
@@ -68,6 +68,7 @@ class Route:
         if (self.image_ratios or self.image_resolutions or self.image_max_outputs is not None) and self.endpoint!='image':raise ValueError('Invalid image bounds')
         if self.image_max_outputs is not None and (type(self.image_max_outputs) is not int or not 1<=self.image_max_outputs<=4):raise ValueError('Invalid image output cap')
         legal_modes=('text','image','video','audio') if self.omni_refs else ('image',) if self.vision_mode=='image' else ('video',) if self.vision_mode=='video_frames' else ('text','image') if self.image_edits else ('text',)
+        if self.version==EDIT_VERSION and self.upstream_model=='happywan' and self.omni_refs:legal_modes=(*legal_modes,'edit')
         if self.allowed_modes and (not set(self.allowed_modes)<=set(legal_modes) or len(self.allowed_modes)!=len(set(self.allowed_modes))):raise ValueError('Invalid mode mapping')
         if self.image_size_matrix is not None:
             if self.endpoint!='image' or self.quality_as_resolution or not {'quality','aspect_ratio'}<=set(self.allowed_options) or not self.image_size_matrix:raise ValueError('Invalid size route')
@@ -176,10 +177,14 @@ class NeironychAdapter:
             return '/v1/images/generations',body,None,None
         if payload['count']!=1:raise ValueError('Multiple jobs not supported by this endpoint')
         if route.endpoint=='video':
-            if route.video_durations and (type(body.get('duration')) is not int or body['duration'] not in route.video_durations):raise ValueError('Unverified duration')
+            edit=payload.get('mode')=='edit'
+            if edit:
+                if route.upstream_model!='happywan' or route.version!=EDIT_VERSION or 'duration' in body or 'aspect_ratio' in body or not refs:raise ValueError('Unverified edit request')
+                body['omni_reference_task_type']='edit'
+            if not edit and route.video_durations and (type(body.get('duration')) is not int or body['duration'] not in route.video_durations):raise ValueError('Unverified duration')
             if route.video_resolutions and body.get('resolution') not in route.video_resolutions:raise ValueError('Unverified video resolution')
-            if route.video_ratios and body.get('aspect_ratio') not in route.video_ratios:raise ValueError('Unverified video ratio')
-            if not body.get('duration'):raise ValueError('Duration required')
+            if not edit and route.video_ratios and body.get('aspect_ratio') not in route.video_ratios:raise ValueError('Unverified video ratio')
+            if not edit and not body.get('duration'):raise ValueError('Duration required')
             if payload.get('generate_audio') is not None:
                 if not route.generate_audio_option or type(payload['generate_audio']) is not bool:raise ValueError('Audio control not verified')
                 body['generate_audio']=payload['generate_audio']
@@ -192,7 +197,7 @@ class NeironychAdapter:
                 if files is None and route.upstream_model=='happywan':
                     # Before asking for any signed tickets, bound even a corrupted
                     # persisted recipe by type, count, cumulative bytes and duration.
-                    cap=70 if route.version==REFERENCE_TOTAL_VERSION else 50
+                    cap=70 if route.version in (REFERENCE_TOTAL_VERSION,EDIT_VERSION) else 50
                     if len(refs)>cap or payload['mode']=='text':raise ValueError('Unverified HappyWan reference count')
                     files=[]; total=0; counts={}; video_us=0
                     for ref in refs:
@@ -204,7 +209,7 @@ class NeironychAdapter:
                             video_us+=f.duration_us
                             if video_us>45_000_000:raise ValueError('Video reference duration exceeds bound')
                         files.append(f)
-                    if payload['mode'] not in counts:raise ValueError('Reference mode mismatch')
+                    if ('video' if edit else payload['mode']) not in counts:raise ValueError('Reference mode mismatch')
                 if files is None:files=[self.media.get(actor_id,ref,'reference') for ref in refs]
                 if any(f.kind not in ('image','video','audio') for f in files):raise ValueError('Unsupported reference type')
                 if sum(f.size_bytes for f in files)>96*1024*1024:raise ValueError('Reference bytes exceed local bound')

@@ -60,7 +60,7 @@ export function decodeHappyWan(raw: unknown): HappyWanOptions | undefined {
   return draft;
 }
 
-export type HappyWanPrice = { cost_credits: number; billable_seconds: number; can_run: boolean };
+export type HappyWanPrice = { cost_credits: number; billable_seconds: number; can_run: boolean; is_reserve?: boolean };
 
 export function hasHappyWanPrice(quote: HappyWanPrice | null | undefined): quote is HappyWanPrice {
   return Boolean(quote && Number.isFinite(quote.cost_credits) && quote.cost_credits > 0

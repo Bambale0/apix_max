@@ -506,3 +506,79 @@ def test_happywan_v3_upgrade_denies_unfinished_and_wrong_owner(env):
     q=svc.quote(uid,'video',p);svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))
     with pytest.raises(ValueError,match='Quiesce'):upgrade_happywan_reference_total(store,ctx)
     assert wallet.balance(uid)==10000-q.cost_minor
+
+
+def test_happywan_v4_native_edit_requires_video_and_confirms_maximum_reserve(tmp_path,env):
+    from dataclasses import replace
+    from apix_max.preprod_catalog import upgrade_happywan_reference_total,upgrade_happywan_edit
+    from apix_max.omni_candidates import happywan_candidate
+    from apix_max.db import CatalogChange
+    from test_omni_refs import clip_bytes,RESULT
+    store,uid,_,ctx=env;wallet=Wallet(store);wallet.credit(uid,'synthetic',100000)
+    assert upgrade_happywan_reference_total(store,ctx)
+    _,v3=happywan_candidate(expanded=True)
+    mid=replace(ctx,runtime=replace(ctx.runtime,routes={**ctx.runtime.routes,'happywan':v3}))
+    with store.transaction() as s:
+        row=s.get(CatalogModel,'happywan');revision=row.revision;prices=row.contract['generation']['resolution_price_minor']
+    assert upgrade_happywan_edit(store,mid) and not upgrade_happywan_edit(store,mid)
+    _,v4=happywan_candidate(expanded=True,edit=True)
+    runtime=replace(mid.runtime,routes={**mid.runtime.routes,'happywan':v4})
+    newctx=replace(mid,runtime=runtime)
+    with store.transaction() as s:
+        row=s.get(CatalogModel,'happywan')
+        assert row.revision==revision+1 and row.contract['generation']['resolution_price_minor']==prices
+        assert 'edit' in row.contract['generation']['modes']
+        audit=s.scalar(select(CatalogChange).where(CatalogChange.model_key=='happywan',CatalogChange.revision==revision+1))
+        assert 'edit' not in audit.before['generation']['modes'] and audit.after==row.contract
+    video=clip_bytes(tmp_path)
+    with TestClient(create_app(Settings(str(store.engine.url),TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,bot_flows_enabled=True,
+                               bot_media_enabled=True,bot_delivery_enabled=True,manual_credit_test_enabled=True,
+                               preprod_context=newctx,preview_reference_hosts=('i.oneme.ru',))) as c,httpx.Client(transport=httpx.MockTransport(
+                                   lambda r:httpx.Response(200,headers={'Content-Type':'video/mp4'},content=video))) as client:
+        bot=store,uid,c
+        page=send(bot,message('/video'));page=send(bot,callback(choose(page,'HappyWan · Видео')))
+        page=send(bot,callback(choose(page,'PRO · редактирование видео')))
+        assert 'Редактирование видео' in page['text'] and 'Резерв:' in page['text']
+        buttons=[b['text'] for row in page['attachments'][0]['payload']['buttons'] for b in row]
+        assert not any(b.startswith(('Длительность ·','Формат ·')) for b in buttons)
+        page=send(bot,message('Edit @Video 1'))
+        page=send(bot,callback(choose(page,'Проверить цену')))
+        assert 'нужен видеореференс' in page['text']
+        page=send(bot,message('',attachments=[{'type':'video','payload':{'url':'https://i.oneme.ru/video'}}]))
+        assert 'Файлы приняты' in page['text']
+        assert import_once(store,MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True),enabled=True)=='done'
+        page=send(bot,message('/resume'))
+        qpage=send(bot,callback(choose(page,'Проверить цену')))
+        assert 'Максимальный резерв (остаток вернётся): 47.25 сек' in qpage['text']
+        assert wallet.balance(uid)==100000
+        submit=callback(choose(qpage,'Зарезервировать и запустить'))
+        assert 'принята' in send(bot,submit)['text'] and send(bot,submit) is None
+        with store.transaction() as s:
+            job=s.scalar(select(GenerationJob));jid=job.id;reserve=job.cost_minor
+            assert job.payload['mode']=='edit' and job.payload['duration'] is None and job.payload['aspect_ratio'] is None
+        assert wallet.balance(uid)==100000-reserve
+        svc=GenerationService(store,enabled=True,route_scope=runtime.scope,owner_scope=uid)
+        class Provider:
+            def submit(self,**kwargs):return ProviderOutcome('done',media=(Output(RESULT,'result.mp4','video/mp4'),),billed_duration_us=7_250_000)
+        assert svc.run_once(Provider())
+        assert wallet.balance(uid)==100000-int(prices['720p']*7.25)
+        restored=send(bot,callback('apix:ownrecipe:'+str(jid)))
+        assert 'Восстановлены' in restored['text'] and 'Редактирование видео' in restored['text']
+        assert wallet.balance(uid)==100000-int(prices['720p']*7.25)
+
+def test_happywan_v4_upgrade_denies_old_route_wrong_owner_and_active_jobs(env):
+    from dataclasses import replace
+    from apix_max.preprod_catalog import upgrade_happywan_reference_total,upgrade_happywan_edit
+    from apix_max.omni_candidates import happywan_candidate
+    from apix_max.generation import GenerationInput,SubmitInput
+    store,uid,_,ctx=env;wallet=Wallet(store);wallet.credit(uid,'synthetic',10000)
+    with pytest.raises(ValueError,match='Reviewed v3'):upgrade_happywan_edit(store,ctx)
+    assert upgrade_happywan_reference_total(store,ctx)
+    _,v3=happywan_candidate(expanded=True)
+    mid=replace(ctx,runtime=replace(ctx.runtime,routes={**ctx.runtime.routes,'happywan':v3}))
+    with pytest.raises(ValueError,match='Verified tester'):upgrade_happywan_edit(store,replace(mid,owner_max_id=2))
+    svc=GenerationService(store,enabled=True,route_scope=mid.runtime.scope,owner_scope=uid)
+    p=GenerationInput(model='happywan',prompt='Synthetic',duration=5,resolution='720p',aspect_ratio='9:16')
+    q=svc.quote(uid,'video',p);svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))
+    with pytest.raises(ValueError,match='Quiesce'):upgrade_happywan_edit(store,mid)
+    assert wallet.balance(uid)==10000-q.cost_minor
