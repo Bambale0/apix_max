@@ -863,3 +863,34 @@ def test_pg_tbank_concurrent_callback_deduplicates_before_any_credit(monkeypatch
         assert Wallet(store).balance(uid) == 0
     finally:
         store.engine.dispose()
+
+
+@pytest.mark.skipif(not URL,reason='Disposable PostgreSQL CI service not supplied')
+def test_pg_channel_share_schema_matches_runtime_and_default_off(monkeypatch):
+    """DDL parity only; live channel worker cannot use the PostgreSQL transport."""
+    from sqlalchemy import inspect
+    from apix_max.db import MaxChannelRegistry,ChannelShareIntent
+    from apix_max.app import Settings,create_app
+    from test_foundation import TOKEN,SECRET
+    assert urlparse(URL).hostname in ('localhost','127.0.0.1') and urlparse(URL).path=='/apix_max_test'
+    monkeypatch.setenv('APIX_MAX_DATABASE_URL',URL)
+    cfg=Config(str(Path(__file__).resolve().parents[1]/'alembic.ini'))
+    cfg.set_main_option('script_location',str(Path(__file__).resolve().parents[1]/'migrations'))
+    command.upgrade(cfg,'head')
+    store=Store(URL)
+    try:
+        db=inspect(store.engine)
+        for table in (MaxChannelRegistry.__table__,ChannelShareIntent.__table__):
+            actual={c['name']:(c['nullable'],bool(c.get('primary_key',False))) for c in db.get_columns(table.name)}
+            expected={c.name:(c.nullable,c.primary_key) for c in table.columns}
+            # PostgreSQL inspector exposes PK separately.
+            pk=set(db.get_pk_constraint(table.name)['constrained_columns'])
+            assert {k:(v[0],k in pk) for k,v in actual.items()}==expected
+            assert {x['name'] for x in db.get_indexes(table.name) if not x.get('duplicates_constraint')}=={i.name for i in table.indexes}
+        assert 'ck_max_channel_share_state' in {x['name'] for x in db.get_check_constraints('max_channel_share_intents')}
+        assert {'event_key'} in [set(x['column_names']) for x in db.get_unique_constraints('max_channel_share_intents')]
+        assert any(x['referred_table']=='max_users' and x['constrained_columns']==['actor_id'] for x in db.get_foreign_keys('max_channel_share_intents'))
+        with pytest.raises(ValueError):
+            create_app(Settings(URL,TOKEN,'test_max_bot',SECRET),store,synthetic_model_catalog=True,
+                publication_enabled=True,bot_flows_enabled=True,channel_share_enabled=True)
+    finally:store.engine.dispose()

@@ -738,6 +738,40 @@ class FeedPublication(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True),default=lambda: datetime.now(timezone.utc),nullable=False)
 
 
+class MaxChannelRegistry(Base):
+    """Only authenticated MAX bot-added/removed events; no inferred actor."""
+    __tablename__='max_channel_registry'
+    chat_id:Mapped[int]=mapped_column(BigInteger,primary_key=True,autoincrement=False)
+    event_stamp:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    active:Mapped[bool]=mapped_column(Boolean,nullable=False)
+
+
+class ChannelShareIntent(Base):
+    __tablename__='max_channel_share_intents'
+    __table_args__=(
+        CheckConstraint("state IN ('discover_queued','discovering','choose','preview_queued','previewing','ready','queued','sending','sent','rejected','unknown','cancelled','expired')",name='ck_max_channel_share_state'),
+        Index('ix_max_channel_share_state_created','state','created_at'),
+        Index('ix_max_channel_share_actor_source','actor_id','source_job_id'),
+    )
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    actor_id:Mapped[int]=mapped_column(ForeignKey('max_users.id'),nullable=False)
+    event_key:Mapped[str]=mapped_column(String(64),nullable=False,unique=True)
+    source_job_id:Mapped[int]=mapped_column(Integer,nullable=False)
+    source_key:Mapped[str]=mapped_column(String(36),nullable=False)
+    state:Mapped[str]=mapped_column(String(24),nullable=False)
+    revision:Mapped[int]=mapped_column(Integer,nullable=False)
+    choices:Mapped[list]=mapped_column(JSON,nullable=False)
+    target_chat_id:Mapped[int|None]=mapped_column(BigInteger,nullable=True)
+    target_stamp:Mapped[int|None]=mapped_column(BigInteger,nullable=True)
+    target_title:Mapped[str|None]=mapped_column(String(128),nullable=True)
+    payload:Mapped[dict|None]=mapped_column(JSON,nullable=True)
+    confirm_nonce:Mapped[str|None]=mapped_column(String(32),nullable=True)
+    post_mid:Mapped[str|None]=mapped_column(String(256),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
 class FeedLike(Base):
     __tablename__ = "max_feed_likes"
     generation_id: Mapped[int] = mapped_column(ForeignKey("max_feed_publications.generation_id",ondelete="CASCADE"),primary_key=True)
