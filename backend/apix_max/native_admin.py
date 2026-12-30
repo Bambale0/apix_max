@@ -46,7 +46,9 @@ class NativeAdmin:
 
     def handle(self,s,user,event):
         grants=self._available(s,user)
-        if user.is_blocked or not any(grants.values()):
+        manager=getattr(self,'management',None)
+        management=manager.available(s,user) if manager else {}
+        if user.is_blocked or not (any(grants.values()) or any(management.values())):
             return self._page('Доступ ограничен.')
         parts=event.value.split(':') if event.name=='callback' else []
         if event.name=='/adminprice':
@@ -55,6 +57,7 @@ class NativeAdmin:
         if event.name=='/admin' or event.value=='apix:menu:admin':
             labels={'finance':'📊 Статистика / Финансы','operations':'📋 Очередь генераций','catalog':'💳 Прайс-лист','users':'👥 Пользователи','credit':'💰 Начислить тестовые кредиты','moderation':'🗂 Промпты (модерация)'}
             rows=[[button(label,'apix:admin:'+key)] for key,label in labels.items() if grants[key]]
+            rows.extend([[button(label,f'apix:manage:{key}:list:0')] for key,label in {'trends':'👑 Тренды','tbank':'💳 Пакеты Т-Банка'}.items() if management.get(key)])
             return body('🔧 Панель администратора APIX MAX\n\nУправление в текстовом боте.',rows+[[home_button()]],self.username,append_app=False)
         if len(parts)<3 or not grants.get(parts[2],False):
             return self._page('Доступ ограничен.')

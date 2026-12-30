@@ -139,12 +139,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     content=NativeContent(settings.bot_username,feed,trends,library,previews_enabled=native_card_previews_enabled)
     pinterest= PinterestService(store,generations,enabled=pinterest_enabled,private_recipe=pinterest_private_recipe)
     from .native_admin import NativeAdmin
-    from .db import PromptModerator
+    from .db import PromptModerator,TrendManager,PaymentAdminRole
+    if preprod_context or synthetic_model_catalog:
+        if trends.enabled:bot_admin_roles=bot_admin_roles+(TrendManager,)
+        if tbank_admin.enabled:bot_admin_roles=bot_admin_roles+(PaymentAdminRole,)
     if library.enabled:bot_admin_roles=bot_admin_roles+(PromptModerator,)
     admin_panel=NativeAdmin(store,settings.bot_username,manual_credit,operations,finance,user_admin,catalog=catalog,library=library)
     bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles,model_preview_enabled=test_model_preview_enabled,content=content,preview_reference_hosts=preview_reference_hosts,native_paid_enabled=bool(preprod_context),admin_panel=admin_panel)
     from .native_repeat import NativeRepeat
     bot_flow.native_repeat=NativeRepeat(repeats,trends)
+    from .native_manager import NativeManager
+    bot_flow.native_manager=admin_panel.management=NativeManager(trends,tbank_admin,owner_id=preprod_context.owner_id if preprod_context else None,synthetic=synthetic_model_catalog)
     if test_model_preview_enabled:
         from .model_preview import media_preview_shapes
         preview_profiles = media_preview_shapes(bot_flow.previews)

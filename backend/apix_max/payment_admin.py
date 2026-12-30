@@ -1,5 +1,6 @@
 """Separate role and audited, optimistic payment plan/merchant edits."""
 import re
+from contextlib import nullcontext
 from pydantic import BaseModel,ConfigDict,Field
 from sqlalchemy import select,update
 from sqlalchemy.exc import IntegrityError
@@ -54,17 +55,17 @@ class PaymentAdmin:
             "merchant_ref":binding.merchant_ref if binding else None,"offer_id":binding.offer_id if binding else None,
             "product_name":binding.product_name if binding else None,"offer_name":binding.offer_name if binding else None}
 
-    def list(self,actor_id):
-        with self.store.transaction() as s:
+    def list(self,actor_id,*,session=None):
+        with (self.store.transaction() if session is None else nullcontext(session)) as s:
             self._require(s,actor_id)
             rows=s.execute(select(CreditPlan,PaymentBinding).outerjoin(PaymentBinding,(PaymentBinding.plan_key==CreditPlan.key)&(PaymentBinding.provider==self.provider)).order_by(CreditPlan.position)).all()
             return {"merchant_ref":self.merchant_ref,"activation_allowed":self.allow_activation,"plans":[self._view(*row) for row in rows]}
 
-    def change(self,actor_id,plan_key,data:PaymentConfig):
+    def change(self,actor_id,plan_key,data:PaymentConfig,*,session=None):
         if not uuid_string(data.offer_id) or any(not v.strip() or any(ord(c)<32 for c in v) for v in (data.product_name,data.offer_name)):
             raise ValueError("Некорректная привязка предложения")
         try:
-            with self.store.transaction() as s:
+            with (self.store.transaction() if session is None else nullcontext(session)) as s:
                 self._require(s,actor_id)
                 if data.enabled and not self.allow_activation:raise PaymentDisabled("Активация платежей закрыта до проверки мерчанта")
                 plan=s.scalar(select(CreditPlan).where(CreditPlan.key==plan_key).with_for_update())

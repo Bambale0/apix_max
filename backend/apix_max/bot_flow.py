@@ -270,6 +270,7 @@ class BotFlow:
         if d.get('video_editor') and (step not in ('confirm','prompt') or d.get('preview')):
             from .video_editor import render
             return render(self,None,d,credits,notice)
+        if step=='native_admin':return self.native_manager.render(self,d,notice)
         if step=='repeat':return self.native_repeat.render(self,d,credits,notice)
         if step=='pinterest':return self._render_pinterest(d,notice)
         if step=='cashout':return self._cash_view(d,credits,notice)
@@ -684,6 +685,9 @@ class BotFlow:
         return d,self._cash_view(d,user.credits_minor,'Кнопка устарела.')
 
     def handle(self,s,user,event,d,content_context=None):
+        manager=getattr(self,'native_manager',None)
+        if manager and (d.get('step')=='native_admin' or event.name=='callback' and event.value.startswith('apix:manage:')):
+            return manager.handle(self,s,user,event,d)
         repeat=getattr(self,'native_repeat',None)
         if repeat and self.content and event.name=='/start':
             target=event.identity.start_param
@@ -887,7 +891,7 @@ class BotFlow:
         reply=s.get(BotReply,rid)
         if event.timestamp<d.get('last_event',0):
             if event.callback_id:
-                reply.payload=self._render(d,user.credits_minor,'Кнопка устарела. Используйте актуальное меню.');return True
+                reply.payload=(self._unavailable('Кнопка устарела. Откройте актуальное меню.') if d.get('step')=='native_admin' else self._render(d,user.credits_minor,'Кнопка устарела. Используйте актуальное меню.'));return True
             reply.status='ignored';return False
         new,payload=self.handle(s,user,event,d,content_context)
         if new:new={**new,'last_event':event.timestamp}
