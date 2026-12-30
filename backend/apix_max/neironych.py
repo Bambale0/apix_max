@@ -6,6 +6,7 @@ read-only status/receipt lookup, bounded result bytes and no redirects.
 """
 from dataclasses import dataclass
 import base64
+import hashlib
 import binascii
 import json
 import re
@@ -17,12 +18,13 @@ import httpx
 from decimal import Decimal, InvalidOperation
 from .upload_tickets import UploadTicketTransport,UploadTicketError
 from .generation import ProviderOutcome
-from .media import MediaStore, MediaError, Output, StreamedOutput, MAX_MEDIA_BYTES, native_video_result_limit, spill_http_response
+from .media import MediaStore, MediaError, Output, StreamedOutput, MAX_MEDIA_BYTES, native_video_result_limit, native_image_result_limit,spill_http_response,ensure_media_space
 from .vision_frames import sampled_frames
 from .reference_policy import ReferencePolicy
 
 ORIGIN='https://api.xn--e1aikcel5c5a.online'
 MAX_JSON=96*1024*1024
+MAX_IMAGE_JSON=128*1024*1024
 
 @dataclass(frozen=True)
 class Route:
@@ -91,10 +93,12 @@ def image_type(data):
     return None
 
 class NeironychAdapter:
-    def __init__(self,client:httpx.Client,api_key:str,routes:dict[str,Route],media:MediaStore,*,enabled=False,upload_transport:UploadTicketTransport|None=None,video_result_max_bytes=MAX_MEDIA_BYTES):
+    def __init__(self,client:httpx.Client,api_key:str,routes:dict[str,Route],media:MediaStore,*,enabled=False,upload_transport:UploadTicketTransport|None=None,video_result_max_bytes=MAX_MEDIA_BYTES,image_result_max_bytes=MAX_MEDIA_BYTES,stream_image_results=False):
         if not api_key or '\r' in api_key or '\n' in api_key:raise ValueError('Separate provider credential required')
         self.client=client;self._key=api_key;self.routes=dict(routes);self.media=media;self.enabled=enabled;self.upload_transport=upload_transport
         self.video_result_max_bytes=native_video_result_limit(video_result_max_bytes)
+        self.image_result_max_bytes=native_image_result_limit(image_result_max_bytes)
+        self.stream_image_results=bool(stream_image_results or self.image_result_max_bytes>MAX_MEDIA_BYTES)
 
     def _json(self,method,path,*,operation=None,body=None,form=None,files=None):
         headers={'Authorization':'Bearer '+self._key,'Accept':'application/json'}
@@ -102,12 +106,13 @@ class NeironychAdapter:
         with self.client.stream(method,ORIGIN+path,headers=headers,json=body,data=form,files=files,
                                 follow_redirects=False,timeout=httpx.Timeout(30.0,connect=5.0)) as r:
             raw=bytearray()
-            bound=MAX_JSON if 200<=r.status_code<300 else 1024*1024
+            bound=(MAX_IMAGE_JSON if self.stream_image_results and path in ('/v1/images/generations','/v1/images/edits') else MAX_JSON) if 200<=r.status_code<300 else 1024*1024
             for chunk in r.iter_bytes():
                 if len(raw)+len(chunk)>bound:raise ValueError('Oversized provider response')
                 raw.extend(chunk)
             if not raw:return r.status_code,{}
             obj=json.loads(raw)
+            raw.clear()
             if not isinstance(obj,dict):raise ValueError('Invalid provider response')
             return r.status_code,obj
 
@@ -226,7 +231,40 @@ class NeironychAdapter:
         return '/v1/responses',{'model':route.upstream_model,'input':payload['prompt'],'stream':False,
                   'max_output_tokens':route.max_output_tokens},None,None
 
+    def _stream_image_result(self,body,count):
+        from .image_probe import verify_image
+        rows=body.get('data')
+        if self.media.store.engine.dialect.name!='sqlite' or not isinstance(rows,list) or len(rows)!=count:return ProviderOutcome('unknown')
+        outputs=[];temporary=None
+        try:
+            for i,row in enumerate(rows):
+                value=row.get('b64_json') if isinstance(row,dict) else None
+                if not isinstance(value,str) or not value or len(value)%4 or len(value)>((self.image_result_max_bytes+2)//3)*4:
+                    raise MediaError('Image transport bound')
+                temporary=tempfile.TemporaryDirectory(prefix='apix-max-image-result-')
+                path=Path(temporary.name)/'image'
+                ensure_media_space(path.parent,min(self.image_result_max_bytes,len(value)//4*3))
+                digest=hashlib.sha256();size=0
+                with path.open('xb') as f:
+                    for offset in range(0,len(value),65536):
+                        part=value[offset:offset+65536]
+                        if '=' in part and offset+len(part)<len(value):raise MediaError('Invalid base64')
+                        chunk=base64.b64decode(part,validate=True)
+                        size+=len(chunk)
+                        if size>self.image_result_max_bytes:raise MediaError('Image transport bound')
+                        f.write(chunk);digest.update(chunk)
+                with path.open('rb') as f:fmt=image_type(f.read(12))
+                if not fmt or not size or not verify_image(path,fmt[0]):raise MediaError('Image bytes not confirmed')
+                outputs.append(StreamedOutput(path,f'result-{i+1}.{fmt[1]}',fmt[0],size,digest.hexdigest(),None,temporary))
+                temporary=None
+            return ProviderOutcome('done',media=tuple(outputs))
+        except (MediaError,ValueError,binascii.Error,OSError):
+            if temporary is not None:temporary.cleanup()
+            for output in outputs:output.close()
+            return ProviderOutcome('unknown')
+
     def _image_result(self,body,count):
+        if self.stream_image_results:return self._stream_image_result(body,count)
         rows=body.get('data')
         if not isinstance(rows,list) or len(rows)!=count:return ProviderOutcome('unknown')
         outputs=[]
