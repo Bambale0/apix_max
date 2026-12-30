@@ -17,7 +17,7 @@ from .media import MediaStore, MediaError, MediaMissing, Output, StreamedOutput,
 from .reference_policy import ReferencePolicy
 from .image_dimensions import minimum_dimensions
 from .private_recipe import is_service_recipe
-from .happywan_billing import POLICY, round_reserve, actual_cost
+from .happywan_billing import POLICY, round_reserve, actual_cost, REFERENCE_TOTAL_VERSION, REFERENCE_LIMITS, REFERENCE_TOTAL_BYTES
 
 Kind = Literal['image', 'video', 'music', 'analysis', 'assistant']
 
@@ -38,7 +38,7 @@ class VerifiedModel(BaseModel):
     modes: list[Literal['text','image','video','audio']]
     counts: list[int]
     max_prompt: int = Field(ge=1,le=20000,strict=True)
-    max_refs: int = Field(ge=0,le=50,strict=True)
+    max_refs: int = Field(ge=0,le=70,strict=True)
     reference_kinds: list[Literal['image','video','audio','file']]
     reference_content_types: list[Literal['image/jpeg','image/png','image/webp']] = Field(default_factory=list)
     generate_audio_option: bool = False
@@ -74,6 +74,11 @@ class VerifiedModel(BaseModel):
 
     @model_validator(mode='after')
     def tier_contract(self):
+        if self.max_refs>50 or self.provider_route_version==REFERENCE_TOTAL_VERSION:
+            if (self.provider_route_version!=REFERENCE_TOTAL_VERSION or self.max_refs!=70 or self.reference_limits!=REFERENCE_LIMITS
+                or set(self.reference_kinds)!=set(REFERENCE_LIMITS) or self.max_reference_bytes!=REFERENCE_TOTAL_BYTES
+                or self.pricing!='per_second_with_video_refs' or self.reference_policy is not None):
+                raise ValueError('Expanded reference contract is HappyWan only')
         if self.aspect_ratio_modes and (not self.aspect_ratio or not set(self.aspect_ratio_modes)<=set(self.modes)):raise ValueError('Invalid ratio modes')
         if self.quality_by_mode and (set(self.quality_by_mode)!=set(self.modes) or any(not opts or not set(opts)<=set(self.quality) for opts in self.quality_by_mode.values())):raise ValueError('Invalid mode quality')
         if self.reference_max_aspect_milli and not self.reference_min_dimension:raise ValueError('Aspect limit requires photo dimensions')
@@ -113,9 +118,14 @@ class GenerationInput(BaseModel):
     quality: str | None = Field(default=None, max_length=32)
     resolution: str | None = Field(default=None, max_length=32)
     # Owner-owned opaque references only. The separate upload slice will bind them.
-    reference_ids: list[str] = Field(default_factory=list, max_length=50)
+    reference_ids: list[str] = Field(default_factory=list, max_length=70)
     generate_audio: bool | None = Field(default=None,strict=True)
     conversation: list[ConversationTurn] | None = Field(default=None,max_length=10)
+
+    @model_validator(mode='after')
+    def extended_reference_scope(self):
+        if self.model!='happywan' and len(self.reference_ids)>50:raise ValueError('Reference limit exceeded')
+        return self
 
 class SubmitInput(GenerationInput):
     request_key: str = Field(min_length=1,max_length=128)
@@ -191,7 +201,7 @@ class GenerationService:
             if (choices and value not in choices) or (not choices and value is not None):
                 raise GenerationError('Неподдерживаемый параметр: '+name)
         ids=params.reference_ids
-        if len(ids)>config.get('max_refs',0) or (params.mode!='text' and not ids) or (params.mode=='text' and ids):
+        if (len(ids)>50 and model.key!='happywan') or len(ids)>config.get('max_refs',0) or (params.mode!='text' and not ids) or (params.mode=='text' and ids):
             raise GenerationError('Недопустимое число референсов')
         extra_us=0
         measured_refs=[]
