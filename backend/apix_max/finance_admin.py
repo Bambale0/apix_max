@@ -1,6 +1,7 @@
 """Read-only MAX cash receipts and local credit usage, never procurement profit."""
 from datetime import datetime,time,timedelta,timezone
 from zoneinfo import ZoneInfo
+from .happywan_billing import captured_evidence, evidence_columns, evidence_payload
 from sqlalchemy import select,and_,or_,func,cast,String
 from sqlalchemy.orm import aliased
 from .db import User,FinanceAdminRole,PaymentInvoice as Invoice,PaymentRefundEvent as Refund,WalletEntry,WalletReservation,GenerationJob as Job,LavaRefundNotice
@@ -102,8 +103,8 @@ class FinanceAdmin:
         # Captured local credits are not rubles and do not imply supplier cost.
         reserve=aliased(WalletReservation);debit=aliased(WalletEntry);release=aliased(WalletEntry)
         op='generation:'+cast(Job.id,String)
-        completed=_bounded(s,select(Job.cost_minor,reserve.amount_minor.label('held'),reserve.status.label('reservation_status'),
-            debit.amount_minor.label('debit'),release.id.label('release')).select_from(Job)
+        completed=_bounded(s,select(Job.cost_minor,Job.model_key,*evidence_columns(Job),reserve.amount_minor.label('held'),reserve.status.label('reservation_status'),
+            debit.amount_minor.label('debit'),release.amount_minor.label('release')).select_from(Job)
             .outerjoin(reserve,and_(reserve.user_id==Job.user_id,reserve.operation_key==op))
             .outerjoin(debit,and_(debit.user_id==Job.user_id,debit.operation_key==op,debit.kind=='reserve'))
             .outerjoin(release,and_(release.user_id==Job.user_id,release.operation_key==op,release.kind=='refund'))
@@ -111,7 +112,7 @@ class FinanceAdmin:
         captured=0;spent=0;sponsored=0;invalid_jobs=0
         for row in completed:
             if row.cost_minor==0 and row.held is None and row.debit is None and row.release is None:sponsored+=1
-            elif row.cost_minor>0 and row.held==row.cost_minor and row.reservation_status=='captured' and row.debit==-row.cost_minor and row.release is None:
+            elif captured_evidence(row.model_key,evidence_payload(row),row.cost_minor,row.held,row.reservation_status,row.debit,row.release):
                 captured+=1;spent+=row.cost_minor
             else:invalid_jobs+=1
         def public(b):return {**b,'gross_minor':_money(b['gross_minor']),'refund_minor':_money(b['refund_minor']),'net_minor':_money(b['gross_minor']-b['refund_minor'])}

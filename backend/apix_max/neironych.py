@@ -4,7 +4,7 @@ Contract: neuronych/api-integrations d27b658 (OpenAPI + model catalog).
 Only the official origin receives the separate API key. Use once-only POSTs,
 read-only status/receipt lookup, bounded result bytes and no redirects.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import base64
 import hashlib
 import binascii
@@ -21,6 +21,7 @@ from .generation import ProviderOutcome
 from .media import MediaStore, MediaError, Output, StreamedOutput, MAX_MEDIA_BYTES, native_video_result_limit, native_image_result_limit,spill_http_response,ensure_media_space
 from .vision_frames import sampled_frames
 from .reference_policy import ReferencePolicy
+from .happywan_billing import actual_cost, parse_usage
 
 ORIGIN='https://api.xn--e1aikcel5c5a.online'
 MAX_JSON=96*1024*1024
@@ -351,15 +352,22 @@ class NeironychAdapter:
             state=body.get('status')
             if state=='done':
                 route=self.routes.get((payload or {}).get('model'))
+                actual=None
                 if (payload or {}).get('billable_duration_us') is not None or route is not None and route.require_billed_duration:
                     if route is None or payload.get('provider_route_version')!=route.version or not route.require_billed_duration:
                         return ProviderOutcome('unknown',result={'reason':'billing_mismatch'})
                     try:
                         expected=payload.get('billable_duration_us')
-                        billed=Decimal(str(body.get('usage',{}).get('billed_seconds')))*1_000_000
-                        if type(expected) is not int or expected<=0 or not billed.is_finite() or billed!=expected:return ProviderOutcome('unknown',result={'reason':'billing_mismatch'})
+                        reported=body.get('usage',{}).get('billed_seconds')
+                        if payload.get('settlement_policy') is not None:
+                            actual=parse_usage(reported)
+                            if actual_cost(route.upstream_model,payload,actual) is None:return ProviderOutcome('unknown',result={'reason':'billing_mismatch'})
+                        else:
+                            billed=Decimal(str(reported))*1_000_000
+                            if type(expected) is not int or expected<=0 or not billed.is_finite() or billed!=expected:return ProviderOutcome('unknown',result={'reason':'billing_mismatch'})
                     except (InvalidOperation,TypeError,AttributeError):return ProviderOutcome('unknown',result={'reason':'billing_mismatch'})
-                return self._video_bytes(task_id)
+                result=self._video_bytes(task_id)
+                return replace(result,billed_duration_us=actual) if result.state=='done' and actual is not None else result
             if state in ('failed','expired','cancelled'):return self._after_rejection(request_key,task_id=task_id)
             if state in ('pending','processing','running','submitted'):return ProviderOutcome('accepted',task_id=task_id)
         except (httpx.HTTPError,ValueError,TypeError):pass

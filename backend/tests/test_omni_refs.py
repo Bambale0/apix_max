@@ -70,7 +70,7 @@ def test_probe_exact_original_duration_and_omni_upload_billing(tmp_path,local):
     with pytest.raises(GenerationError):svc.quote(uid,'video',params.model_copy(update={'reference_ids':[invalid]}))
     job=svc.submit(uid,'video',SubmitInput(**params.model_dump(),request_key='synthetic',quote_revision=quote.revision,quoted_minor=quote.cost_minor))
     assert w.balance(uid)==6200
-    tickets=[];puts=[];posts=[];task=str(uuid4());usage=[9.25]
+    tickets=[];puts=[];posts=[];task=str(uuid4());usage=[9.51]
     def provider(req):
         assert req.headers['Authorization']=='Bearer '+KEY
         if req.url.path=='/v1/media/uploads':
@@ -100,9 +100,12 @@ def test_probe_exact_original_duration_and_omni_upload_billing(tmp_path,local):
         assert svc.get(uid,job['id'])['recovery_required'] and w.balance(uid)==6200
         # The same provider job is read only, never another paid submit.
         assert svc.reconcile_unknown_once(adapter,now=datetime.now(timezone.utc)+timedelta(seconds=30))
-        usage[0]=9.5
+        usage[0]=9.49
         assert svc.poll_once(adapter,now=datetime.now(timezone.utc)+timedelta(seconds=45))
-        assert svc.get(uid,job['id'])['status']=='done' and w.balance(uid)==6200 and len(posts)==1
+        assert svc.get(uid,job['id'])['status']=='done' and w.balance(uid)==6204 and len(posts)==1
+        assert svc.get(uid,job['id'])['cost_minor']==3796
+        assert not svc.poll_once(adapter,now=datetime.now(timezone.utc)+timedelta(seconds=60))
+        assert w.balance(uid)==6204
 
 def test_ticket_validation_and_no_redirects():
     calls=[]
@@ -127,3 +130,70 @@ def test_seedance_transport_is_separate_and_preflight_failure_never_submits(loca
         out=adapter.submit(request_key=str(uuid4()),actor_id=uid,kind='video',payload={'model':'seedance','prompt':'Synthetic','count':1,'mode':'image',
             'reference_ids':[ref],'duration':5,'resolution':'720p','provider_route_version':seed.version})
         assert out.state=='rejected' and calls==['/v1/media/uploads']
+
+def test_fractional_quote_rounds_up_to_hundredths(tmp_path,local):
+    from apix_max.db import MediaObject
+    store,media,svc,w,uid,_,route=local
+    mid=media.create_reference(uid,Output(clip_bytes(tmp_path),'movie.mp4','video/mp4'))['id']
+    with store.transaction() as s:s.get(MediaObject,mid).duration_us=2_253_001
+    params=GenerationInput(model='happywan',prompt='Synthetic',mode='video',reference_ids=[mid],
+        duration=5,resolution='720p',aspect_ratio='9:16')
+    q=svc.quote(uid,'video',params)
+    assert (q.billable_duration_us,q.cost_minor)==(7_260_000,2904)
+
+@pytest.mark.parametrize('bad',[None,True,False,'NaN','Infinity','1e999999','7.240000000000000000000000000000000001',3.99,9.491,90.01])
+def test_bad_public_usage_fails_closed(bad):
+    from apix_max.happywan_billing import parse_usage
+    assert parse_usage(bad) is None
+
+def test_capture_actual_is_idempotent_and_conflicting_replay_refused(local):
+    from apix_max.wallet import WalletConflict
+    store,_,_,wallet,uid,_,_=local
+    wallet.reserve(uid,'partial-synthetic',100)
+    for _ in range(2):
+        with store.transaction() as s:wallet.capture_actual_in(s,uid,'partial-synthetic',91)
+    assert wallet.balance(uid)==9909
+    with pytest.raises(WalletConflict):
+        with store.transaction() as s:wallet.capture_actual_in(s,uid,'partial-synthetic',92)
+    assert wallet.balance(uid)==9909
+
+def test_partial_capture_financial_evidence_and_legacy_strict(tmp_path,local):
+    from apix_max.operations_admin import OperationsAdmin
+    from apix_max.finance_admin import FinanceAdmin
+    from apix_max.funding_audit import FundingAudit
+    from apix_max.generation import ProviderOutcome
+    from apix_max.db import WalletReservation,WalletEntry
+    store,media,svc,w,uid,_,route=local
+    mid=media.create_reference(uid,Output(clip_bytes(tmp_path),'movie.mp4','video/mp4'))['id']
+    p=GenerationInput(model='happywan',prompt='Synthetic',mode='video',reference_ids=[mid],
+        duration=5,resolution='720p',aspect_ratio='9:16')
+    q=svc.quote(uid,'video',p)
+    jid=svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key='partial',quote_revision=q.revision,quoted_minor=q.cost_minor))['id']
+    with store.transaction() as s:s.get(GenerationJob,jid).status='processing'
+    out=ProviderOutcome('done',media=(Output(RESULT,'result.mp4','video/mp4'),),billed_duration_us=7_240_000)
+    assert svc._settle(jid,'processing',out)
+    assert not svc._settle(jid,'processing',out)
+    assert w.balance(uid)==7104
+    ops=OperationsAdmin(store,enabled=True);ops.grant_local(1)
+    fin=FinanceAdmin(store,enabled=True);fin.grant_local(1)
+    card=ops.listing(uid,job_id=jid)['items'][0]
+    assert card['ledger_evidence']=='matched' and card['reservation_minor']==2900 and card['cost_minor']==2896 and card['refund_minor']==4
+    assert fin.report(uid,1)['usage']['captured_credits_minor']=='2896'
+    with store.transaction() as s:
+        evidence=FundingAudit(store).audit_in(s,jid)
+        assert evidence['capture_verified'] and evidence['cost_minor']==2896
+        row=s.get(GenerationJob,jid)
+        assert row.payload['reserved_cost_minor']==2900 and row.payload['actual_billable_duration_us']==7_240_000
+        # A corrupt residual refund must not match the evidence.
+        e=s.scalar(select(WalletEntry).where(WalletEntry.operation_key==f'generation:{jid}',WalletEntry.kind=='refund'))
+        e.amount_minor=3
+    assert ops.listing(uid,job_id=jid)['items'][0]['ledger_evidence']=='mismatch'
+    # Existing immutable jobs have no policy snapshot and keep the exact usage check.
+    old={'model':'happywan','provider_route_version':route.version,'billable_duration_us':7250000}
+    task=str(uuid4()); op=str(uuid4())
+    def provider(req):
+        if req.url.path.endswith('/content'):pytest.fail('Legacy mismatch must not download')
+        return httpx.Response(200,json={'request_id':task,'status':'done','usage':{'billed_seconds':7.24}})
+    with httpx.Client(transport=httpx.MockTransport(provider)) as api:
+        adapter=NeironychAdapter(api,KEY,{'happywan':route},media,enabled=True)
+        assert adapter.poll(task_id=task,request_key=op,actor_id=uid,payload=old).result=={'reason':'billing_mismatch'}

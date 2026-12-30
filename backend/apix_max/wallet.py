@@ -173,6 +173,21 @@ class Wallet:
             self._apply(s, user_id, "refund", key, row.amount_minor)
         return self._view(row)
 
+    def capture_actual_in(self,s,user_id,key,actual_minor):
+        """One atomic capture of a held reservation, refunding only verified unused credits."""
+        validate_key(key);validate_amount(actual_minor)
+        row=s.scalar(select(WalletReservation).where(WalletReservation.user_id==user_id,WalletReservation.operation_key==key).with_for_update())
+        if row is None or row.status not in ('held','captured') or actual_minor>row.amount_minor:
+            raise WalletConflict("Invalid actual settlement")
+        refund=row.amount_minor-actual_minor
+        changed=s.scalar(update(WalletReservation).where(WalletReservation.id==row.id,WalletReservation.status=='held')
+            .values(status='captured').returning(WalletReservation.id)) is not None
+        if changed and refund:self._apply(s,user_id,'refund',key,refund)
+        else:
+            previous=s.scalar(select(WalletEntry.amount_minor).where(WalletEntry.user_id==user_id,WalletEntry.operation_key==key,WalletEntry.kind=='refund'))
+            if previous!=(refund or None):raise WalletConflict("Actual settlement mismatch")
+        return self._view(row)
+
     def _transition(self, user_id, key, target):
         with self.store.transaction() as s:
             return self.transition_in(s, user_id, key, target)

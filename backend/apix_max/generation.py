@@ -17,6 +17,7 @@ from .media import MediaStore, MediaError, MediaMissing, Output, StreamedOutput,
 from .reference_policy import ReferencePolicy
 from .image_dimensions import minimum_dimensions
 from .private_recipe import is_service_recipe
+from .happywan_billing import POLICY, round_reserve, actual_cost
 
 Kind = Literal['image', 'video', 'music', 'analysis', 'assistant']
 
@@ -128,6 +129,7 @@ class Quote:
     balance_minor: int
     provider_route_version: str | None = None
     billable_duration_us: int | None = None
+    unit_price_minor: int | None = None
 
 @dataclass(frozen=True)
 class ProviderOutcome:
@@ -137,6 +139,7 @@ class ProviderOutcome:
     task_id: str | None = None
     result: dict | None = None
     media: tuple[Output | StreamedOutput, ...] = ()
+    billed_duration_us: int | None = None
 
 class Provider(Protocol):
     def submit(self, *, request_key: str, actor_id: int, kind: Kind, payload: dict) -> ProviderOutcome: ...
@@ -234,13 +237,19 @@ class GenerationService:
         else:
             try: validate_amount(unit)
             except ValueError as exc: raise GenerationDisabled('Стоимость неизвестна') from exc
-        billable_us=None
+        billable_us=None; settlement_rate=None
         if config.get('pricing')=='fixed': cost=unit if config['fixed_bundle_outputs'] is not None or config['task_price_for_counts'] else unit*params.count
         elif config.get('pricing')=='per_second' and params.duration:
             cost=unit*params.duration*params.count
             if config['require_billed_duration']:billable_us=params.duration*1_000_000*params.count
         elif config.get('pricing')=='per_second_with_video_refs' and params.duration:
             billable_us=params.duration*1_000_000+extra_us
+            if model.key=='happywan' and extra_us:
+                if extra_us>45_000_000 or params.count!=1:
+                    raise GenerationError('Общая длительность видеореференсов превышает лимит')
+                billable_us=round_reserve(billable_us)
+                if billable_us<4_000_000:raise GenerationError('Суммарная длительность должна быть не менее 4 секунд')
+                settlement_rate=unit
             cost=(unit*billable_us*params.count+999999)//1000000
         else: raise GenerationDisabled('Стоимость неизвестна')
         if not sponsored:
@@ -248,7 +257,7 @@ class GenerationService:
             except ValueError as exc: raise GenerationError('Стоимость вне диапазона') from exc
         user=s.get(User,user_id)
         if not user or user.is_blocked: raise GenerationDisabled('Аккаунт недоступен')
-        return Quote(model.revision,cost,user.credits_minor,config.get('provider_route_version'),billable_us)
+        return Quote(model.revision,cost,user.credits_minor,config.get('provider_route_version'),billable_us,settlement_rate)
 
     def quote(self,user_id,kind,params):
         with self.store.transaction() as s: return self._quote_in(s,user_id,kind,params)
@@ -300,6 +309,7 @@ class GenerationService:
             raise QuoteChanged('Цена изменилась. Подтвердите новый расчёт')
         payload['provider_route_version']=quote.provider_route_version
         if quote.billable_duration_us is not None:payload['billable_duration_us']=quote.billable_duration_us
+        if quote.unit_price_minor is not None:payload.update(settlement_policy=POLICY,reserved_cost_minor=quote.cost_minor,unit_price_minor=quote.unit_price_minor)
         claim=self.store.insert(GenerationJob).values(user_id=user_id,request_key=params.request_key,
             request_hash=fingerprint,kind=kind,model_key=params.model,catalog_revision=quote.revision,
             cost_minor=quote.cost_minor,payload=payload,status='pending',provider_client_id=str(uuid.uuid4()),
@@ -374,6 +384,11 @@ class GenerationService:
             elif state=='rejected':
                 status='failed'; error='not_accepted'; completed=datetime.now(timezone.utc)
             else: status='unknown'; error=outcome.result['reason'] if outcome.result in ({'reason':'billing_mismatch'},{'reason':'terminal_unverified'}) else 'outcome_unknown'
+            final_cost=None
+            if status=='done' and row.payload.get('settlement_policy') is not None:
+                final_cost=actual_cost(row.model_key,row.payload,outcome.billed_duration_us)
+                if final_cost is None or row.payload.get('reserved_cost_minor')!=row.cost_minor:
+                    status='unknown'; error='billing_mismatch'; completed=None; result=None; final_cost=None
             values={'status':status,'result':result,'error_code':error,'completed_at':completed}
             if task_id is not None:
                 values['provider_task_id']=task_id; values['poll_after']=datetime.now(timezone.utc)
@@ -382,7 +397,11 @@ class GenerationService:
             if changed is None:return False
             if status=='done' and row.kind in ('image','video','music'):
                 row.result={'media_ids':[(MediaStore(self.store,self.image_result_max_bytes if row.kind=='image' else self.video_result_max_bytes).create_streamed_in(s,row.user_id,'result',x) if isinstance(x,StreamedOutput) else self.media.create_in(s,row.user_id,'result',x)).id for x in outcome.media]}
-            if status in ('done','failed') and row.cost_minor>0:
+            if final_cost is not None:
+                self.wallet.capture_actual_in(s,row.user_id,f'generation:{job_id}',final_cost)
+                row.payload={**row.payload,'actual_billable_duration_us':outcome.billed_duration_us}
+                row.cost_minor=final_cost
+            elif status in ('done','failed') and row.cost_minor>0:
                 self.wallet.transition_in(s,row.user_id,f'generation:{job_id}','captured' if status=='done' else 'refunded')
             return True
 

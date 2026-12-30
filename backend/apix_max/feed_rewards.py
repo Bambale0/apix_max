@@ -1,6 +1,7 @@
 """Fixed original-author royalty for an explicitly admitted paid feed repeat."""
 from datetime import datetime,timezone
 from pydantic import BaseModel,ConfigDict,Field
+from .happywan_billing import captured_evidence
 from sqlalchemy import select,update,func
 from .db import (FeedRewardPolicy,FeedRewardPolicyChange,FeedRewardIntent,FeedRewardPayout,GenerationJob,
     WalletReservation,WalletEntry,User,ReferralAccount)
@@ -100,9 +101,10 @@ class FeedRewardService:
             reserve=s.scalar(select(WalletReservation).where(WalletReservation.user_id==job.user_id,
                 WalletReservation.operation_key==f"generation:{job.id}"))
             debit=s.scalar(select(WalletEntry).where(WalletEntry.user_id==job.user_id,WalletEntry.operation_key==f"generation:{job.id}",WalletEntry.kind=="reserve"))
+            refund=s.scalar(select(WalletEntry.amount_minor).where(WalletEntry.user_id==job.user_id,WalletEntry.operation_key==f"generation:{job.id}",WalletEntry.kind=="refund"))
             if (not root or not job.completed_at or not job.result or not job.result.get("media_ids") or
                 (intent.root_id,intent.author_id,intent.remixer_id)!=(root.id,root.user_id,job.user_id) or
-                not reserve or reserve.status!="captured" or reserve.amount_minor!=job.cost_minor or not debit or debit.amount_minor!=-job.cost_minor):
+                not reserve or not debit or not captured_evidence(job.model_key,job.payload,job.cost_minor,reserve.amount_minor,reserve.status,debit.amount_minor,refund)):
                 intent.status="review";intent.settled_at=stamp;return "review"
             owner=s.scalar(select(User).where(User.id==intent.author_id).with_for_update(key_share=True))
             if not owner or owner.is_blocked:
