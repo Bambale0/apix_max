@@ -122,7 +122,8 @@ class TestPoller:
     def deliver_results(self):
         with httpx.Client(timeout=httpx.Timeout(30,connect=5),trust_env=False,follow_redirects=False,verify=os.environ.get('SSL_CERT_FILE') or True) as client:
             hosts={'image':('iu.oneme.ru',),'video':('omub.okcdn.ru',),'audio':('omu.okcdn.ru',),'file':('fu.oneme.ru',)}
-            transport=MaxResultTransport(client,self.settings.bot_token,upload_hosts=hosts,enabled=True)
+            from .media import native_video_result_limit
+            transport=MaxResultTransport(client,self.settings.bot_token,upload_hosts=hosts,enabled=True,video_result_max_bytes=native_video_result_limit())
             return (materialize_once(self.store,enabled=True),drain_result_once(self.store,transport,enabled=True))
 
     def ready(self):

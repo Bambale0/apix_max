@@ -9,13 +9,15 @@ import base64
 import binascii
 import json
 import re
+import tempfile
+from pathlib import Path
 from typing import Literal
 from uuid import UUID
 import httpx
 from decimal import Decimal, InvalidOperation
 from .upload_tickets import UploadTicketTransport,UploadTicketError
 from .generation import ProviderOutcome
-from .media import MediaStore, MediaError, Output
+from .media import MediaStore, MediaError, Output, StreamedOutput, MAX_MEDIA_BYTES, native_video_result_limit, spill_http_response
 from .vision_frames import sampled_frames
 from .reference_policy import ReferencePolicy
 
@@ -89,9 +91,10 @@ def image_type(data):
     return None
 
 class NeironychAdapter:
-    def __init__(self,client:httpx.Client,api_key:str,routes:dict[str,Route],media:MediaStore,*,enabled=False,upload_transport:UploadTicketTransport|None=None):
+    def __init__(self,client:httpx.Client,api_key:str,routes:dict[str,Route],media:MediaStore,*,enabled=False,upload_transport:UploadTicketTransport|None=None,video_result_max_bytes=MAX_MEDIA_BYTES):
         if not api_key or '\r' in api_key or '\n' in api_key:raise ValueError('Separate provider credential required')
         self.client=client;self._key=api_key;self.routes=dict(routes);self.media=media;self.enabled=enabled;self.upload_transport=upload_transport
+        self.video_result_max_bytes=native_video_result_limit(video_result_max_bytes)
 
     def _json(self,method,path,*,operation=None,body=None,form=None,files=None):
         headers={'Authorization':'Bearer '+self._key,'Accept':'application/json'}
@@ -271,6 +274,24 @@ class NeironychAdapter:
         except (httpx.HTTPError,ValueError,TypeError,KeyError):return ProviderOutcome('unknown')
 
     def _video_bytes(self,task_id):
+        if self.video_result_max_bytes>MAX_MEDIA_BYTES:
+            if self.media.store.engine.dialect.name!='sqlite':return ProviderOutcome('unknown')
+            temporary=tempfile.TemporaryDirectory(prefix='apix-max-video-result-')
+            try:
+                path=Path(temporary.name)/'video'
+                with self.client.stream('GET',ORIGIN+'/v1/videos/'+task_id+'/content',
+                  headers={'Authorization':'Bearer '+self._key,'Accept-Encoding':'identity'},
+                  follow_redirects=False,timeout=httpx.Timeout(30.0,connect=5.0)) as r:
+                    size,digest=spill_http_response(r,path,self.video_result_max_bytes,seconds=180)
+                with path.open('rb') as f:header=f.read(12)
+                if len(header)<12:raise MediaError('Invalid video')
+                if header[4:8]==b'ftyp':fmt=('video/quicktime','mov') if header[8:12]==b'qt  ' else ('video/mp4','mp4')
+                elif header[:4]==b'\x1a\x45\xdf\xa3':fmt=('video/webm','webm')
+                else:raise MediaError('Invalid video')
+                return ProviderOutcome('done',media=(StreamedOutput(path,'result.'+fmt[1],fmt[0],size,digest,None,temporary),))
+            except (MediaError,httpx.HTTPError,OSError):
+                temporary.cleanup()
+                return ProviderOutcome('unknown')
         with self.client.stream('GET',ORIGIN+'/v1/videos/'+task_id+'/content',headers={'Authorization':'Bearer '+self._key},
                                 follow_redirects=False,timeout=httpx.Timeout(30.0,connect=5.0)) as r:
             if r.status_code!=200:return ProviderOutcome('unknown')

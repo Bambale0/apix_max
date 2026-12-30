@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from sqlalchemy import and_, false, func, or_, select, true, update
 from .db import CatalogModel, GenerationJob, MarketTaskClaim, MediaObject, Store, User
 from .wallet import Wallet, validate_key, validate_amount, WalletConflict
-from .media import MediaStore, MediaError, MediaMissing, Output
+from .media import MediaStore, MediaError, MediaMissing, Output, StreamedOutput, MAX_MEDIA_BYTES, native_video_result_limit
 from .reference_policy import ReferencePolicy
 from .image_dimensions import minimum_dimensions
 from .private_recipe import is_service_recipe
@@ -136,7 +136,7 @@ class ProviderOutcome:
     state: Literal['accepted','done','rejected','unknown']
     task_id: str | None = None
     result: dict | None = None
-    media: tuple[Output, ...] = ()
+    media: tuple[Output | StreamedOutput, ...] = ()
 
 class Provider(Protocol):
     def submit(self, *, request_key: str, actor_id: int, kind: Kind, payload: dict) -> ProviderOutcome: ...
@@ -144,8 +144,10 @@ class Provider(Protocol):
     def recover(self, *, request_key: str, actor_id: int, kind: Kind, payload: dict) -> ProviderOutcome: ...
 
 class GenerationService:
-    def __init__(self,store:Store,*,enabled:bool=False,route_scope=None,owner_scope=None):
+    def __init__(self,store:Store,*,enabled:bool=False,route_scope=None,owner_scope=None,video_result_max_bytes=MAX_MEDIA_BYTES):
         self.store=store; self.wallet=Wallet(store); self.media=MediaStore(store); self.enabled=enabled
+        self.video_result_max_bytes=native_video_result_limit(video_result_max_bytes)
+        if self.video_result_max_bytes>MAX_MEDIA_BYTES and (owner_scope is None or store.engine.dialect.name!='sqlite'):raise ValueError('Large video results require dedicated owner SQLite runtime')
         # None retains the isolated service/test behavior. Every external
         # worker must supply an explicit (key, kind, immutable route version)
         # set; an empty set never claims or modifies any job.
@@ -329,6 +331,20 @@ class GenerationService:
             return [self._view(row) for row in rows]
 
     def _settle(self,job_id,expected,outcome:ProviderOutcome):
+        try:return self._settle_in_transaction(job_id,expected,outcome)
+        finally:
+            if isinstance(outcome,ProviderOutcome):
+                for output in outcome.media:
+                    if isinstance(output,StreamedOutput):output.close()
+
+    def _result_kind(self,output):
+        if isinstance(output,StreamedOutput):
+            if self.owner_scope is None or not MAX_MEDIA_BYTES<self.video_result_max_bytes or not 0<output.size_bytes<=self.video_result_max_bytes or output.content_type not in ('video/mp4','video/quicktime','video/webm'):
+                raise MediaError('Unverified streamed result')
+            return 'video'
+        return self.media.validate(output)
+
+    def _settle_in_transaction(self,job_id,expected,outcome:ProviderOutcome):
         if not isinstance(outcome,ProviderOutcome): outcome=ProviderOutcome('unknown')
         with self.store.transaction() as s:
             # Lock the job before creating any result object; a competing poll
@@ -348,7 +364,7 @@ class GenerationService:
             elif state=='done' and row.kind in ('image','video','music') and outcome.result is None:
                 expected_kind='audio' if row.kind=='music' else row.kind
                 try:
-                    valid=len(outcome.media)==row.payload['count'] and all(self.media.validate(x)==expected_kind for x in outcome.media)
+                    valid=len(outcome.media)==row.payload['count'] and all(self._result_kind(x)==expected_kind for x in outcome.media)
                 except (MediaError,TypeError):valid=False
                 if valid:
                     status='done'; completed=datetime.now(timezone.utc)
@@ -363,7 +379,7 @@ class GenerationService:
             changed=s.scalar(update(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.status==expected,self._worker_scope()).values(**values).returning(GenerationJob.id))
             if changed is None:return False
             if status=='done' and row.kind in ('image','video','music'):
-                row.result={'media_ids':[self.media.create_in(s,row.user_id,'result',x).id for x in outcome.media]}
+                row.result={'media_ids':[(MediaStore(self.store,self.video_result_max_bytes).create_streamed_in(s,row.user_id,'result',x) if isinstance(x,StreamedOutput) else self.media.create_in(s,row.user_id,'result',x)).id for x in outcome.media]}
             if status in ('done','failed') and row.cost_minor>0:
                 self.wallet.transition_in(s,row.user_id,f'generation:{job_id}','captured' if status=='done' else 'refunded')
             return True
