@@ -2,6 +2,7 @@
 from datetime import datetime,timezone
 import hashlib
 import json
+from .happywan_billing import reserved_cost
 from sqlalchemy import select
 from .db import FeedFundingClaim,GenerationJob,WalletEntry
 from .funding_audit import FundingAudit,MAX_LEDGER
@@ -42,10 +43,11 @@ class ForwardFunding:
         if not claim:return 'no_admission_evidence'
         job=s.get(GenerationJob,job_id);source=s.get(GenerationJob,claim.source_id)
         root=FeedRewardService._root(s,job,source)
-        if not root or claim.evidence_version!=1 or (claim.root_id,claim.author_id,claim.remixer_id,claim.cost_minor)!=(root.id,root.user_id,job.user_id,job.cost_minor):return 'review'
+        reserved=reserved_cost(job.model_key,job.payload,job.cost_minor,job.status=='done') if job else None
+        if not root or reserved is None or claim.evidence_version!=1 or (claim.root_id,claim.author_id,claim.remixer_id,claim.cost_minor)!=(root.id,root.user_id,job.user_id,reserved):return 'review'
         debit,digest=_prefix(s,job.user_id,cutoff=claim.debit_id)
-        if not debit or digest!=claim.ledger_digest or (debit.id,debit.kind,debit.operation_key,debit.amount_minor)!=(claim.debit_id,'reserve',f'generation:{job.id}',-job.cost_minor):return 'review'
-        if evidence['minimum_cash_funded_minor']!=claim.cost_minor:return 'review'
+        if not debit or digest!=claim.ledger_digest or (debit.id,debit.kind,debit.operation_key,debit.amount_minor)!=(claim.debit_id,'reserve',f'generation:{job.id}',-reserved):return 'review'
+        if evidence['minimum_cash_funded_minor']!=job.cost_minor:return 'review'
         if evidence['capture_verified'] and evidence['state']=='fully_cash_lower_bound':return 'captured_candidate_only'
         if evidence['reason']=='capture_not_verified':return 'capture_pending'
         return 'review'

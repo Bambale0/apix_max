@@ -5,6 +5,7 @@ A single joined statement supplies job and exact local reservation/ledger
 evidence from the same statement snapshot; no fabricated upstream receipt.
 """
 from datetime import datetime,timedelta,timezone
+from .happywan_billing import captured_evidence, evidence_columns, evidence_payload, reserved_cost
 from sqlalchemy import select,func,cast,String,literal,and_
 from sqlalchemy.orm import aliased
 from .db import User,OperationsAdminRole,GenerationJob as Job,WalletReservation,WalletEntry
@@ -45,7 +46,7 @@ class OperationsAdmin:
     def _query(filters,limit):
         # Only the required scalar columns are read, never private payload/result.
         page=select(Job.id,Job.user_id,Job.model_key,Job.kind,Job.status,Job.cost_minor,Job.catalog_revision,
-            Job.created_at,Job.claimed_at,Job.completed_at,Job.poll_after,Job.error_code,
+            *evidence_columns(Job),Job.created_at,Job.claimed_at,Job.completed_at,Job.poll_after,Job.error_code,
             Job.provider_task_id.is_not(None).label('has_provider_task'),Job.provider_client_id.is_not(None).label('has_operation')
             ).where(*filters).order_by(Job.id.desc()).limit(limit).subquery()
         r=aliased(WalletReservation);debit=aliased(WalletEntry);refund=aliased(WalletEntry)
@@ -62,7 +63,8 @@ class OperationsAdmin:
         if cost==0:
             evidence='not_applicable' if row.kind in ('analysis','assistant') and all(v is None for v in (row.reservation_status,row.reservation_minor,row.debit_minor,row.refund_minor)) else 'mismatch'
         elif row.reservation_status is None:evidence='missing'
-        elif row.reservation_status!=expected or row.reservation_minor!=cost or row.debit_minor!=-cost or (row.refund_minor!=cost if expected=='refunded' else row.refund_minor is not None):evidence='mismatch'
+        elif state=='done':evidence='matched' if captured_evidence(row.model_key,evidence_payload(row),cost,row.reservation_minor,row.reservation_status,row.debit_minor,row.refund_minor) else 'mismatch'
+        elif reserved_cost(row.model_key,evidence_payload(row),cost,False)!=cost or row.reservation_status!=expected or row.reservation_minor!=cost or row.debit_minor!=-cost or (row.refund_minor!=cost if expected=='refunded' else row.refund_minor is not None):evidence='mismatch'
         else:evidence='matched'
         flag=None
         if state=='unknown':flag='reconciliation_required'

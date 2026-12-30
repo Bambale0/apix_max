@@ -6,6 +6,7 @@ first (worst case). At the target, available noncash is assumed spent first.
 This computes a guaranteed lower bound, not a reconstruction of user intent.
 All refund/debt/dispute history and incomplete snapshots fail closed.
 """
+from .happywan_billing import captured_evidence, evidence_columns, evidence_payload, reserved_cost
 from sqlalchemy import select,and_,or_
 from .db import User,GenerationJob,WalletEntry,WalletDebtEntry,WalletReservation,PaymentInvoice,PaymentRefundEvent,LavaRefundNotice
 from .operations_admin import OperationsAdmin,OperationsConflict
@@ -37,11 +38,13 @@ class FundingAudit:
     def audit_in(self,s,job_id):
         """Caller must provide a consistent read-only snapshot for an audit."""
         j=s.execute(select(GenerationJob.id,GenerationJob.user_id,GenerationJob.cost_minor,GenerationJob.kind,GenerationJob.status,
-            GenerationJob.completed_at).where(GenerationJob.id==job_id)).one_or_none()
+            GenerationJob.completed_at,GenerationJob.model_key,*evidence_columns(GenerationJob)).where(GenerationJob.id==job_id)).one_or_none()
         result=lambda **kw:self._result(job_id,cost=j.cost_minor if j else None,**kw)
         if j is None:return result(reason='job_missing')
         if j.cost_minor==0:return result(state='not_applicable',reason='sponsored_zero',lower=0)
         if j.cost_minor<0:return result(reason='invalid_cost')
+        snapshot=evidence_payload(j); reserved=reserved_cost(j.model_key,snapshot,j.cost_minor,j.status=='done')
+        if reserved is None:return result(reason='reserve_evidence_mismatch')
         uid=j.user_id;operation=f'generation:{job_id}'
         account=s.execute(select(User.credits_minor,User.credit_debt_minor).where(User.id==uid)).one_or_none()
         if not account:return result(reason='account_missing')
@@ -92,9 +95,9 @@ class FundingAudit:
             if type(delta) is not int or not delta or running+delta<0 or running+delta!=e.balance_after:
                 return result(reason='ledger_balance_mismatch',rows=rows)
             if e.kind=='reserve' and e.operation_key==operation:
-                if delta!=-j.cost_minor or lower is not None:return result(reason='reserve_evidence_mismatch',rows=rows)
+                if delta!=-reserved or lower is not None:return result(reason='reserve_evidence_mismatch',rows=rows)
                 # Proven minimum, even if all earlier debits consumed cash.
-                lower=max(0,j.cost_minor-(running-cash_floor))
+                lower=max(0,reserved-(running-cash_floor))
             if delta<0:cash_floor=max(0,cash_floor+delta)
             elif e.kind=='credit' and e.operation_key in cash_keys:cash_floor+=delta
             # All other inflows, including reservation releases and all
@@ -106,10 +109,14 @@ class FundingAudit:
         reservation=s.execute(select(WalletReservation.status,WalletReservation.amount_minor).where(
             WalletReservation.user_id==uid,WalletReservation.operation_key==operation)).one_or_none()
         refunds=[e for e in entries if e.operation_key==operation and e.kind=='refund']
-        if not reservation or reservation.amount_minor!=j.cost_minor:return result(reason='reserve_evidence_mismatch',rows=rows)
-        if reservation.status=='refunded' and j.status=='failed' and len(refunds)==1 and refunds[0].amount_minor==j.cost_minor:
+        if not reservation or reservation.amount_minor!=reserved:return result(reason='reserve_evidence_mismatch',rows=rows)
+        if reservation.status=='refunded' and j.status=='failed' and len(refunds)==1 and refunds[0].amount_minor==reserved:
             return result(state='not_applicable',reason='reservation_released',lower=0,rows=rows)
-        if refunds:return result(reason='reserve_evidence_mismatch',rows=rows)
+        if j.status=='done':
+            if len(refunds)>1 or not captured_evidence(j.model_key,snapshot,j.cost_minor,reservation.amount_minor,reservation.status,-reserved,refunds[0].amount_minor if refunds else None):
+                return result(reason='reserve_evidence_mismatch',rows=rows)
+            lower=max(0,lower-(reserved-j.cost_minor))
+        elif refunds:return result(reason='reserve_evidence_mismatch',rows=rows)
         if j.status!='done' or reservation.status!='captured' or not j.completed_at:
             return result(reason='capture_not_verified',lower=lower if reservation.status=='held' else None,rows=rows)
         category='fully_cash_lower_bound' if lower==j.cost_minor else 'partial_cash_lower_bound' if lower else 'cash_not_proven'
