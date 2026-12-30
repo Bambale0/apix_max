@@ -72,12 +72,15 @@ class RepeatService:
 
     def plan(self,job_id):
         with self.store.transaction() as s:
-            job,published=self._source(s,job_id)
-            return {'recipe_key':published.public_key,'model':job.model_key,'kind':job.kind,
-                    'reference_count':len(job.payload.get('reference_ids') or []),'count':job.payload['count'],
-                    'mode':job.payload['mode'],'duration':job.payload.get('duration'),
-                    'aspect_ratio':job.payload.get('aspect_ratio'),'quality':job.payload.get('quality'),
-                    'resolution':job.payload.get('resolution')}
+            return self.plan_in(s,job_id)
+
+    def plan_in(self,s,job_id):
+        job,published=self._source(s,job_id)
+        return {'recipe_key':published.public_key,'model':job.model_key,'kind':job.kind,
+                'reference_count':len(job.payload.get('reference_ids') or []),'count':job.payload['count'],
+                'mode':job.payload['mode'],'duration':job.payload.get('duration'),
+                'aspect_ratio':job.payload.get('aspect_ratio'),'quality':job.payload.get('quality'),
+                'resolution':job.payload.get('resolution')}
 
     @staticmethod
     def _input(job,request):
@@ -97,31 +100,37 @@ class RepeatService:
 
     def quote(self,actor,job_id,request):
         with self.store.transaction() as s:
-            job,_=self._source(s,job_id,request.recipe_key)
-            params=self._input(job,request)
-            self._validate_new_refs(s,actor,params)
-            return self.generation._quote_in(s,actor,job.kind,params)
+            return self.quote_in(s,actor,job_id,request)
+
+    def quote_in(self,s,actor,job_id,request):
+        job,_=self._source(s,job_id,request.recipe_key)
+        params=self._input(job,request)
+        self._validate_new_refs(s,actor,params)
+        return self.generation._quote_in(s,actor,job.kind,params)
 
     def submit(self,actor,job_id,request:RepeatSubmit):
+        with self.store.transaction() as s:
+            return self.submit_in(s,actor,job_id,request)
+
+    def submit_in(self,s,actor,job_id,request:RepeatSubmit):
         validate_key(request.request_key)
         fingerprint=hashlib.sha256(json.dumps({'repeat_source':job_id,**request.model_dump(exclude={'request_key'})},
             sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
-        with self.store.transaction() as s:
-            # Existing request can recover even if the owner subsequently revokes a publication.
-            prior=self.generation.prior_in(s,actor,request.request_key,fingerprint)
-            if prior is not None:
-                return self.generation._view(prior)
-            job,published=self._source(s,job_id,request.recipe_key,lock=True)
-            prior=self.generation.prior_in(s,actor,request.request_key,fingerprint)
-            if prior is not None:return self.generation._view(prior)
-            params=self._input(job,request)
-            self._validate_new_refs(s,actor,params)
-            submit=SubmitInput(**params.model_dump(),request_key=request.request_key,
-                quote_revision=request.quote_revision,quoted_minor=request.quoted_minor)
-            def on_admitted(session,new_job):
-                ForwardFunding(self.store).stage_in(session,new_job,job,published)
-                self.rewards.stage_in(session,new_job,job,published)
-            result=self.generation.admit_in(s,actor,job.kind,submit,params.model_dump(mode='json'),fingerprint,
-                attribution={'repeat_source_id':job.id,'root_source_id':job.root_source_id or job.id,
-                             'root_author_id':job.root_author_id or job.user_id},on_admitted=on_admitted)
-            return result
+        # Existing request can recover even if the owner subsequently revokes a publication.
+        prior=self.generation.prior_in(s,actor,request.request_key,fingerprint)
+        if prior is not None:
+            return self.generation._view(prior)
+        job,published=self._source(s,job_id,request.recipe_key,lock=True)
+        prior=self.generation.prior_in(s,actor,request.request_key,fingerprint)
+        if prior is not None:return self.generation._view(prior)
+        params=self._input(job,request)
+        self._validate_new_refs(s,actor,params)
+        submit=SubmitInput(**params.model_dump(),request_key=request.request_key,
+            quote_revision=request.quote_revision,quoted_minor=request.quoted_minor)
+        def on_admitted(session,new_job):
+            ForwardFunding(self.store).stage_in(session,new_job,job,published)
+            self.rewards.stage_in(session,new_job,job,published)
+        result=self.generation.admit_in(s,actor,job.kind,submit,params.model_dump(mode='json'),fingerprint,
+            attribution={'repeat_source_id':job.id,'root_source_id':job.root_source_id or job.id,
+                         'root_author_id':job.root_author_id or job.user_id},on_admitted=on_admitted)
+        return result

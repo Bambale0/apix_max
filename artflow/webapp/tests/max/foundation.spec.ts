@@ -1538,7 +1538,7 @@ test("native feed view opens exact public card outside first page without a repe
   const calls:string[]=[];
   const raw=signed+"&start_param=feedview_456";
   await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
-  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},raw);
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};Object.defineProperty(navigator,"clipboard",{value:{writeText:async()=>{throw new Error("unsupported");}},configurable:true});},raw);
   await page.route("**/api/v1/**",r=>{
     const p=new URL(r.request().url()).pathname;
     calls.push(p);
@@ -1550,6 +1550,7 @@ test("native feed view opens exact public card outside first page without a repe
     if(p==="/api/v1/studio/preview")return r.fulfill({json:{allowed:true,ui_version:3}});
     if(p==="/api/v1/feed")return r.fulfill({json:[nearby]});
     if(p==="/api/v1/feed/456")return r.fulfill({json:target});
+    if(p==="/api/v1/feed/456/link")return r.fulfill({json:{link:"https://max.ru/test_max_bot?start=feedview_456"}});
     if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
     return r.fulfill({json:[]});
   });
@@ -1559,6 +1560,9 @@ test("native feed view opens exact public card outside first page without a repe
   expect(calls).toContain("/api/v1/feed/456");
   expect(calls.filter(p=>p.includes("repeat")||p.includes("generate"))).toEqual([]);
   await expect(page.getByRole("dialog",{name:"Повторить работу"})).toHaveCount(0);
+  await dialog.getByRole("button",{name:"Поделиться",exact:true}).click();
+  await expect(dialog.getByRole("textbox",{name:"Ссылка на работу"})).toHaveValue("https://max.ru/test_max_bot?start=feedview_456");
+  expect(calls.filter(p=>p.endsWith("/link"))).toEqual(["/api/v1/feed/456/link"]);
 });
 
 test("native trend view uses exact published metadata without loading a repeat plan",async({page})=>{

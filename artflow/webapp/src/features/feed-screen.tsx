@@ -653,6 +653,44 @@ function TrendCategorySurface({
   );
 }
 
+function NativeFeedShare({ id }: { id: number }) {
+  const [busy, setBusy] = useState(false);
+  const [link, setLink] = useState("");
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+  const share = async () => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    const headers = authHeaders();
+    pending.current = controller;
+    setBusy(true);
+    setLink("");
+    try {
+      const response = await fetch(`/api/v1/feed/${id}/link`, {headers, signal:controller.signal, redirect:"error", cache:"no-store"});
+      if (!response.ok) throw new Error("Ссылка недоступна");
+      const data = await response.json() as {link?:string};
+      const href = data.link || "";
+      if (!/^https:\/\/max\.ru\/[A-Za-z0-9_]{3,64}\?start=feedview_[1-9][0-9]*$/.test(href) || !href.endsWith("feedview_" + id)) throw new Error("Ссылка недоступна");
+      if (controller.signal.aborted || headers["X-Max-Init-Data"] !== readMaxInitData()) return;
+      setLink(href);
+      try {
+        await navigator.clipboard.writeText(href);
+        if (!controller.signal.aborted) toast.success("Ссылка скопирована");
+      } catch {
+        if (!controller.signal.aborted) toast.info("Скопируйте ссылку из поля ниже");
+      }
+    } catch {
+      if (!controller.signal.aborted) toast.error("Не удалось получить ссылку. Повторите попытку.");
+    } finally {
+      if (!controller.signal.aborted) { pending.current = null; setBusy(false); }
+    }
+  };
+  return <div className="grid gap-2">
+    <Button variant="outline" type="button" disabled={busy} onClick={() => void share()}><Share2 aria-hidden="true"/>{busy ? "Получаю ссылку…" : "Поделиться"}</Button>
+    {link && <input aria-label="Ссылка на работу" className="w-full rounded-md border p-2 text-sm" readOnly value={link} onFocus={event => event.currentTarget.select()} />}
+  </div>;
+}
+
 function MediaViewer({
   viewer,
   dialogRef,
@@ -716,6 +754,7 @@ function MediaViewer({
           <Button className="feed-viewer-repeat" disabled={remixing || viewer.item.repeat_available===false} onClick={() => onRemix(viewer.item, url)}>
             <Repeat2 aria-hidden="true" className={cn(remixing && "animate-spin")} />{viewer.item.repeat_available===false?"Повтор готовится":remixing ? "Запуск повтора" : "Повторить эту работу"}
           </Button>
+          {viewer.item.native_generation && <NativeFeedShare key={viewer.item.id} id={viewer.item.id} />}
           {!viewer.item.native_generation && (!viewer.item.gen_type || ["image", "video"].includes(viewer.item.gen_type)) && <ChannelShareButton generationId={viewer.item.id} className="feed-viewer-repeat" />}
         </footer>
       </div>

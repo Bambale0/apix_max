@@ -26,6 +26,7 @@ def parse_command(data: dict, *, native=False) -> Command | None:
         stamp=positive_id(data["timestamp"])
         if native and not int(time.time()*1000)-600000<=stamp<=int(time.time()*1000)+60000:return None
         if kind == "bot_started":
+            if native and data.get("chat_type","dialog")!="dialog":return None
             user = data["user"]
             chat_id = data["chat_id"]
             stamp = positive_id(data["timestamp"])
