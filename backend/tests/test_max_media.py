@@ -179,3 +179,44 @@ def test_audio_reset_during_download_cancels_claim_without_losing_photo(env):
         assert rows['image'].status=='done' and s.get(MediaObject,rows['image'].media_id).data==PNG
         assert rows['audio'].status=='cancelled' and rows['audio'].claim_token is None and rows['audio'].media_id is None
         assert len(s.scalars(select(MediaObject)).all())==1
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'),reason='ffmpeg required')
+def test_large_video_reference_streams_to_sqlite_without_reading_whole_body(tmp_path,env):
+    import hashlib,struct
+    from apix_max.media import MAX_MEDIA_BYTES
+    path=tmp_path/'big.mp4'
+    subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10:d=1',
+                    '-c:v','mpeg4','-y',str(path)],check=True,timeout=10)
+    # Valid ISO BMFF free atom preserves clip duration, but exercises >20 MiB.
+    size=MAX_MEDIA_BYTES+1024*1024
+    with path.open('ab') as f:
+        f.write(struct.pack('>I4s',size,b'free'));f.truncate(path.stat().st_size+size-8)
+    expected=hashlib.sha256(path.read_bytes()).hexdigest()
+    store,uid,c=env;enter_reference(env)
+    send(env,message('Сцена',attachments=[item('video')]))
+    class ChunkStream(httpx.SyncByteStream):
+        def __iter__(self):
+            with path.open('rb') as f:
+                while data:=f.read(64*1024):yield data
+    calls=[]
+    def handler(req):
+        calls.append(req.url.host)
+        return httpx.Response(200,headers={'Content-Type':'video/mp4','Content-Length':str(path.stat().st_size)},stream=ChunkStream())
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        tr=MaxMediaTransport(client,'synthetic',download_hosts=[HOST],enabled=True,av_max_bytes=32*1024*1024)
+        assert import_once(store,tr,enabled=True)=='done'
+    with store.transaction() as s:
+        row=s.scalar(select(MediaObject));assert row.size_bytes==path.stat().st_size and row.sha256==expected and row.duration_us==1000000
+        assert hashlib.sha256(row.data).hexdigest()==expected
+    assert calls==[HOST]
+
+
+def test_streamed_digest_mismatch_rolls_back_private_media(tmp_path,env):
+    from apix_max.media import StreamedOutput,MediaStore,MediaError
+    store,uid,c=env
+    path=tmp_path/'tampered';path.write_bytes(b'changed')
+    with pytest.raises(MediaError):
+        with store.transaction() as s:
+            MediaStore(store).create_streamed_in(s,uid,'reference',StreamedOutput(path,'a.png','image/png',7,'0'*64,None))
+    with store.transaction() as s:assert s.scalar(select(MediaObject)) is None

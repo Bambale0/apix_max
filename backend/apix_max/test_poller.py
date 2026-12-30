@@ -109,7 +109,9 @@ class TestPoller:
 
     def import_reference(self):
         with httpx.Client(timeout=httpx.Timeout(20,connect=5),trust_env=False,follow_redirects=False,verify=os.environ.get('SSL_CERT_FILE') or True) as client:
-            transport=MaxMediaTransport(client,self.settings.bot_token,download_hosts=download_hosts(),enabled=True)
+            from .media import native_av_reference_limit,MAX_MEDIA_BYTES
+            transport=MaxMediaTransport(client,self.settings.bot_token,download_hosts=download_hosts(),enabled=True,
+                av_max_bytes=native_av_reference_limit() if self.preprod_results else MAX_MEDIA_BYTES)
             states=[]
             for _ in range(12):
                 result=import_once(self.store,transport,enabled=True)
