@@ -1680,7 +1680,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       {api&&<NativeBalanceSheet key={data.user.id} open={balanceOpen} user={data.user} api={api} onOpenChange={setBalanceOpen} onPaid={()=>void refreshCore()} onHistory={()=>{setBalanceOpen(false);setActiveTab("billing");}}/>}
       <Sheet balanceUnavailableReason={submitting ? "Дождитесь проверки стоимости." : undefined} open={Boolean(videoConfirmation)} title="Стоимость видео" description="Проверьте стоимость перед запуском" onOpenChange={(open) => { if (!open) setVideoConfirmation(null); }} footer={
         <Button className="w-full" disabled={submitting || videoQuoteRefreshing || !videoConfirmation?.quote.can_run || videoConfirmation.quote.balance_credits < videoConfirmation.quote.cost_credits * videoConfirmation.count} onClick={() => { if (videoConfirmation) void submitGeneration(videoConfirmation.kind, videoConfirmation); }}>
-          {submitting ? "Проверяем цену…" : `Запустить за ${(videoConfirmation?.quote.cost_credits || 0) * (videoConfirmation?.count || 1)} 💋`}
+          {submitting ? "Проверяем цену…" : `${videoConfirmation?.quote.is_reserve?"Зарезервировать":"Запустить за"} ${(videoConfirmation?.quote.cost_credits || 0) * (videoConfirmation?.count || 1)} 💋`}
         </Button>
       }>
         {videoConfirmation && <div className="grid gap-2 text-sm">

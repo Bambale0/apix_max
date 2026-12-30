@@ -28,6 +28,7 @@ def limits(spec):
 def slots_total(slots):return sum(slots.values())
 
 def primary_mode(spec,slots,planned_mode):
+    if planned_mode=='edit':return 'edit'
     return next((k for k in ('video','image','audio') if slots.get(k) and k in spec.modes),
                 next((k for k in ('image','video','audio') if k in spec.modes), 'text')) if planned_mode=='reference' else 'text'
 
@@ -52,11 +53,12 @@ def configure(bot,s,d,key,*,requested_mode=None,slots=None,step='video_edit'):
     if not valid_slots(spec,refs):return d,'Типы или количество слотов не подходят выбранной модели. Черновик сохранён.'
     refs={k:n for k,n in refs.items() if n}
     modes=(['text'] if 'text' in spec.modes else [])+(['reference'] if limits(spec) and any(m!='text' for m in spec.modes) else [])
+    if 'edit' in spec.modes and limits(spec).get('video'):modes.append('edit')
     if requested_mode and requested_mode not in modes:return d,'Режим недоступен для этой модели.'
     mode=requested_mode or ('reference' if refs else d.get('input_mode'))
     if mode=='text' and refs:return d,'Сначала уберите тестовые слоты, чтобы перейти к текстовому режиму.'
-    if mode not in modes:mode='text' if 'text' in modes else 'reference'
-    if not modes or (refs and mode!='reference'):return d,'Референсы не поддерживаются выбранной моделью.'
+    if mode not in modes:mode='reference' if refs and 'reference' in modes else 'text' if 'text' in modes else 'reference'
+    if not modes or (refs and mode not in ('reference','edit')):return d,'Референсы не поддерживаются выбранной моделью.'
     prompt=d.get('prompt','')
     if len(prompt)>spec.max_prompt:return d,'Промпт превышает лимит новой модели. Текст сохранён.'
     old=d.get('params',{});params={};changed=[]
@@ -143,8 +145,10 @@ def render(bot,s,d,credits,notice=''):
     if step=='video_mode':
         rows=[[control('video_mode_set:text',('✅ ' if mode=='text' else '')+'По описанию')]] if 'text' in spec.modes else []
         if caps:rows.append([control('video_mode_set:reference',('✅ ' if mode=='reference' else '')+'С референсами')])
+        if 'edit' in spec.modes:rows.append([control('video_mode_set:edit',('✅ ' if mode=='edit' else '')+'Редактирование видео')])
         return body(prefix+bot._label(row)+' · Режим',rows+[[control('video_back','← Назад')]],bot.username,append_app=False)
-    text=f'🎬 {bot._label(row)}\n\nРежим: '+('По описанию' if mode=='text' else 'С референсами')
+    text=f'🎬 {bot._label(row)}\n\nРежим: '+('По описанию' if mode=='text' else 'Редактирование видео' if mode=='edit' else 'С референсами')
+    if mode=='edit':text+='\nФормат и длительность наследуются от исходного видео. Нужен видеореференс. Резерв: до 45 с результата плюс исходные видео, остаток вернётся.'
     text+='\n'+'\n'.join(f'{FIELDS[k]}: {display(k,v)}' for k,v in params.items() if k!='count')
     if caps:text+='\n📎 '+' · '.join(f'{KIND[k]} {slots.get(k,0)}/{v}' for k,v in caps.items())+(f' · файлов загружено: {d.get("ref_ready",0)}\n'+d.get('media_summary','') if bot.preview_reference_hosts else ' · файлов загружено: 0')
     if row.key.startswith(('bytedance/seedance','seedance-')):text+='\nВ подтверждённом маршруте Seedance доступны только фотореференсы.'
@@ -159,8 +163,9 @@ def render(bot,s,d,credits,notice=''):
     if row.key=='happywan':
         mode_buttons=[control('video_mode_set:'+m,('✓ ' if mode==m else '')+label) for m,label in [('text','По описанию'),('reference','PRO · референсы')]]
         rows.append(mode_buttons)
+        if 'edit' in spec.modes:rows.append([control('video_mode_set:edit',('✓ ' if mode=='edit' else '')+'PRO · редактирование видео')])
         rows+=_rows([control('video_inline_res:'+v,('✓ ' if params.get('resolution')==v else '')+v) for v in options(spec,'resolution',mode,slots)],3)
-        rows.append([control('video_field:duration',f'Длительность · {params["duration"]} с'),control('video_field:aspect_ratio',f'Формат · {params["aspect_ratio"]}')])
+        if mode!='edit':rows.append([control('video_field:duration',f'Длительность · {params["duration"]} с'),control('video_field:aspect_ratio',f'Формат · {params["aspect_ratio"]}')])
         if spec.generate_audio_option:rows.append([control('video_audio','Звук: вкл.' if params['generate_audio'] else 'Звук: выкл.')])
     else:
         rows+=_rows([control('video_field:'+k,FIELDS[k]) for k in FIELDS if options(spec,k,mode,slots) and (k!='count' or len(options(spec,k,mode,slots))>1)],2)
@@ -199,7 +204,7 @@ def handle(bot,s,user,d,event):
         _,spec=pair
         state,notice,ok=queue(bot,s,user,d,event,limits(spec),spec.max_refs)
         if not ok:return changed(bot._rotate(state,step='video_edit'),notice)
-        state,adjust=configure(bot,s,state,d['model'],requested_mode='reference',step='video_edit')
+        state,adjust=configure(bot,s,state,d['model'],requested_mode='edit' if d.get('input_mode')=='edit' else 'reference',step='video_edit')
         return changed(state,notice+' '+adjust)
     if name in ('text','/prompt','attachment'):
         if step not in ('video_edit','video_review'):return reject('Вернитесь к задаче, чтобы изменить промпт.')
@@ -252,7 +257,7 @@ def handle(bot,s,user,d,event):
     if action=='video_audio' and edit and not args and spec.generate_audio_option:
         return changed(bot._rotate(d,step='video_edit',params={**d['params'],'generate_audio':not d['params']['generate_audio']},quote=None))
     if action=='video_mode' and edit and not args:return changed(bot._rotate(d,step='video_mode'))
-    if action=='video_mode_set' and (step=='video_mode' or edit and row.key=='happywan') and len(args)==1 and args[0] in ('text','reference'):
+    if action=='video_mode_set' and (step=='video_mode' or edit and row.key=='happywan') and len(args)==1 and args[0] in ('text','reference','edit'):
         state,notice=configure(bot,s,d,row.key,requested_mode=args[0]);return changed(state,notice)
     if action=='video_refs' and edit and caps and not args:return changed(bot._rotate(d,step='video_refs'))
     if bot.preview_reference_hosts and action=='video_ref_status' and step=='video_refs' and not args:return changed(d)
@@ -272,7 +277,7 @@ def handle(bot,s,user,d,event):
         if bot.preview_reference_hosts:
             from .preview_reference import remove
             d=remove(bot,s,user,d,None if k=='all' else k,new.get(k,0))
-        state,notice=configure(bot,s,d,row.key,requested_mode='reference' if slots_total(new) else mode,slots=new,step='video_refs')
+        state,notice=configure(bot,s,d,row.key,requested_mode='edit' if mode=='edit' else 'reference' if slots_total(new) else mode,slots=new,step='video_refs')
         return changed(state,notice)
     if edit and not args:
         if action=='video_replace':return changed(bot._rotate(d,step='video_edit',replace_prompt=True))
@@ -283,6 +288,7 @@ def handle(bot,s,user,d,event):
                 from .prompt_compose import OVERFLOW
                 return reject(OVERFLOW)
             if not d.get('prompt','').strip():return reject('Введите описание.')
+            if mode=='edit' and not slots.get('video'):return reject('Для редактирования нужен видеореференс.')
             if mode=='reference' and not slots_total(slots):return reject('Пришлите вложение в чат.' if bot.preview_reference_hosts else 'Добавьте тестовый слот. Файлы не загружаются.')
             if bot.preview_reference_hosts and d.get('ref_ready',0)!=slots_total(slots):return reject('Дождитесь загрузки всех файлов или удалите непринятые.')
             if spec.reference_policy and spec.reference_policy.audio_requires_visual and slots.get('audio') and not (slots.get('image') or slots.get('video')):
