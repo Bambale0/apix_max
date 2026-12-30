@@ -537,12 +537,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         except FeedError as exc:raise HTTPException(422,str(exc)) from None
 
     @app.get("/api/v1/feed")
-    def list_feed(source:Literal["recent","top_day","top"]="recent",limit:int=Query(default=96,ge=1,le=500),user:User=Depends(current_user)):
-        return feed.list(user.id,source,limit)
+    def list_feed(source:Literal["recent","top_day","top"]="recent",limit:int=Query(default=96,ge=1,le=500),offset:int=Query(default=0,ge=0,le=100000),user:User=Depends(current_user)):
+        return feed.list(user.id,source,limit,offset=offset)
 
     @app.get("/api/v1/me/feed")
-    def my_feed(limit:int=Query(default=96,ge=1,le=500),user:User=Depends(current_user)):
-        return feed.list(user.id,limit=limit,mine=True)
+    def my_feed(limit:int=Query(default=96,ge=1,le=500),offset:int=Query(default=0,ge=0,le=100000),user:User=Depends(current_user)):
+        return feed.list(user.id,limit=limit,mine=True,offset=offset)
 
     @app.get("/api/v1/feed/{job_id}")
     def read_feed(job_id:int,user:User=Depends(current_user)):

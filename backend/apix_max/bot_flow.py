@@ -471,10 +471,60 @@ class BotFlow:
         next_d=self._rotate(d['return_photo']) if d.get('return_photo') else {}
         return next_d,body(f"Задача #{job['id']} принята.\nСтатус можно проверить кнопкой ниже.{notice}",
             [[button('Проверить статус','apix:status:'+str(job['id']))],[button('Меню','apix:menu:home')]],self.username)
-    def _works(self,s,user):
-        jobs=s.scalars(select(GenerationJob).where(GenerationJob.user_id==user.id).order_by(GenerationJob.id.desc()).limit(12)).all()
-        return body('Мои работы' if jobs else 'У вас пока нет работ.',
-            [[button(f'#{j.id} · {j.kind}','apix:status:'+str(j.id))] for j in jobs]+[[button('Меню','apix:menu:home')]],self.username)
+    def _works(self,s,user,direction=None,cursor=None):
+        # Seek by immutable owned job id: no offset drift when new work arrives.
+        owned=select(GenerationJob).where(GenerationJob.user_id==user.id)
+        query=owned
+        if direction=='older':query=query.where(GenerationJob.id<cursor)
+        elif direction=='newer':query=query.where(GenerationJob.id>cursor)
+        jobs=s.execute(query.with_only_columns(GenerationJob.id,GenerationJob.kind).order_by(GenerationJob.id.asc() if direction=='newer' else GenerationJob.id.desc()).limit(12)).all()
+        if direction=='newer':jobs.reverse()
+        if not jobs and cursor is not None:return self._works(s,user)
+        rows=[[button(f'#{j.id} · {j.kind}','apix:status:'+str(j.id))] for j in jobs]
+        nav=[]
+        if jobs:
+            if s.scalar(owned.where(GenerationJob.id>jobs[0].id).with_only_columns(GenerationJob.id).limit(1)) is not None:
+                nav.append(button('← Предыдущие',f'apix:works:newer:{jobs[0].id}'))
+            if s.scalar(owned.where(GenerationJob.id<jobs[-1].id).with_only_columns(GenerationJob.id).limit(1)) is not None:
+                nav.append(button('Следующие →',f'apix:works:older:{jobs[-1].id}'))
+        if nav:rows.append(nav)
+        return body('Мои работы' if jobs else 'У вас пока нет работ.',rows+[[button('Меню','apix:menu:home')]],self.username)
+
+    def _library_use(self,s,user,d,ident):
+        from .library import LibraryError
+        unavailable='Промпт или модель недоступен. Откройте актуальную библиотеку.'
+        if d:return d,self._render(d,user.credits_minor,'У вас уже есть черновик. Завершите или отмените его.')
+        if not self.content or not self.content.library.enabled:return d,self._unavailable(unavailable)
+        library=self.content.library
+        try:
+            # One savepoint: a rejected composer cannot increment the public counter.
+            with s.begin_nested():
+                item=library.react_in(s,user.id,ident,'use')
+                model=library._model(s,item['model'])
+                kind=model.kind;prompt=item['prompt_text']
+                if kind not in ('image','video'):raise LibraryError(unavailable)
+                match=next(((r,sp) for r,sp in self._selectable(s,kind) if r.key==model.key),None)
+                if match is None or len(prompt)>match[1].max_prompt:raise LibraryError(unavailable)
+                credits=user.credits_minor
+                if kind=='image' and (self.model_preview_enabled or self.native_paid_enabled):
+                    from .photo_editor import _configure,render
+                    seed=self._state('photo_models',kind=kind,photo_editor=True,prompt=prompt,planned_refs=0,params={})
+                    prepared,_=_configure(self,s,seed,model.key)
+                elif kind=='video' and (self.model_preview_enabled or self.native_paid_enabled):
+                    from .video_editor import configure,render
+                    seed=self._state('video_models',kind=kind,video_editor=True,prompt=prompt,planned_video_refs={},params={})
+                    prepared,_=configure(self,s,seed,model.key)
+                else:
+                    seed=self._state('model',kind=kind,models=[{'key':model.key,'label':self._label(match[0])}],preview=self.model_preview_enabled)
+                    prepared,_=self._choose_model(s,seed,0,credits)
+                    prepared={**prepared,'prompt':prompt}
+                    render=None
+                if prepared.get('model')!=model.key or prepared.get('prompt')!=prompt:raise LibraryError(unavailable)
+                notice='Промпт из библиотеки добавлен. Референсы при необходимости загрузите самостоятельно.'
+                response=render(self,s,prepared,credits,notice) if render else self._render(prepared,credits,notice)
+                return prepared,response
+        except LibraryError:
+            return d,self._unavailable(unavailable)
     def _status(self,s,user,raw):
         if not raw.isdigit() or len(raw)>12:return body('Укажите номер задачи: /status 123',[],self.username)
         row=s.scalar(select(GenerationJob).where(GenerationJob.id==int(raw),GenerationJob.user_id==user.id))
@@ -699,6 +749,11 @@ class BotFlow:
             if len(parts)==4 and parts[:2]==['apix','repeat'] and parts[2] in ('feed','trend') and parts[3].isascii() and parts[3].isdigit() and len(parts[3])<=10:
                 return repeat.start(self,s,user,d,parts[2],int(parts[3]))
         if repeat and d.get('step')=='repeat':return repeat.handle(self,s,user,d,event)
+        if event.name=='callback':
+            target=re.fullmatch(r'apix:works:(older|newer):([1-9][0-9]{0,9})',event.value)
+            if target and int(target[2])<2**31:return d,self._works(s,user,target[1],int(target[2]))
+            target=re.fullmatch(r'apix:libraryuse:([1-9][0-9]{0,9})',event.value)
+            if target and int(target[1])<2**31:return self._library_use(s,user,d,int(target[1]))
         if d.get('preview') and self.native_paid_enabled and (d.get('photo_editor') or d.get('video_editor')):
             from .preview_reference import refresh
             d=refresh(self,s,user,{**d,'preview':False})

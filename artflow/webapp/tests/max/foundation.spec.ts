@@ -1625,3 +1625,36 @@ test("MAX Pinterest preview opens from the native signed menu and keeps referenc
   await expect(dialog.getByText("0 💋",{exact:true})).toHaveCount(0);
   expect(writes).toEqual([]);
 });
+
+test("MAX feed finds a video beyond 500 works with fixed bounded pages", async ({page}) => {
+  const calls: {source:string|null; offset:number; limit:number}[] = [];
+  const raw=signed+"&start_param=section_feed";
+  const items=Array.from({length:512},(_,i)=>({id:512-i,model:i===510?"Video beyond five hundred":"Synthetic image",
+    gen_type:i===510?"video":"image",native_generation:true,repeat_available:false,prompt_hidden:true,
+    result_url:i===510?"/api/v1/feed-media/synthetic/video.mp4":"/api/v1/feed-media/synthetic/photo.png"}));
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},raw);
+  await page.route("**/api/v1/**",r=>{
+    const url=new URL(r.request().url()),p=url.pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    if(p.startsWith("/api/v1/feed-media/"))return r.fulfill({status:404});
+    expect(r.request().headers()["x-max-init-data"]).toBe(raw);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:false,is_admin:false}});
+    if(p==="/api/v1/feed"){
+      const limit=Number(url.searchParams.get("limit")),offset=Number(url.searchParams.get("offset")||0);
+      calls.push({source:url.searchParams.get("source"),offset,limit});
+      if(limit>500)return r.fulfill({status:422,json:{detail:"limit exceeded"}});
+      return r.fulfill({json:items.slice(offset,offset+limit)});
+    }
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await page.getByRole("group",{name:"Тип работ"}).getByRole("button",{name:"Видео",exact:true}).click({timeout:15000});
+  await expect(page.getByText("Video beyond five hundred",{exact:true})).toBeVisible({timeout:20000});
+  expect(calls.map(c=>c.offset)).toEqual([0,96,192,288,384,480]);
+  expect(calls.every(c=>c.limit===96&&c.source==="recent")).toBe(true);
+  await page.getByRole("group",{name:"Сортировка работ"}).getByRole("button",{name:"Лучшие",exact:true}).click();
+  await expect.poll(()=>calls.some(c=>c.source==="top"&&c.offset===0)).toBe(true);
+});
