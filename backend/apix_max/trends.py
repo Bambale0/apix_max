@@ -1,5 +1,6 @@
 """Curated MAX templates: private prompt, explicit typed slots, exact quote and debit."""
 from datetime import datetime,timezone
+from contextlib import nullcontext
 import hashlib,json
 from typing import Literal
 from uuid import uuid4
@@ -76,12 +77,12 @@ class TrendService:
     def _admin_view(row):
         return {'id':row.id,'title':row.title,'description':row.description,'category':row.category,'kind':row.kind,
                 'status':row.status,'revision':row.revision,'reference_slots':row.reference_slots,'cover_id':row.cover_id,**{k:v for k,v in row.recipe.items() if k!='reference_ids'}}
-    def admin_list(self,actor):
-        with self.store.transaction() as s:
+    def admin_list(self,actor,*,session=None):
+        with (self.store.transaction() if session is None else nullcontext(session)) as s:
             self._admin(s,actor)
             return [self._admin_view(r) for r in s.scalars(select(CuratedTrend).where(CuratedTrend.owner_id==actor).order_by(CuratedTrend.id.desc()).limit(100))]
-    def create(self,actor,data):
-        with self.store.transaction() as s:
+    def create(self,actor,data,*,session=None):
+        with (self.store.transaction() if session is None else nullcontext(session)) as s:
             self._admin(s,actor);recipe=self._validate(s,actor,data)
             row=CuratedTrend(owner_id=actor,model_key=data.model,kind=data.kind,title=data.title,description=data.description,category=data.category,
                 recipe=recipe,reference_slots=[x.strip() for x in data.reference_slots],cover_id=data.cover_id,status='draft',revision=1,public_key=str(uuid4()))
@@ -92,16 +93,16 @@ class TrendService:
         if row is None:raise TrendMissing('Тренд не найден')
         if row.revision!=revision:raise TrendConflict('Тренд изменился')
         return row
-    def edit(self,actor,trend_id,data):
-        with self.store.transaction() as s:
+    def edit(self,actor,trend_id,data,*,session=None):
+        with (self.store.transaction() if session is None else nullcontext(session)) as s:
             row=self._owned(s,actor,trend_id,data.expected_revision)
             if row.status=='published':raise TrendConflict('Сначала снимите тренд с публикации')
             recipe=self._validate(s,actor,data)
             row.recipe=recipe;row.model_key=data.model;row.kind=data.kind;row.title=data.title;row.description=data.description
             row.category=data.category;row.reference_slots=[x.strip() for x in data.reference_slots];row.cover_id=data.cover_id
             row.status='draft';row.revision+=1;row.public_key=str(uuid4());return self._admin_view(row)
-    def transition(self,actor,trend_id,revision,action):
-        with self.store.transaction() as s:
+    def transition(self,actor,trend_id,revision,action,*,session=None):
+        with (self.store.transaction() if session is None else nullcontext(session)) as s:
             row=self._owned(s,actor,trend_id,revision)
             if action=='publish':
                 if row.status=='published':return self._admin_view(row)
