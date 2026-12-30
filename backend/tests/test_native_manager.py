@@ -166,3 +166,23 @@ def test_native_incompatible_model_never_changes_original(env):
         with store.transaction() as s:
             saved=s.get(CuratedTrend,row['id'])
             assert saved.revision==1 and saved.model_key=='synthetic-image' and saved.recipe['prompt']=='PRIVATE ORIGINAL'
+
+def test_native_amount_edit_never_accidentally_enables_inconsistent_plan(env):
+    url,store,svc,w,a,b=env
+    PaymentAdmin(store,enabled=True,merchant_ref='mock-bank',allow_activation=True,provider='tbank').grant_local(1)
+    with store.transaction() as s:
+        plan=CreditPlan(key='inconsistent',label='QA disabled',credits_minor=1500,price_rub_minor=15000,enabled=False,position=1)
+        s.add(plan);s.flush()
+        s.add(PaymentBinding(plan_key=plan.key,provider='tbank',merchant_ref='mock-bank',offer_id=str(uuid4()),product_name='Synthetic product',offer_name='Synthetic offer',enabled=True))
+    runtime=TbankRuntime('mock-bank',HOSTS,CONTEXT,True,True,True,True)
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,bot_flows_enabled=True,synthetic_model_catalog=True,tbank_runtime=runtime)) as c:
+        bot=store,a,c
+        card=send(bot,callback('apix:manage:tbank:view:inconsistent'))
+        edit=send(bot,callback(choose(card,'Изменить сумму')))
+        preview=send(bot,message('15 170.50'))
+        confirm=choose(preview,'✅ Подтвердить')
+        assert 'недоступно' in send(bot,callback(confirm))['text']
+        with store.transaction() as s:
+            plan=s.get(CreditPlan,'inconsistent')
+            assert not plan.enabled and plan.price_rub_minor==15000 and plan.revision==1
+            assert s.scalar(select(func.count(PaymentConfigChange.id)))==0

@@ -186,7 +186,11 @@ class NativeManager:
                     values=PaymentConfig(expected_plan_revision=d['revision'],expected_binding_revision=d['binding_revision'],
                         credits_minor=d['new_credits'],price_rub_minor=d['new_price'],offer_id=row['offer_id'],product_name=row['product_name'],
                         offer_name=row['offer_name'],enabled=row['binding_enabled'])
-                    self.bank.change(user.id,d['ident'],values,session=s);notice='Тариф сохранён. Привязка и статус не изменены.'
+                    updated=self.bank.change(user.id,d['ident'],values,session=s)
+                    # Even a legacy inconsistent plan must never become enabled through an amount edit.
+                    if any(updated[k]!=row[k] for k in ('plan_enabled','binding_enabled','merchant_ref','offer_id','product_name','offer_name')):
+                        raise ValueError('Изменение статуса или привязки запрещено')
+                    notice='Тариф сохранён. Привязка и статус не изменены.'
         except (GenerationError,PaymentError,PaymentDenied,ValidationError,ValueError):
             return d.get('resume',{}),self._page(flow,'Данные изменились или действие недоступно. Откройте актуальный список.')
         return d.get('resume',{}),self._page(flow,notice)
