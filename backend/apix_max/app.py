@@ -71,7 +71,9 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, tbank_callback_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False, pinterest_enabled:bool=False, pinterest_private_recipe:str|None=None, native_card_previews_enabled:bool=False, preview_reference_hosts:tuple=(), preprod_context=None) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, tbank_callback_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False, pinterest_enabled:bool=False, pinterest_private_recipe:str|None=None, native_card_previews_enabled:bool=False, preview_reference_hosts:tuple=(), preprod_context=None, channel_share_enabled:bool=False) -> FastAPI:
+    if channel_share_enabled and (not synthetic_model_catalog or not publication_enabled or not bot_flows_enabled or settings is None or store is None or store.engine.dialect.name!="sqlite"):
+        raise ValueError("Channel posting is verified only in explicit synthetic local tests")
     if native_card_previews_enabled and (not bot_flows_enabled or settings is None or store is None or store.engine.dialect.name!="sqlite"):
         raise ValueError("Native card previews require an explicit isolated MAX runtime")
     if pinterest_enabled and (not generation_enabled or not synthetic_model_catalog or settings is None or store is None or store.engine.dialect.name!="sqlite"):
@@ -139,6 +141,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     trends = TrendService(store,generations,enabled=trends_enabled)
     from .native_content import NativeContent
     content=NativeContent(settings.bot_username,feed,trends,library,previews_enabled=native_card_previews_enabled)
+    from .channel_share import ChannelShare
+    channel_share=ChannelShare(store,feed,settings.bot_username,enabled=channel_share_enabled)
+    content.channel_share=channel_share
     pinterest= PinterestService(store,generations,enabled=pinterest_enabled,private_recipe=pinterest_private_recipe)
     from .native_admin import NativeAdmin
     from .db import PromptModerator,TrendManager,PaymentAdminRole
@@ -150,6 +155,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles,model_preview_enabled=test_model_preview_enabled,content=content,preview_reference_hosts=preview_reference_hosts,native_paid_enabled=bool(preprod_context),admin_panel=admin_panel)
     from .native_repeat import NativeRepeat
     bot_flow.native_repeat=NativeRepeat(repeats,trends)
+    bot_flow.channel_share=channel_share
     from .native_manager import NativeManager
     bot_flow.native_manager=admin_panel.management=NativeManager(trends,tbank_admin,owner_id=preprod_context.owner_id if preprod_context else None,synthetic=synthetic_model_catalog)
     if test_model_preview_enabled:
@@ -949,6 +955,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             raise HTTPException(400, "Invalid update") from None
         if not isinstance(data, dict):
             raise HTTPException(400, "Invalid update")
+        if channel_share.enabled and data.get('update_type') in ('bot_added','bot_removed'):
+            def registry_update():
+                with store.transaction() as session:channel_share.registry_in(session,data)
+                return {"ok":True,"queued":False}
+            return await run_in_threadpool(registry_update)
         command = parse_command(data,native=bot_flows_enabled)
         if command is None or preprod_context and command.identity.max_user_id!=preprod_context.owner_max_id:
             return {"ok": True, "queued": False}

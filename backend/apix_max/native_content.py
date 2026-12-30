@@ -282,7 +282,10 @@ class NativeContent:
             if action=='share' and len(parts)==6:
                 ident=bounded(parts[3],2**31-1);source=parts[4];offset=bounded(parts[5])
                 item=self.feed.item_in(s,user.id,ident)
-                return self.feed_page(s,user,source,offset,exact=item,notice=f"Ссылка на работу в чате:\nhttps://max.ru/{self.username}?start=feedview_{ident}\nВ приложении:\nhttps://max.ru/{self.username}?startapp=feedview_{ident}")
+                reply=self.feed_page(s,user,source,offset,exact=item,notice=f"Ссылка на работу в чате:\nhttps://max.ru/{self.username}?start=feedview_{ident}\nВ приложении:\nhttps://max.ru/{self.username}?startapp=feedview_{ident}")
+                share=getattr(self,'channel_share',None)
+                if share and share.enabled:reply['attachments'][0]['payload']['buttons'].insert(0,[button('В канал с кнопкой',f'apix:chshare:start:{ident}')])
+                return reply
             if action in ('remove','removeconfirm') and len(parts)==(6 if action.endswith('confirm') else 5):
                 ident=bounded(parts[3],2**31-1);key=parts[4]
                 if not re.fullmatch(r'[a-f0-9-]{36}',key):raise ValueError('Некорректная публикация')

@@ -760,6 +760,9 @@ class BotFlow:
             if len(parts)==4 and parts[:2]==['apix','repeat'] and parts[2] in ('feed','trend') and parts[3].isascii() and parts[3].isdigit() and len(parts[3])<=10:
                 return repeat.start(self,s,user,d,parts[2],int(parts[3]))
         if repeat and d.get('step')=='repeat':return repeat.handle(self,s,user,d,event)
+        if event.name=='callback' and event.value.startswith('apix:chshare:'):
+            share=getattr(self,'channel_share',None)
+            return d,share.callback(s,user,event) if share else self._unavailable('Действие недоступно.')
         if d.get('step') in ('library_search','library_submit') or event.name=='callback' and (
             event.value.startswith('apix:library:') or re.fullmatch(r'apix:[a-f0-9]{16}:lib_[a-z_]+(?::[0-9]+)?',event.value)):
             from .native_library import handle as library_handle
