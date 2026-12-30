@@ -19,8 +19,9 @@ PNG=b'\x89PNG\r\n\x1a\nsynthetic'
 
 def test_configuration_exact_versions_no_unknown_or_active_override(monkeypatch,capsys):
     from apix_max import generation_worker
-    registry=route_registry();assert len(registry)==46
+    registry=route_registry();assert len(registry)==47
     assert ("happywan","sdk-d27b658-omni-v1:happywan") in registry and ("happywan","sdk-d27b658-omni-v2:happywan-ratios") in registry and ("happywan","sdk-d27b658-omni-v3:happywan-70-refs") in registry and ("happywan","sdk-d27b658-omni-v4:happywan-edit") in registry
+    assert ("bytedance/seedance-2-5","sdk-d27b658-seedance-image-v2:seedance-2.5") in registry and ("bytedance/seedance-2-5","sdk-d27b658-seedance-audio-v3:seedance-2.5") in registry
     v=next(v for k,v in registry if k=='muse-image-2');base=f'muse-image-2@{v}'
     assert not GenerationRuntime.from_env({}).live_dispatch
     env={'MAX_GENERATION_NEIRONYCH_ROUTE_ALLOWLIST':base,'MAX_GENERATION_NEIRONYCH_REVIEWED':'1',

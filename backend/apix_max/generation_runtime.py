@@ -4,7 +4,7 @@ from types import MappingProxyType
 from typing import Mapping
 from .model_registry import candidate_routes
 from .image_candidates import reviewed_image_candidates
-from .omni_candidates import advanced_candidates,happywan_candidate
+from .omni_candidates import advanced_candidates,happywan_candidate,seedance25_audio_candidate
 from .text_candidates import text_candidates
 from .neironych import Route
 from .payment_runtime import reviewed_host
@@ -25,6 +25,7 @@ def route_registry():
         _,happy=happywan_candidate(legacy=legacy);out['happywan',happy.version]=happy
     _,happy=happywan_candidate(expanded=True);out['happywan',happy.version]=happy
     _,happy=happywan_candidate(expanded=True,edit=True);out['happywan',happy.version]=happy
+    seed,_,audio=seedance25_audio_candidate();out[seed['key'],audio.version]=audio
     # Text route shape is independent of budget. Real sponsored quota is on
     # the versioned model contract, not invented by this worker.
     for key,(_,_,_,_,route) in text_candidates(actor_limit=1,global_limit=1).items():out[key,route.version]=route

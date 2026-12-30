@@ -582,3 +582,89 @@ def test_happywan_v4_upgrade_denies_old_route_wrong_owner_and_active_jobs(env):
     q=svc.quote(uid,'video',p);svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))
     with pytest.raises(ValueError,match='Quiesce'):upgrade_happywan_edit(store,mid)
     assert wallet.balance(uid)==10000-q.cost_minor
+
+
+def test_seedance25_audio_migration_and_native_audio_only_quote(env):
+    from dataclasses import replace
+    from io import BytesIO
+    import wave
+    from apix_max.omni_candidates import advanced_candidates,upgrade_local_references,seedance25_audio_candidate
+    from apix_max.preprod_catalog import upgrade_seedance25_audio
+    from apix_max.seedance_audio import MODEL_KEY
+    from apix_max.catalog import PriceChange
+    from apix_max.generation import GenerationInput,SubmitInput,QuoteChanged
+    from apix_max.db import CatalogChange,BotMediaImport
+    from test_omni_refs import RESULT
+    store,uid,_,ctx=env;wallet=Wallet(store);wallet.credit(uid,'synthetic',100000)
+    upgrade_local_references(store,1)
+    _,_,oldroute=advanced_candidates()[MODEL_KEY]
+    old=replace(ctx,runtime=replace(ctx.runtime,routes={**ctx.runtime.routes,MODEL_KEY:oldroute}))
+    assert activate_priced(store,old)==1
+    with store.transaction() as s:rev=s.get(CatalogModel,MODEL_KEY).revision
+    prices={'480p':400,'720p':700,'1080p':1300}
+    Catalog(store).change_price(uid,MODEL_KEY,PriceChange(expected_revision=rev,credits_minor=400,resolution_price_minor=prices))
+    with store.transaction() as s:rev=s.get(CatalogModel,MODEL_KEY).revision
+    p=GenerationInput(model=MODEL_KEY,prompt='Synthetic',duration=5,resolution='720p',aspect_ratio='9:16')
+    oldsvc=GenerationService(store,enabled=True,route_scope=old.runtime.scope,owner_scope=uid);q=oldsvc.quote(uid,'video',p)
+    assert q.cost_minor==3500
+    with pytest.raises(ValueError,match='Verified tester'):upgrade_seedance25_audio(store,replace(old,owner_max_id=2))
+    assert upgrade_seedance25_audio(store,old) and not upgrade_seedance25_audio(store,old)
+    _,_,route=seedance25_audio_candidate()
+    runtime=replace(old.runtime,routes={**old.runtime.routes,MODEL_KEY:route});ctxnew=replace(old,runtime=runtime)
+    new=GenerationService(store,enabled=True,route_scope=runtime.scope,owner_scope=uid)
+    with pytest.raises(QuoteChanged):new.submit(uid,'video',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))
+    assert new.quote(uid,'video',p).cost_minor==3500
+    with store.transaction() as s:
+        row=s.get(CatalogModel,MODEL_KEY);assert row.revision==rev+1 and row.contract['generation']['resolution_price_minor']==prices
+        audit=s.scalar(select(CatalogChange).where(CatalogChange.model_key==MODEL_KEY,CatalogChange.revision==rev+1))
+        assert audit.before['generation']['reference_limits']=={'image':30} and audit.after['generation']['reference_limits']=={'image':30,'audio':10}
+    buf=BytesIO()
+    with wave.open(buf,'wb') as f:f.setnchannels(1);f.setsampwidth(2);f.setframerate(8000);f.writeframes(b'\x00\x00'*24000)
+    audio=buf.getvalue()
+    with TestClient(create_app(Settings(str(store.engine.url),TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,bot_flows_enabled=True,
+                               bot_media_enabled=True,bot_delivery_enabled=True,manual_credit_test_enabled=True,
+                               preprod_context=ctxnew,preview_reference_hosts=('i.oneme.ru',))) as c,httpx.Client(transport=httpx.MockTransport(
+                                   lambda r:httpx.Response(200,headers={'Content-Type':'audio/wav'},content=audio))) as client:
+        bot=store,uid,c
+        page=send(bot,message('/video'));page=send(bot,callback(choose(page,'🧠 Все модели вручную')))
+        label=next(b['text'] for row in page['attachments'][0]['payload']['buttons'] for b in row if 'Seedance 2.5' in b['text'])
+        page=send(bot,callback(choose(page,label)))
+        assert 'MP3/WAV' in page['text'] and 'Видеореференсы пока недоступны' in page['text']
+        page=send(bot,message('',attachments=[{'type':'audio','payload':{'url':f'https://i.oneme.ru/audio/{i}'}} for i in range(10)]))
+        assert 'Файлы приняты' in page['text']
+        importer=MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True)
+        for _ in range(10):assert import_once(store,importer,enabled=True)=='done'
+        page=send(bot,message('@Audio 10'))
+        page=send(bot,callback(choose(page,'Проверить цену')))
+        assert 'Стоимость:' in page['text'] and 'К оплате: 5 сек' in page['text'],page['text']
+        assert wallet.balance(uid)==100000
+        assert 'принята' in send(bot,callback(choose(page,'Запустить')))['text']
+        with store.transaction() as s:
+            job=s.scalar(select(GenerationJob));refs=s.scalars(select(BotMediaImport).order_by(BotMediaImport.ordinal)).all()
+            assert job.payload['mode']=='audio' and job.payload['reference_ids']==[r.media_id for r in refs]
+            assert len(refs)==10 and job.cost_minor==3500 and job.payload['billable_duration_us']==5_000_000
+            jid=job.id
+        assert wallet.balance(uid)==96500
+        class Provider:
+            def submit(self,**kwargs):return ProviderOutcome('done',media=(Output(RESULT,'result.mp4','video/mp4'),))
+        assert new.run_once(Provider())
+        restored=send(bot,callback('apix:ownrecipe:'+str(jid)))
+        assert 'Восстановлены' in restored['text'] and '@Audio 10' in restored['text']
+        assert wallet.balance(uid)==96500
+
+def test_seedance25_audio_upgrade_denies_unfinished_image_route_jobs(env):
+    from dataclasses import replace
+    from apix_max.omni_candidates import advanced_candidates,upgrade_local_references
+    from apix_max.preprod_catalog import upgrade_seedance25_audio
+    from apix_max.seedance_audio import MODEL_KEY
+    from apix_max.generation import GenerationInput,SubmitInput
+    store,uid,_,ctx=env;wallet=Wallet(store);wallet.credit(uid,'synthetic',100000)
+    upgrade_local_references(store,1)
+    _,_,oldroute=advanced_candidates()[MODEL_KEY]
+    old=replace(ctx,runtime=replace(ctx.runtime,routes={**ctx.runtime.routes,MODEL_KEY:oldroute}))
+    assert activate_priced(store,old)==1
+    svc=GenerationService(store,enabled=True,route_scope=old.runtime.scope,owner_scope=uid)
+    p=GenerationInput(model=MODEL_KEY,prompt='Synthetic',duration=5,resolution='720p',aspect_ratio='9:16')
+    q=svc.quote(uid,'video',p);svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))
+    with pytest.raises(ValueError,match='Quiesce'):upgrade_seedance25_audio(store,old)
+    assert wallet.balance(uid)==100000-q.cost_minor

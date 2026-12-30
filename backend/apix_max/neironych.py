@@ -21,6 +21,7 @@ from .generation import ProviderOutcome
 from .media import MediaStore, MediaError, Output, StreamedOutput, MAX_MEDIA_BYTES, native_video_result_limit, native_image_result_limit,spill_http_response,ensure_media_space
 from .vision_frames import sampled_frames
 from .reference_policy import ReferencePolicy
+from .seedance_audio import VERSION as SEEDANCE_AUDIO_VERSION, verify_audio
 from .happywan_billing import actual_cost, parse_usage, REFERENCE_TOTAL_VERSION, REFERENCE_LIMITS, REFERENCE_TOTAL_BYTES, EDIT_VERSION
 
 ORIGIN='https://api.xn--e1aikcel5c5a.online'
@@ -190,6 +191,9 @@ class NeironychAdapter:
                 body['generate_audio']=payload['generate_audio']
             files=[self.media.get(actor_id,ref,'reference') for ref in refs] if route.reference_policy is not None else None
             if route.reference_policy is not None:
+                if route.version==SEEDANCE_AUDIO_VERSION:
+                    for f in files:
+                        if f.kind=='audio':verify_audio(f.content_type,f.size_bytes,f.data[:12])
                 route.reference_policy.check(mode=payload['mode'],prompt=payload['prompt'],duration=payload.get('duration'),refs=[(f.kind,f.size_bytes,f.duration_us) for f in files])
                 body['prompt']=route.reference_policy.provider_prompt(payload['prompt'])
             if refs:

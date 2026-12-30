@@ -1,12 +1,13 @@
 import type {GenerationDraft,ModelInfo} from "./types";
 export type TypedVideoRefs={image:string[];audio:string[]};
+export const seedanceAudioOnly=(model:ModelInfo|undefined)=>Boolean(model?.key==="bytedance/seedance-2-5"&&model.native_typed_references&&model.modes.includes("audio")&&model.reference_limits?.audio===10);
 export const emptyTypedRefs=():TypedVideoRefs=>({image:[],audio:[]});
 export const typedCount=(value:TypedVideoRefs|undefined)=>(value?.image.length??0)+(value?.audio.length??0);
 const mediaPath=/^\/api\/v1\/media\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export function decodeTypedRefs(value:unknown):TypedVideoRefs|null{
   if(!value||typeof value!=="object"||Array.isArray(value))return null;
   const r=value as Record<string,unknown>;
-  if(!Array.isArray(r.image)||r.image.length>30||!Array.isArray(r.audio)||r.audio.length>5||![...r.image,...r.audio].every(x=>typeof x==="string"&&mediaPath.test(x)))return null;
+  if(!Array.isArray(r.image)||r.image.length>30||!Array.isArray(r.audio)||r.audio.length>10||![...r.image,...r.audio].every(x=>typeof x==="string"&&mediaPath.test(x)))return null;
   return {image:[...r.image],audio:[...r.audio]};
 }
 const markers=/@(Image|Video|Audio) ([1-9][0-9]{0,2})(?![\p{L}\p{N}_])/gu;
@@ -35,8 +36,10 @@ export function typedReferenceIssue(draft:GenerationDraft,model:ModelInfo|undefi
   if(!decodeTypedRefs(value))return "Проверьте сохранённые референсы MAX.";
   if(legacyVideoMaterials(draft))return "Прежние материалы сохранены. Они не отправятся автоматически; очистите их или вернитесь к предыдущей модели.";
   if(value.image.length>(model.reference_limits?.image??0)||value.audio.length>(model.reference_limits?.audio??0)||typedCount(value)>(model.max_refs??0))return "Модель не поддерживает часть сохранённых референсов. Уберите лишние материалы.";
-  if(value.audio.length&&!value.image.length)return "Для аудиореференса необходимо фото.";
+  const audioOnly=seedanceAudioOnly(model);
+  if(value.audio.length&&!value.image.length&&!audioOnly)return "Для аудиореференса необходимо фото.";
+  if(draft.mode==="audio"&&(!audioOnly||!value.audio.length||value.image.length))return "В режиме аудио добавьте аудиофайлы без фото или выберите режим фото для смешанных референсов.";
   if(draft.mode==="image"&&!value.image.length)return "В режиме с референсами нужно хотя бы одно фото.";
-  if(draft.mode!=="image"&&typedCount(value))return "Выберите режим с референсами или очистите материалы.";
+  if(draft.mode!=="image"&&draft.mode!=="audio"&&typedCount(value))return "Выберите режим с референсами или очистите материалы.";
   return typedMarkerIssue(draft.prompt,value);
 }
