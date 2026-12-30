@@ -433,3 +433,76 @@ def test_happywan_ratio_upgrade_refuses_unfinished_jobs(env):
     with store.transaction() as s:
         assert s.get(CatalogModel,'happywan').revision==revision and s.get(GenerationJob,job['id']).status=='pending'
     assert Wallet(store).balance(uid)==balance
+
+
+def test_happywan_v3_migration_and_native_all_70_typed_refs(tmp_path,env):
+    from dataclasses import replace
+    from apix_max.preprod_catalog import upgrade_happywan_reference_total
+    from apix_max.omni_candidates import happywan_candidate
+    from apix_max.db import CatalogChange,BotMediaImport
+    from apix_max.generation import GenerationInput,SubmitInput,QuoteChanged
+    from test_omni_refs import clip_bytes,audio_bytes
+    store,uid,_,ctx=env
+    Wallet(store).credit(uid,'synthetic',100000)
+    with store.transaction() as s:
+        row=s.get(CatalogModel,'happywan');revision=row.revision
+        old_prices=dict(row.contract['generation']['resolution_price_minor'])
+    text=GenerationInput(model='happywan',prompt='Synthetic',mode='text',duration=5,resolution='720p',aspect_ratio='9:16')
+    old=GenerationService(store,enabled=True,route_scope=ctx.runtime.scope,owner_scope=uid)
+    q=old.quote(uid,'video',text)
+    assert upgrade_happywan_reference_total(store,ctx)
+    assert not upgrade_happywan_reference_total(store,ctx)
+    spec,route=happywan_candidate(expanded=True)
+    runtime=replace(ctx.runtime,routes={**ctx.runtime.routes,'happywan':route})
+    newctx=replace(ctx,runtime=runtime)
+    new=GenerationService(store,enabled=True,route_scope=runtime.scope,owner_scope=uid)
+    with pytest.raises(QuoteChanged):new.submit(uid,'video',SubmitInput(**text.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))
+    with store.transaction() as s:
+        row=s.get(CatalogModel,'happywan');assert row.revision==revision+1 and row.contract['generation']['max_refs']==70
+        assert row.contract['generation']['resolution_price_minor']==old_prices
+        audit=s.scalar(select(CatalogChange).where(CatalogChange.model_key=='happywan',CatalogChange.revision==revision+1))
+        assert audit.before['generation']['max_refs']==50 and audit.after==row.contract
+    video=clip_bytes(tmp_path);audio=audio_bytes()
+    kinds=['image','video','audio']*10+['image']*40
+    source={'image':(PNG,'image/png'),'video':(video,'video/mp4'),'audio':(audio,'audio/wav')}
+    def fetch(req):
+        kind=req.url.path.split('/')[1];data,mime=source[kind]
+        return httpx.Response(200,headers={'Content-Type':mime},content=data)
+    url=str(store.engine.url)
+    with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,bot_flows_enabled=True,
+                               bot_media_enabled=True,bot_delivery_enabled=True,manual_credit_test_enabled=True,
+                               preprod_context=newctx,preview_reference_hosts=('i.oneme.ru',))) as c,httpx.Client(transport=httpx.MockTransport(fetch)) as client:
+        bot=store,uid,c
+        page=send(bot,message('/video'));page=send(bot,callback(choose(page,'HappyWan · Видео')))
+        importer=MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True)
+        for start in range(0,70,10):
+            batch=[{'type':kind,'payload':{'url':f'https://i.oneme.ru/{kind}/{i}'}} for i,kind in enumerate(kinds[start:start+10],start)]
+            page=send(bot,message('',attachments=batch));assert 'Файлы приняты' in page['text'],page['text']
+            for _ in batch:assert import_once(store,importer,enabled=True)=='done'
+        rejected=send(bot,message('',attachments=[{'type':'image','payload':{'url':'https://i.oneme.ru/image/70'}}]))
+        assert 'количество' in rejected['text']
+        prompt='@Image 50 @Video 10 @Audio 10'
+        page=send(bot,message(prompt))
+        ref_page=send(bot,callback(choose(page,'📎 Референсы')))
+        assert all(x in ref_page['text'] for x in ('70/70','@Image 50','@Video 10','@Audio 10'))
+        page=send(bot,callback(choose(ref_page,'← Назад')))
+        qpage=send(bot,callback(choose(page,'Проверить цену')))
+        assert 'Стоимость:' in qpage['text'],qpage['text']
+        assert 'принята' in send(bot,callback(choose(qpage,'Запустить')))['text']
+        with store.transaction() as s:
+            job=s.scalar(select(GenerationJob));refs=s.scalars(select(BotMediaImport).order_by(BotMediaImport.ordinal)).all()
+            assert job.payload['prompt']==prompt and job.payload['reference_ids']==[r.media_id for kind in ('image','video','audio') for r in refs if r.kind==kind]
+            assert [r.kind for r in refs]==kinds and len(refs)==70
+            assert job.payload['provider_route_version']==route.version
+
+def test_happywan_v3_upgrade_denies_unfinished_and_wrong_owner(env):
+    from dataclasses import replace
+    from apix_max.preprod_catalog import upgrade_happywan_reference_total
+    from apix_max.generation import GenerationInput,SubmitInput
+    store,uid,_,ctx=env;wallet=Wallet(store);wallet.credit(uid,'synthetic',10000)
+    with pytest.raises(ValueError,match='Verified tester'):upgrade_happywan_reference_total(store,replace(ctx,owner_max_id=2))
+    svc=GenerationService(store,enabled=True,route_scope=ctx.runtime.scope,owner_scope=uid)
+    p=GenerationInput(model='happywan',prompt='Synthetic',duration=5,resolution='720p',aspect_ratio='9:16')
+    q=svc.quote(uid,'video',p);svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))
+    with pytest.raises(ValueError,match='Quiesce'):upgrade_happywan_reference_total(store,ctx)
+    assert wallet.balance(uid)==10000-q.cost_minor

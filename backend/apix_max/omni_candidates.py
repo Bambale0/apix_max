@@ -2,18 +2,20 @@
 from .model_registry import load_candidates
 from .generation import VerifiedModel
 from .neironych import Route
+from .happywan_billing import REFERENCE_TOTAL_VERSION, REFERENCE_LIMITS, REFERENCE_TOTAL_BYTES
 
 HAPPYWAN_RATIOS=('9:16','adaptive','1:1','16:9','4:3','3:4','21:9')
 
-def happywan_candidate(*,legacy=False):
+def happywan_candidate(*,legacy=False,expanded=False):
+    if legacy and expanded:raise ValueError("Conflicting HappyWan route versions")
     base=next(r for r in load_candidates() if r['key']=='happywan')
-    version='sdk-d27b658-omni-v1:happywan' if legacy else 'sdk-d27b658-omni-v2:happywan-ratios'
+    version=REFERENCE_TOTAL_VERSION if expanded else 'sdk-d27b658-omni-v1:happywan' if legacy else 'sdk-d27b658-omni-v2:happywan-ratios'
     # Documented same-rate video-reference seconds; fractional durations measured
     # server-side, credits rounded to the smallest ledger unit. Actual confirmed
-    # usage must match the admitted duration or settlement stays unconfirmed.
+    # usage must be verified within the immutable admitted cap or settlement stays unconfirmed.
     generation=VerifiedModel.model_validate({**base['generation'],'provider_route_version':version,
-        'modes':['text','image','video','audio'],'max_refs':50,'reference_kinds':['image','video','audio'],
-        'reference_limits':{'image':50,'video':10,'audio':10},'max_reference_bytes':96*1024*1024,
+        'modes':['text','image','video','audio'],'max_refs':70 if expanded else 50,'reference_kinds':['image','video','audio'],
+        'reference_limits':REFERENCE_LIMITS,'max_reference_bytes':REFERENCE_TOTAL_BYTES,
         'pricing':'per_second_with_video_refs','generate_audio_option':True,
         'aspect_ratio':list(base['generation']['aspect_ratio'] if legacy else HAPPYWAN_RATIOS)})
     route=Route('happywan','video','video',('duration','resolution','aspect_ratio'),version=version,
