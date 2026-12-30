@@ -180,3 +180,23 @@ def test_native_happywan_full_prompt_with_reference_caption_replay(env):
         assert row.payload['prompt']==''.join(parts) and len(row.payload['prompt'])==20000
         assert s.get(MediaObject,row.payload['reference_ids'][0]).data==PNG
         assert s.scalar(select(func.count()).select_from(GenerationJob))==1
+
+
+def test_native_av_size_config_and_video_token_fallback_are_bounded(env,monkeypatch):
+    from apix_max.db import BotMediaImport
+    store,uid,c,ctx=env;bot=store,uid,c
+    page=send(bot,message('/video'));page=send(bot,callback(choose(page,'HappyWan · Видео')))
+    src={'type':'file','payload':{'filename':'reference.mp4','size':21*1024*1024,'url':'https://i.oneme.ru/file'}}
+    denied=send(bot,message('',attachments=[src]))
+    assert 'вне лимита' in denied['text']
+    monkeypatch.setenv('MAX_TEST_NATIVE_AV_REFERENCE_MAX_BYTES',str(32*1024*1024))
+    accepted=send(bot,message('',attachments=[src]))
+    assert 'Файлы приняты' in accepted['text']
+    raw={'type':'video','payload':{'url':'https://unreviewed.invalid/video','token':'valid-token'}}
+    accepted=send(bot,message('',attachments=[raw]))
+    assert 'Файлы приняты' in accepted['text']
+    with store.transaction() as s:
+        rows=s.scalars(select(BotMediaImport).order_by(BotMediaImport.ordinal)).all()
+        assert len(rows)==2 and rows[1].source['url'] is None and rows[1].source['video_token']=='valid-token'
+    too_large={'type':'file','payload':{'filename':'oversized.mp4','size':33*1024*1024,'url':'https://i.oneme.ru/file'}}
+    assert 'вне лимита' in send(bot,message('',attachments=[too_large]))['text']

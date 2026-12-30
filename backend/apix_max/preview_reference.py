@@ -1,10 +1,10 @@
 """Private reference ingestion for the isolated, non-billable MAX runtime."""
 from collections import Counter
 from datetime import datetime, timezone
-from sqlalchemy import select, func
+from sqlalchemy import select, func, case
 from .db import BotMediaImport, MediaObject
 from .max_media import attachment_source, MaxMediaTransport
-from .media import MAX_MEDIA_BYTES
+from .media import MAX_MEDIA_BYTES,native_av_reference_limit
 import os
 
 # i.oneme.ru was verified on real MAX image attachments in the dedicated
@@ -25,18 +25,25 @@ def refresh(bot,s,user,d):
 def queue(bot,s,user,d,event,caps,max_refs):
     try:
         if not event.attachments:raise ValueError('Вложение не подтверждено')
-        sources=[attachment_source(item) for item in event.attachments]
+        av_cap=native_av_reference_limit() if bot.native_paid_enabled else MAX_MEDIA_BYTES
+        sources=[attachment_source(item,av_max_bytes=av_cap) for item in event.attachments]
         rows=bot._refs(s,user,d)
         counts=Counter(r.kind for r in rows)+Counter(x['kind'] for x in sources)
         if sum(counts.values())>max_refs or any(n>caps.get(k,0) for k,n in counts.items()):
             raise ValueError('Тип или количество референсов не подходят модели')
         for src in sources:
             if src.get('url'):
-                MaxMediaTransport._url(src['url'],bot.preview_reference_hosts)
+                try:MaxMediaTransport._url(src['url'],bot.preview_reference_hosts)
+                except ValueError:
+                    # Do not fetch an unreviewed direct URL. Authenticated MAX
+                    # token metadata can only return a separately reviewed MP4 host.
+                    if src['kind']!='video' or not src.get('video_token'):raise
+                    src['url']=None
         # Limit the bounded SQLite test store, separately from model limits.
         used=s.scalar(select(func.coalesce(func.sum(MediaObject.size_bytes),0)).where(MediaObject.purpose=='reference')) or 0
-        pending=s.scalar(select(func.count(BotMediaImport.id)).where(BotMediaImport.status.in_(('pending','fetching')))) or 0
-        if used+(pending+len(sources))*MAX_MEDIA_BYTES>512*1024*1024:
+        pending=s.scalar(select(func.coalesce(func.sum(case((BotMediaImport.kind.in_(('video','audio')),av_cap),else_=MAX_MEDIA_BYTES)),0)).where(BotMediaImport.status.in_(('pending','fetching')))) or 0
+        incoming=sum(av_cap if src['kind'] in ('video','audio') else MAX_MEDIA_BYTES for src in sources)
+        if used+pending+incoming>512*1024*1024:
             raise ValueError('Тестовое хранилище заполнено')
         from .prompt_compose import compose
         state,notice,ok=compose(d,event)

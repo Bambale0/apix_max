@@ -2,8 +2,10 @@
 The operator must review exact download hosts; no implicit public URL trust.
 """
 from datetime import datetime,timedelta,timezone
-from contextlib import closing
-from pathlib import PurePath
+from contextlib import closing,contextmanager
+from pathlib import PurePath,Path
+import tempfile
+import hashlib
 import ipaddress
 import os
 import time
@@ -14,8 +16,8 @@ from uuid import uuid4
 import httpx
 from sqlalchemy import select,update,or_,and_
 from .db import BotMediaImport,BotFlowState,User
-from .media import MediaStore,Output,safe_filename,MAX_MEDIA_BYTES
-from .media_probe import duration_us
+from .media import MediaStore,Output,StreamedOutput,safe_filename,MAX_MEDIA_BYTES,IO_CHUNK,native_av_reference_limit
+from .media_probe import duration_us,duration_us_path
 from .neironych import image_type
 
 MAX_ORIGIN='https://platform-api2.max.ru'
@@ -24,7 +26,7 @@ EXTENSIONS={'jpg':('image','image/jpeg'),'jpeg':('image','image/jpeg'),'png':('i
  'mp3':('audio','audio/mpeg'),'wav':('audio','audio/wav'),'m4a':('audio','audio/mp4'),'aac':('audio','audio/aac'),'ogg':('audio','audio/ogg'),'opus':('audio','audio/ogg'),'flac':('audio','audio/flac')}
 MIME_EXT={mime:ext for ext,(_,mime) in EXTENSIONS.items()}
 TOKEN=re.compile(r'[A-Za-z0-9_-]{1,512}')
-def attachment_source(raw):
+def attachment_source(raw,*,av_max_bytes=MAX_MEDIA_BYTES):
     if not isinstance(raw,dict) or not isinstance(raw.get('payload'),dict):raise ValueError('Недопустимое вложение')
     typ=raw.get('type');p=raw['payload'];name=p.get('filename')
     if typ=='file':
@@ -33,7 +35,8 @@ def attachment_source(raw):
         if ext not in EXTENSIONS:raise ValueError('Тип файла пока недоступен')
         kind,mime=EXTENSIONS[ext]
         size=p.get('size')
-        if type(size) is not int or not 0<size<=MAX_MEDIA_BYTES:raise ValueError('Размер файла вне лимита 20 МБ')
+        cap=native_av_reference_limit(av_max_bytes) if kind in ('audio','video') else MAX_MEDIA_BYTES
+        if type(size) is not int or not 0<size<=cap:raise ValueError('Размер файла вне лимита '+str(cap//(1024*1024))+' МиБ')
     elif typ in ('image','video','audio'):kind=typ;mime=None;name=None
     else:raise ValueError('Тип вложения пока не поддерживается')
     url=p.get('url');token=p.get('token')
@@ -42,8 +45,9 @@ def attachment_source(raw):
     return {'kind':kind,'url':url,'video_token':token if kind=='video' and isinstance(token,str) and TOKEN.fullmatch(token) else None,'filename':name,'mime':mime}
 
 class MaxMediaTransport:
-    def __init__(self,client:httpx.Client,token:str,*,download_hosts=(),enabled=False):
+    def __init__(self,client:httpx.Client,token:str,*,download_hosts=(),enabled=False,av_max_bytes=MAX_MEDIA_BYTES):
         self.client=client;self._token=token;self.download_hosts=self._hosts(download_hosts);self.enabled=enabled
+        self.av_max_bytes=native_av_reference_limit(av_max_bytes)
         if enabled and (not token or '\r' in token or '\n' in token):raise ValueError('Separate MAX credential required')
     @staticmethod
     def _hosts(hosts):
@@ -81,7 +85,24 @@ class MaxMediaTransport:
             data.extend(chunk)
         if not data or (length is not None and len(data)!=int(length)):raise ValueError('Incomplete media')
         return bytes(data)
-    def fetch(self,source):
+    @staticmethod
+    def _spill(response,path,bound):
+        if response.status_code!=200 or response.headers.get('Content-Encoding','identity').lower()!='identity':
+            raise ValueError('Media request not confirmed')
+        length=response.headers.get('Content-Length')
+        if length is not None and (not length.isdecimal() or not 0<int(length)<=bound):raise ValueError('Media size outside bound')
+        digest=hashlib.sha256();size=0;deadline=time.monotonic()+45
+        with path.open('xb') as f:
+            for chunk in response.iter_bytes(chunk_size=IO_CHUNK):
+                if time.monotonic()>deadline:raise ValueError('Media request deadline exceeded')
+                size+=len(chunk)
+                if size>bound:raise ValueError('Media size outside bound')
+                f.write(chunk);digest.update(chunk)
+        if not size or (length is not None and size!=int(length)):raise ValueError('Incomplete media')
+        return size,digest.hexdigest()
+
+    @contextmanager
+    def fetch_streamed(self,source):
         if not self.enabled or not self.download_hosts:raise ValueError('MAX media transport disabled')
         kind=source['kind'];url=source.get('url');fallback=False
         if not url and kind=='video':
@@ -93,20 +114,30 @@ class MaxMediaTransport:
             url=next((body['urls'].get(k) for k in ('mp4_1080','mp4_720','mp4_480','mp4_360','mp4_240','mp4_144') if body['urls'].get(k)),None)
             fallback=True
         url=self._url(url,self.download_hosts)
-        with closing(self._request('GET',url)) as r:
-            mime=r.headers.get('Content-Type','').split(';',1)[0].lower()
-            data=self._read(r,MAX_MEDIA_BYTES)
-        if kind=='image':
-            fmt=image_type(data)
-            if not fmt or mime not in (fmt[0],'application/octet-stream'):raise ValueError('Image bytes not confirmed')
-            mime=fmt[0]
-        elif kind in ('video','audio'):
-            if mime=='application/octet-stream':mime=source.get('mime') or ('video/mp4' if fallback else '')
-            if not mime.startswith(kind+'/') or mime not in MIME_EXT or duration_us(data,kind) is None:raise ValueError('Media kind not confirmed')
-        else:raise ValueError('Unknown media kind')
-        if source.get('mime') and source['mime']!=mime:raise ValueError('Source file type mismatch')
-        name=source.get('filename') or f'{kind}.{MIME_EXT[mime]}'
-        return Output(data,name,mime)
+        bound=self.av_max_bytes if kind in ('audio','video') else MAX_MEDIA_BYTES
+        with tempfile.TemporaryDirectory(prefix='apix-max-reference-') as name:
+            path=Path(name)/'input'
+            with closing(self._request('GET',url)) as r:
+                mime=r.headers.get('Content-Type','').split(';',1)[0].lower()
+                size,digest=self._spill(r,path,bound)
+            duration=None
+            if kind=='image':
+                with path.open('rb') as f:fmt=image_type(f.read(12))
+                if not fmt or mime not in (fmt[0],'application/octet-stream'):raise ValueError('Image bytes not confirmed')
+                mime=fmt[0]
+            elif kind in ('video','audio'):
+                if mime=='application/octet-stream':mime=source.get('mime') or ('video/mp4' if fallback else '')
+                duration=duration_us_path(path,kind)
+                if not mime.startswith(kind+'/') or mime not in MIME_EXT or duration is None:raise ValueError('Media kind not confirmed')
+            else:raise ValueError('Unknown media kind')
+            if source.get('mime') and source['mime']!=mime:raise ValueError('Source file type mismatch')
+            filename=source.get('filename') or f'{kind}.{MIME_EXT[mime]}'
+            yield StreamedOutput(path,filename,mime,size,digest,duration)
+
+    def fetch(self,source):
+        # Compatibility for the explicitly bounded non-SQLite path and tests.
+        with self.fetch_streamed(source) as output:
+            return Output(output.path.read_bytes(),output.filename,output.content_type)
 
 def import_once(store,transport:MaxMediaTransport,*,enabled=False,now=None):
     if not enabled or not transport.enabled or not transport.download_hosts:return 'disabled'
@@ -121,19 +152,27 @@ def import_once(store,transport:MaxMediaTransport,*,enabled=False,now=None):
         selected=s.scalar(update(BotMediaImport).where(BotMediaImport.id==row.id,or_(BotMediaImport.status=='pending',and_(BotMediaImport.status=='fetching',BotMediaImport.claimed_at<=lease))).values(status='fetching',claim_token=claim,claimed_at=now,attempts=BotMediaImport.attempts+1).returning(BotMediaImport.id))
         if selected is None:return 'busy'
         rid,uid,did,source=row.id,row.user_id,row.draft_id,row.source
-    try:output=transport.fetch(source)
-    except (ValueError,httpx.HTTPError,OSError,TypeError,KeyError):output=None
-    with store.transaction() as s:
-        draft=s.scalar(select(BotFlowState).where(BotFlowState.user_id==uid).with_for_update())
-        row=s.scalar(select(BotMediaImport).where(BotMediaImport.id==rid).with_for_update())
-        if row is None or row.status!='fetching' or row.claim_token!=claim:return 'superseded'
-        user=s.get(User,uid)
-        if not draft or draft.data.get('draft_id')!=did or not user or user.is_blocked:
-            row.status='cancelled';row.source={};return 'superseded'
-        if output is None:row.status='failed';return 'failed'
-        obj=MediaStore(store).create_in(s,uid,'reference',output)
-        if obj.kind!=row.kind:raise ValueError('Verified kind changed')
-        row.media_id=obj.id;row.source={'variant':'max_mp4'} if source.get('kind')=='video' and not source.get('url') else {};row.status='done';return 'done'
+    from contextlib import ExitStack
+    with ExitStack() as stack:
+        streamed=store.engine.dialect.name=='sqlite'
+        try:
+            if streamed:output=stack.enter_context(transport.fetch_streamed(source))
+            else:
+                if transport.av_max_bytes>MAX_MEDIA_BYTES:raise ValueError('Streaming storage required')
+                output=transport.fetch(source)
+        except (ValueError,httpx.HTTPError,OSError,TypeError,KeyError):output=None
+        with store.transaction() as s:
+            draft=s.scalar(select(BotFlowState).where(BotFlowState.user_id==uid).with_for_update())
+            row=s.scalar(select(BotMediaImport).where(BotMediaImport.id==rid).with_for_update())
+            if row is None or row.status!='fetching' or row.claim_token!=claim:return 'superseded'
+            user=s.get(User,uid)
+            if not draft or draft.data.get('draft_id')!=did or not user or user.is_blocked:
+                row.status='cancelled';row.source={};return 'superseded'
+            if output is None:row.status='failed';return 'failed'
+            media=MediaStore(store,transport.av_max_bytes)
+            obj=media.create_streamed_in(s,uid,'reference',output) if streamed else media.create_in(s,uid,'reference',output)
+            if obj.kind!=row.kind:raise ValueError('Verified kind changed')
+            row.media_id=obj.id;row.source={'variant':'max_mp4'} if source.get('kind')=='video' and not source.get('url') else {};row.status='done';return 'done'
 
 
 def main():
