@@ -1658,3 +1658,44 @@ test("MAX feed finds a video beyond 500 works with fixed bounded pages", async (
   await page.getByRole("group",{name:"Сортировка работ"}).getByRole("button",{name:"Лучшие",exact:true}).click();
   await expect.poll(()=>calls.some(c=>c.source==="top"&&c.offset===0)).toBe(true);
 });
+
+test("MAX own publications page past 500 without another owner's feed",async({page})=>{
+  test.setTimeout(60_000);
+  const calls:{offset:number;limit:number}[]=[];
+  const raw=signed+"&start_param=section_feed";
+  const items=Array.from({length:512},(_,i)=>({id:512-i,author:"QA owner",is_mine:true,
+    model:i===511?"Oldest own publication":"My image",gen_type:"image",native_generation:true,
+    repeat_available:false,prompt_hidden:true,result_url:""}));
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{
+    (window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};
+    // Drive the actual visible load/reveal buttons deterministically.
+    (window as any).IntersectionObserver=class {observe(){} unobserve(){} disconnect(){}};
+  },raw);
+  await page.route("**/api/v1/**",r=>{
+    const url=new URL(r.request().url()),p=url.pathname;
+    if(p==="/api/v1/auth/config")return r.fulfill({json:{bot_username:"test_max_bot"}});
+    if(p==="/api/v1/theme/winter")return r.fulfill({json:{enabled:false}});
+    expect(r.request().headers()["x-max-init-data"]).toBe(raw);
+    if(p==="/api/v1/me")return r.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:false,is_admin:false}});
+    if(p==="/api/v1/me/feed"){
+      const limit=Number(url.searchParams.get("limit")),offset=Number(url.searchParams.get("offset")||0);
+      calls.push({offset,limit});
+      if(limit>500)return r.fulfill({status:422});
+      return r.fulfill({json:items.slice(offset,offset+limit)});
+    }
+    if(p==="/api/v1/feed")return r.fulfill({json:[{...items[0],id:700,is_mine:false,author:"Other author",model:"Other public work"}]});
+    if(p==="/api/v1/payment-options")return r.fulfill({json:{lava_plan_keys:[]}});
+    return r.fulfill({json:[]});
+  });
+  await page.goto("/app/");
+  await page.getByRole("group",{name:"Тип работ"}).getByRole("button",{name:"Мои",exact:true}).click({timeout:15000});
+  const oldest=page.getByText("Oldest own publication",{exact:true});
+  for(let i=0;i<30 && !await oldest.count();i++){
+    await page.getByRole("button",{name:/^(Показать|Загрузить) ещё$/}).click({timeout:10000});
+  }
+  await expect(oldest).toBeVisible();
+  expect(calls.map(c=>c.offset)).toEqual([0,96,192,288,384,480]);
+  expect(calls.every(c=>c.limit===96)).toBe(true);
+  await expect(page.getByText("Other public work",{exact:true})).toHaveCount(0);
+});

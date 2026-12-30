@@ -59,7 +59,7 @@ interface MediaViewerState {
 
 const WORK_RENDER_BATCH = 30;
 const TREND_RENDER_BATCH = 24;
-const MY_FEED_FETCH_LIMIT = 500;
+const MY_FEED_PAGE = 96;
 
 const sourceFilters = [
   { value: "recent" as const, label: "Новые" },
@@ -167,6 +167,9 @@ function FeedScreen({
   const [workFilter, setWorkFilter] = useState<WorkFilter>("all");
   const [myItems, setMyItems] = useState<FeedItem[]>([]);
   const [myLoading, setMyLoading] = useState(false);
+  const [myOffset,setMyOffset]=useState(0);
+  const [myHasMore,setMyHasMore]=useState(false);
+  const myPageRequest=useRef<AbortController|null>(null);
   const [visibleWorkCount, setVisibleWorkCount] = useState(WORK_RENDER_BATCH);
   const [viewer, setViewer] = useState<MediaViewerState | null>(null);
   const [viewerFailedUrl, setViewerFailedUrl] = useState<string | null>(null);
@@ -180,22 +183,38 @@ function FeedScreen({
   const viewerReturnFocus = useRef<HTMLElement | null>(null);
   const viewerOpen = viewer !== null;
 
-  const loadMyFeed = useCallback(async () => {
+  const loadMyFeed = useCallback(async (offset=0) => {
+    if(offset>100_000 || offset>0 && myPageRequest.current)return;
+    myPageRequest.current?.abort();
+    const controller=new AbortController();myPageRequest.current=controller;
     setMyLoading(true);
+    if(offset===0){setMyHasMore(false);setVisibleWorkCount(WORK_RENDER_BATCH);}
+    const alive=()=>myPageRequest.current===controller&&!controller.signal.aborted;
     try {
-      const response = await fetch(`/api/v1/me/feed?limit=${MY_FEED_FETCH_LIMIT}`, { headers: authHeaders() });
+      const response = await fetch(`/api/v1/me/feed?limit=${MY_FEED_PAGE}${offset?`&offset=${offset}`:""}`, { headers: authHeaders(),signal:controller.signal });
       if (!response.ok) throw new Error(await apiErrorMessage(response));
       const payload = (await response.json()) as unknown;
-      setMyItems(Array.isArray(payload) ? payload as FeedItem[] : []);
+      if(!alive())return;
+      if(!Array.isArray(payload))throw new Error("Список работ недоступен");
+      const page=payload as FeedItem[];
+      setMyItems(current=>{
+        if(offset===0)return page;
+        const byId=new Map(current.map(item=>[item.id,item]));
+        for(const item of page)byId.set(item.id,item);
+        return [...byId.values()];
+      });
+      const next=offset+page.length;
+      setMyOffset(next);setMyHasMore(page.length===MY_FEED_PAGE&&next<=100_000);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Не удалось загрузить мои работы");
+      if(alive())toast.error(error instanceof Error ? error.message : "Не удалось загрузить мои работы");
     } finally {
-      setMyLoading(false);
+      if(myPageRequest.current===controller){myPageRequest.current=null;setMyLoading(false);}
     }
   }, []);
 
   useEffect(() => {
     if (workFilter === "mine") void loadMyFeed();
+    return()=>{myPageRequest.current?.abort();myPageRequest.current=null;setMyLoading(false);};
   }, [loadMyFeed, workFilter]);
 
   const visibleItems = useMemo(() => {
@@ -208,11 +227,10 @@ function FeedScreen({
   }, [items, myItems, workFilter]);
 
   const renderedItems = useMemo(() => {
-    if (workFilter === "mine") return visibleItems;
     return visibleItems.slice(0, visibleWorkCount);
   }, [visibleItems, visibleWorkCount, workFilter]);
 
-  const canRevealMoreWorks = workFilter !== "mine" && renderedItems.length < visibleItems.length;
+  const canRevealMoreWorks = renderedItems.length < visibleItems.length;
   const worksLoading = workFilter === "mine" ? myLoading : loading;
 
   const filteredTrendBase = useMemo(() => {
@@ -287,13 +305,14 @@ function FeedScreen({
           setVisibleWorkCount((current) => Math.min(current + WORK_RENDER_BATCH, visibleItems.length));
           return;
         }
-        if (workFilter !== "mine" && hasMore && onLoadMore) onLoadMore();
+        if(workFilter==="mine"){if(myHasMore)void loadMyFeed(myOffset);}
+        else if(hasMore&&onLoadMore)onLoadMore();
       },
       { root: null, rootMargin: "640px 0px", threshold: 0 },
     );
     observer.observe(target);
     return () => observer.disconnect();
-  }, [canRevealMoreWorks, contentMode, hasMore, loadingMore, onLoadMore, visibleItems.length, workFilter, worksLoading]);
+  }, [canRevealMoreWorks, contentMode, hasMore, loadingMore, onLoadMore, visibleItems.length, workFilter, worksLoading,myHasMore,myOffset,loadMyFeed]);
 
   useEffect(() => {
     const dialog = viewerDialogRef.current;
@@ -554,6 +573,8 @@ function FeedScreen({
                 <span><LoaderCircle className="animate-spin" aria-hidden="true" />Подгружаем ещё…</span>
               ) : canRevealMoreWorks ? (
                 <Button variant="ghost" onClick={() => setVisibleWorkCount((current) => Math.min(current + WORK_RENDER_BATCH, visibleItems.length))}>Показать ещё</Button>
+              ) : workFilter === "mine" && myHasMore ? (
+                <Button variant="ghost" onClick={()=>void loadMyFeed(myOffset)}>Загрузить ещё</Button>
               ) : workFilter !== "mine" && hasMore && onLoadMore ? (
                 <Button variant="ghost" onClick={onLoadMore}>Загрузить ещё</Button>
               ) : (

@@ -1447,6 +1447,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     if (showFeed) {
       return (
         <FeedScreen
+          key={data.user.id}
           items={data.feed}
           source={feedSource}
           loading={feedLoading}

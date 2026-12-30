@@ -6,7 +6,7 @@ import json
 from typing import Literal
 from uuid import uuid4
 from pydantic import BaseModel,ConfigDict,Field
-from sqlalchemy import select,func
+from sqlalchemy import select,func,or_
 from .db import CatalogModel, GenerationJob, LibraryPrompt, LibraryTag, LibraryReaction, PromptModerator, MediaObject, User
 from .feed import PUBLIC_TYPES
 from .private_recipe import is_service_recipe
@@ -75,16 +75,31 @@ class LibraryService:
         if row is None:raise LibraryConflict('Публикация изменена')
         return row
     def submit(self,actor,data,cover_id):
+        with self.store.transaction() as s:return self.submit_in(s,actor,data,cover_id)
+    def submit_in(self,s,actor,data,cover_id):
         self._require()
         tags=self._tags(data.tags)
-        with self.store.transaction() as s:
-            self._model(s,data.model)
-            if cover_id:
-                cover=s.execute(select(MediaObject.content_type).where(MediaObject.id==cover_id,MediaObject.user_id==actor,
-                    MediaObject.purpose=='reference',MediaObject.kind=='image')).scalar_one_or_none()
-                if cover not in PUBLIC_TYPES['image']:raise LibraryError('Обложка недоступна')
-            row=self._insert(s,actor,data.model,data.title,data.description,data.prompt_text,tags,cover_id)
-            return {'id':row.id,'status':row.status}
+        self._model(s,data.model)
+        if cover_id:
+            cover=s.execute(select(MediaObject.content_type).where(MediaObject.id==cover_id,MediaObject.user_id==actor,
+                MediaObject.purpose=='reference',MediaObject.kind=='image')).scalar_one_or_none()
+            if cover not in PUBLIC_TYPES['image']:raise LibraryError('Обложка недоступна')
+        row=self._insert(s,actor,data.model,data.title,data.description,data.prompt_text,tags,cover_id)
+        return {'id':row.id,'status':row.status}
+
+    def public_search_in(self,s,actor,query,offset=0,limit=8):
+        self._require()
+        query=query.strip()
+        if not 1<=len(query)<=100 or type(offset) is not int or not 0<=offset<=100000 or type(limit) is not int or not 1<=limit<=24:
+            raise LibraryError('Некорректный поиск')
+        fold=func.apix_casefold if self.store.engine.dialect.name=='sqlite' else func.lower
+        needle=query.casefold() if self.store.engine.dialect.name=='sqlite' else query.lower()
+        # Search only public catalogue metadata, never hidden or recipe text.
+        match=lambda col:fold(col).contains(needle,autoescape=True)
+        tagged=select(LibraryTag.prompt_id).where(LibraryTag.prompt_id==LibraryPrompt.id,match(LibraryTag.tag)).exists()
+        stmt=self._visible().where(or_(match(LibraryPrompt.title),match(LibraryPrompt.description),match(LibraryPrompt.model_key),tagged)).order_by(LibraryPrompt.id.desc())
+        rows=s.execute(stmt.with_only_columns(LibraryPrompt.id,LibraryPrompt.title).offset(offset).limit(limit+1)).all()
+        return {'items':[{'id':r.id,'title':r.title} for r in rows[:limit]],'more':len(rows)>limit}
     def from_job(self,actor,job_id):
         with self.store.transaction() as s:return self.from_job_in(s,actor,job_id)
     def from_job_in(self,s,actor,job_id):

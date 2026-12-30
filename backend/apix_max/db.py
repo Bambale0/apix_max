@@ -801,6 +801,8 @@ class Store:
                 cursor = connection.cursor()
                 cursor.execute("PRAGMA foreign_keys=ON")
                 cursor.close()
+                # SQLite lower() is ASCII-only; native public search must support Russian.
+                connection.create_function("apix_casefold",1,lambda value: value.casefold() if isinstance(value,str) else value,deterministic=True)
         self.sessions = sessionmaker(self.engine, expire_on_commit=False)
         self.insert = sqlite_insert if self.engine.dialect.name == "sqlite" else pg_insert
 
