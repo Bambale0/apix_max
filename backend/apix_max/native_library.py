@@ -5,7 +5,8 @@ covers, payments or generation are copied or dispatched in this wizard.
 """
 from pydantic import ValidationError
 from sqlalchemy import select
-from .db import CatalogModel,LibraryPrompt
+from .db import CatalogModel,LibraryPrompt,MediaObject
+from .feed import PUBLIC_TYPES
 from .library import LibraryError,PromptSubmission
 from .bot_flow import body,button
 
@@ -26,6 +27,16 @@ def _models(s,library):
 def _model_page(bot,s,d,offset):
     models=_models(s,bot.content.library);offset=max(0,min(offset,max(0,(len(models)-1)//PAGE*PAGE)))
     return bot._rotate(d,phase='model',offset=offset,choices=models[offset:offset+PAGE],more=offset+PAGE<len(models))
+
+
+def _cover_query(user):
+    return select(MediaObject.id,MediaObject.filename).where(MediaObject.user_id==user.id,
+        MediaObject.purpose=='reference',MediaObject.kind=='image',MediaObject.content_type.in_(PUBLIC_TYPES['image'])).order_by(MediaObject.created_at.desc(),MediaObject.id.desc())
+
+
+def _cover_page(bot,s,user,d,offset):
+    rows=s.execute(_cover_query(user).offset(offset).limit(PAGE+1)).all()
+    return bot._rotate(d,phase='cover',cover_offset=offset,cover_choices=[{'id':r.id,'filename':r.filename} for r in rows[:PAGE]],cover_more=len(rows)>PAGE)
 
 
 def _search(bot,s,user,d,query,offset):
@@ -64,15 +75,27 @@ def render(bot,d,notice=''):
     elif phase=='tags':
         text='Введите до 12 тегов через запятую (до 40 символов каждый) или пропустите.'
         rows=[[ctrl('Пропустить','lib_skip_tags')]]
+    elif phase=='cover':
+        text='Выберите уже загруженное своё фото для обложки. Новую обложку можно загрузить в приложении.'
+        rows=[[ctrl(row['filename'],'lib_cover_select:'+str(i))] for i,row in enumerate(d['cover_choices'])]
+        nav=[]
+        if d['cover_offset']>0:nav.append(ctrl('◀️','lib_cover_page:'+str(d['cover_offset']-PAGE)))
+        if d['cover_more'] and d['cover_offset']+PAGE<=100000:nav.append(ctrl('▶️','lib_cover_page:'+str(d['cover_offset']+PAGE)))
+        if nav:rows.append(nav)
+        if not rows:text+='\nПодходящих фото пока нет.'
+        rows.append([ctrl('← Предпросмотр','lib_cover_back')])
     elif phase=='preview':
         prompt=d['prompt_text'];page=d.get('preview_page',0);pages=(len(prompt)+PREVIEW-1)//PREVIEW
         text=(f"📚 Предпросмотр перед отправкой на модерацию\n{d['title']}\nМодель: {d['model']}\n{d['description']}\n"
               f"Теги: {', '.join(d['tags']) or '—'}\n\nПромпт {page+1}/{pages}:\n"+prompt[page*PREVIEW:(page+1)*PREVIEW]+
-              '\n\nПосле одобрения этот текст станет доступным другим пользователям. Референсы и обложка не публикуются.')
+              '\n\nПосле одобрения этот текст станет доступным другим пользователям. Референсы не публикуются.'+
+              (f"\nОбложка: {d['cover_filename']} — также станет публичной после модерации." if d.get('cover_id') else '\nОбложка: не выбрана.'))
         nav=[]
         if page>0:nav.append(ctrl('◀️','lib_preview:'+str(page-1)))
         if page+1<pages:nav.append(ctrl('▶️','lib_preview:'+str(page+1)))
         if nav:rows.append(nav)
+        rows.append([ctrl('Выбрать обложку','lib_cover')])
+        if d.get('cover_id'):rows.append([ctrl('Убрать обложку','lib_cover_remove')])
         rows.append([ctrl('✅ Отправить на модерацию','lib_confirm')])
     else:text='Черновик библиотеки недоступен.'
     return body(prefix+text,rows+[cancel],bot.username,append_app=False)
@@ -143,12 +166,25 @@ def handle(bot,s,user,event,d):
         if action=='lib_preview' and phase=='preview' and len(args)==1 and args[0].isdigit():
             page=int(args[0]);pages=(len(d['prompt_text'])+PREVIEW-1)//PREVIEW
             if 0<=page<pages and abs(page-d.get('preview_page',0))==1:return updated(preview_page=page)
+        if action=='lib_cover' and phase=='preview' and not args:
+            new=_cover_page(bot,s,user,d,0);return new,render(bot,new)
+        if action=='lib_cover_page' and phase=='cover' and len(args)==1 and args[0].isdigit():
+            offset=int(args[0])
+            if not 0<=offset<=100000 or abs(offset-d['cover_offset'])!=PAGE:return d,unavailable()
+            new=_cover_page(bot,s,user,d,offset);return new,render(bot,new)
+        if action=='lib_cover_select' and phase=='cover' and len(args)==1 and args[0].isdigit() and 0<=int(args[0])<len(d['cover_choices']):
+            selected=d['cover_choices'][int(args[0])]['id']
+            row=s.execute(_cover_query(user).where(MediaObject.id==selected)).one_or_none()
+            if row is None:return d,unavailable()
+            return updated(phase='preview',cover_id=row.id,cover_filename=row.filename,cover_choices=[])
+        if action=='lib_cover_back' and phase=='cover' and not args:return updated(phase='preview',cover_choices=[])
+        if action=='lib_cover_remove' and phase=='preview' and not args:return updated(cover_id=None,cover_filename=None)
         if action=='lib_confirm' and phase=='preview' and not args:
             value=PromptSubmission(title=d['title'],description=d['description'],prompt_text=d['prompt_text'],
                 model=d['model'],tags=d['tags'],consent=True)
             cap=library._model(s,value.model).contract.get('generation',{}).get('max_prompt',0)
             if type(cap) is not int or len(value.prompt_text)>cap:raise LibraryError('Промпт превышает лимит модели')
-            with s.begin_nested():result=library.submit_in(s,user.id,value,None)
+            with s.begin_nested():result=library.submit_in(s,user.id,value,d.get('cover_id'))
             return {},bot.content.prompt_card(s,user,result['id'])
         return d,unavailable()
     except (LibraryError,ValidationError):

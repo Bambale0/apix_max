@@ -6,7 +6,7 @@ from pydantic import ValidationError
 from .db import GenerationJob,MediaObject
 from .private_recipe import is_service_recipe
 from .generation import GenerationInput,GenerationMissing,GenerationError
-from .media import MediaStore,MediaError,MediaMissing,Output
+from .media import MediaStore,MediaError,MediaMissing,Output,MAX_MEDIA_BYTES
 from .media_probe import duration_us
 
 class OwnMedia:
@@ -16,27 +16,41 @@ class OwnMedia:
         row=s.scalar(select(GenerationJob).where(GenerationJob.id==job_id,GenerationJob.user_id==user_id,GenerationJob.status=='done'))
         if row is None:raise GenerationMissing('Результат не найден')
         return row
+    @staticmethod
+    def clone_id(user_id,source_id):
+        return str(uuid.uuid5(uuid.NAMESPACE_URL,f'apix-max:own-result-reference:v1:{user_id}:{source_id}'))
+    def result_options_in(self,s,user_id,job_id):
+        job=self._job(s,user_id,job_id)
+        ids=(job.result or {}).get('media_ids',[])
+        if not isinstance(ids,list) or not all(isinstance(mid,str) for mid in ids):raise MediaMissing('Результат не найден')
+        expected='audio' if job.kind=='music' else job.kind
+        rows={r.id:r for r in s.execute(select(MediaObject.id,MediaObject.kind,MediaObject.size_bytes,MediaObject.content_type).where(
+            MediaObject.id.in_(ids[:4]),MediaObject.user_id==user_id,MediaObject.purpose=='result',MediaObject.kind==expected))}
+        return [{'index':i,'id':mid,'kind':rows[mid].kind,'size':rows[mid].size_bytes,'content_type':rows[mid].content_type}
+                for i,mid in enumerate(ids[:4]) if mid in rows]
     def clone_result(self,user_id,job_id,index):
+        with self.store.transaction() as s:return self.clone_result_in(s,user_id,job_id,index)
+    def clone_result_in(self,s,user_id,job_id,index):
         if type(index) is not int or not 0<=index<=3:raise MediaMissing('Результат не найден')
-        with self.store.transaction() as s:
-            job=self._job(s,user_id,job_id)
-            ids=(job.result or {}).get('media_ids',[])
-            if not isinstance(ids,list) or index>=len(ids):raise MediaMissing('Результат не найден')
-            source=self.media.owned_in(s,user_id,ids[index],'result')
-            if source.kind not in ('image','video','audio') or source.kind!=('audio' if job.kind=='music' else job.kind):raise MediaMissing('Результат не найден')
-            if source.size_bytes!=len(source.data) or source.sha256!=hashlib.sha256(source.data).hexdigest():raise MediaError('Файл недоступен')
-            self.media.validate(Output(source.data,source.filename,source.content_type))
-            clone_id=str(uuid.uuid5(uuid.NAMESPACE_URL,f'apix-max:own-result-reference:v1:{user_id}:{source.id}'))
+        option=next((x for x in self.result_options_in(s,user_id,job_id) if x['index']==index),None)
+        if option is None or option['kind'] not in ('image','video','audio'):raise MediaMissing('Результат не найден')
+        # Existing in-memory clone bound applies before materializing a large
+        # result. Large streamed cloning is a separate capability.
+        if option['size']>MAX_MEDIA_BYTES:raise MediaError('Файл недоступен')
+        source=self.media.owned_in(s,user_id,option['id'],'result')
+        if source.size_bytes!=len(source.data) or source.sha256!=hashlib.sha256(source.data).hexdigest():raise MediaError('Файл недоступен')
+        self.media.validate(Output(source.data,source.filename,source.content_type))
+        clone_id=self.clone_id(user_id,source.id)
+        prior=s.get(MediaObject,clone_id)
+        if prior is None:
+            s.execute(self.store.insert(MediaObject).values(id=clone_id,user_id=user_id,purpose='reference',kind=source.kind,
+                filename=source.filename,content_type=source.content_type,size_bytes=source.size_bytes,sha256=source.sha256,data=source.data,
+                duration_us=duration_us(source.data,source.kind)).on_conflict_do_nothing(index_elements=[MediaObject.id]))
             prior=s.get(MediaObject,clone_id)
-            if prior is None:
-                s.execute(self.store.insert(MediaObject).values(id=clone_id,user_id=user_id,purpose='reference',kind=source.kind,
-                    filename=source.filename,content_type=source.content_type,size_bytes=source.size_bytes,sha256=source.sha256,data=source.data,
-                    duration_us=duration_us(source.data,source.kind)).on_conflict_do_nothing(index_elements=[MediaObject.id]))
-                prior=s.get(MediaObject,clone_id)
-            # Deterministic owner+result ID is idempotent; never overwrite a
-            # conflicting object or change original result purpose/publication.
-            if prior is None or prior.user_id!=user_id or prior.purpose!='reference' or prior.sha256!=source.sha256 or prior.data!=source.data or prior.kind!=source.kind or prior.content_type!=source.content_type:raise MediaError('Файл недоступен')
-            return self.media.metadata(prior)
+        # Deterministic owner+result ID is idempotent; never overwrite a
+        # conflicting object or change original result purpose/publication.
+        if prior is None or prior.user_id!=user_id or prior.purpose!='reference' or prior.sha256!=source.sha256 or prior.data!=source.data or prior.kind!=source.kind or prior.content_type!=source.content_type:raise MediaError('Файл недоступен')
+        return self.media.metadata(prior)
     def recipe(self,user_id,job_id):
         with self.store.transaction() as s:return self.recipe_in(s,user_id,job_id)
     def recipe_in(self,s,user_id,job_id):
