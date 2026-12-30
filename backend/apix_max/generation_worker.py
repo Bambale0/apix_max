@@ -9,16 +9,16 @@ import httpx
 from .db import Store
 from .generation import GenerationService,Provider
 from .generation_runtime import GenerationRuntime
-from .media import MediaStore
+from .media import MediaStore,MAX_MEDIA_BYTES
 from .neironych import NeironychAdapter
 from .upload_tickets import UploadTicketTransport
 
 
-def cycle_once(store:Store,provider:Provider,scope,*,dispatch=False,recovery=False,now=None,owner_scope=None):
+def cycle_once(store:Store,provider:Provider,scope,*,dispatch=False,recovery=False,now=None,owner_scope=None,video_result_max_bytes=MAX_MEDIA_BYTES):
     scope=frozenset(scope)
     result={'submitted':False,'polled_terminal':False,'recovered':False,'stale_marked':0}
     if not scope or not (dispatch or recovery):return result
-    svc=GenerationService(store,enabled=True,route_scope=scope,owner_scope=owner_scope)
+    svc=GenerationService(store,enabled=True,route_scope=scope,owner_scope=owner_scope,video_result_max_bytes=video_result_max_bytes)
     if recovery:
         # A multi-file ticket+PUT can take much longer than a text call; never
         # mark an actually running submission stale after only two minutes.
