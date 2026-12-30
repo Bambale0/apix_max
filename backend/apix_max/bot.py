@@ -16,12 +16,13 @@ class Command:
     callback_id: str | None = None
     timestamp: int = 0
     attachments: tuple = ()
+    raw_text: str | None = None
 
 
 def parse_command(data: dict, *, native=False) -> Command | None:
     try:
         kind = data.get("update_type")
-        callback_id=None;value="";attachments=();start_param=None
+        callback_id=None;value="";attachments=();start_param=None;raw_text=None
         stamp=positive_id(data["timestamp"])
         if native and not int(time.time()*1000)-600000<=stamp<=int(time.time()*1000)+60000:return None
         if kind == "bot_started":
@@ -52,9 +53,11 @@ def parse_command(data: dict, *, native=False) -> Command | None:
                 if not native:return None
                 if command.startswith("/") and command not in {"/photo","/video","/assistant","/analysis","/models","/works","/status","/cancel","/resume","/quote","/prompt","/topup","/referrals","/withdraw","/exchange","/feed","/trends","/library","/pinterest","/settings","/admin","/adminprice"}:return None
                 if not command.startswith("/"):command="text"
+            raw_text=command_text if command=="text" else None
             value=command_text.strip() if command=="text" else command_text.strip().partition(" ")[2].strip()
             if native and body.get("attachments"):
                 command="attachment"
+                raw_text=command_text
                 value=command_text.strip()
                 raw=body["attachments"]
                 attachments=tuple(raw) if isinstance(raw,list) and 1<=len(raw)<=12 else ()
@@ -76,7 +79,7 @@ def parse_command(data: dict, *, native=False) -> Command | None:
         actor = Identity(positive_id(user["user_id"]), text(user.get("first_name")),
                          text(user.get("last_name")), text(user.get("username")) or None,
                          "en" if data.get("user_locale") == "en" else "ru", chat_id,start_param)
-        return Command(hashlib.sha256(identity_key.encode()).hexdigest(), actor, command,value,callback_id,stamp,attachments)
+        return Command(hashlib.sha256(identity_key.encode()).hexdigest(), actor, command,value,callback_id,stamp,attachments,raw_text)
     except (KeyError, TypeError, AttributeError, InvalidLaunch):
         return None
 
