@@ -151,7 +151,7 @@ def render(bot,s,d,credits,notice=''):
     if mode=='edit':text+='\nФормат и длительность наследуются от исходного видео. Нужен видеореференс. Резерв: до 45 с результата плюс исходные видео, остаток вернётся.'
     text+='\n'+'\n'.join(f'{FIELDS[k]}: {display(k,v)}' for k,v in params.items() if k!='count')
     if caps:text+='\n📎 '+' · '.join(f'{KIND[k]} {slots.get(k,0)}/{v}' for k,v in caps.items())+(f' · файлов загружено: {d.get("ref_ready",0)}\n'+d.get('media_summary','') if bot.preview_reference_hosts else ' · файлов загружено: 0')
-    if row.key.startswith(('bytedance/seedance','seedance-')):text+='\nВ подтверждённом маршруте Seedance доступны только фотореференсы.'
+    if row.key.startswith(('bytedance/seedance','seedance-')):text+=('\nФото и аудио MP3/WAV: до 15 МБ, 2–30 с на файл, суммарно до 30 с. Видеореференсы пока недоступны.' if caps.get('audio') else '\nВ подтверждённом маршруте Seedance доступны только фотореференсы.')
     if row.key.startswith('kling-4'):text+='\nОтдельные первый/последний кадры, персонажи и голоса не подтверждены этим маршрутом.'
     if spec.reference_policy and spec.reference_policy.audio_requires_visual:text+='\nДля аудио нужен визуальный референс.'
     prompt=d.get('prompt','')

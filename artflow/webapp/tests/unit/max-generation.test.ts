@@ -280,3 +280,22 @@ test("HappyWan v4 edit inherits source duration and ratio, confirms a bounded re
  const recipe={job_id:1,kind:"video",model:"happywan",prompt:"Edit @Video 1",mode:"edit",count:1,duration:null,aspect_ratio:null,quality:null,resolution:"720p",generate_audio:false,references:[{url,kind:"video"}]} as import("../../src/lib/own-recipe.ts").OwnRecipe;
  assert.deepEqual(nativeHappyWanInput(ownRecipeDraft(recipe,base,model,"https://app.example").happywan,recipe.prompt,model,"https://app.example"),result);
 });
+
+test("Seedance 2.5 scoped audio v3 keeps 30 photo / 10 audio and audio-only; old routes stay closed",async()=>{
+ const {nativeInput,nativeVideoDisplayQuote}=await import("../../src/lib/max-generation.ts");
+ const {decodeTypedRefs,typedReferenceIssue}=await import("../../src/lib/typed-video-references.ts");
+ const model={key:"bytedance/seedance-2-5",display_name:"Seedance",credits:7,native_generation:true,native_omni:true,native_typed_references:true,require_billed_duration:true,
+  modes:["text","image","audio"],counts:[1],reference_limits:{image:30,audio:10},resolution_options:["720p"],duration_options:[5],aspect_ratios:["16:9"],max_refs:40,generate_audio_option:true};
+ const ids=Array.from({length:40},(_,i)=>"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"));
+ const refs=ids.map(id=>"/api/v1/media/"+id);
+ const draft={kind:"video",model:model.key,prompt:"@Image 30 @Audio 10",promptId:null,mode:"image",referenceUrls:[],videoUrl:"",videoStart:0,videoEnd:null,audioIds:[],characterIds:[],seed:null,grokMode:"normal",wanAudio:false,wanNsfwChecker:true,taskCount:1,duration:5,aspectRatio:"16:9",resolution:"720p",quality:"basic",count:1,typedVideoRefs:{image:refs.slice(0,30),audio:refs.slice(30)}} as import("../../src/lib/types.ts").GenerationDraft;
+ const input=nativeInput("video",draft,model,"https://app.example");assert.deepEqual(input.reference_ids,ids);assert.equal(input.mode,"image");
+ assert.ok(decodeTypedRefs(draft.typedVideoRefs));assert.equal(decodeTypedRefs({image:[],audio:[...refs.slice(30),refs[0]]}),null);
+ const audio={...draft,mode:"audio",prompt:"@Audio 10",typedVideoRefs:{image:[],audio:refs.slice(30)}};
+ assert.deepEqual(nativeInput("video",audio,model,"https://app.example").reference_ids,ids.slice(30));
+ assert.equal(nativeInput("video",audio,model,"https://app.example").mode,"audio");
+ assert.equal(nativeVideoDisplayQuote(input,{...quote,billable_duration_us:5000000},model).reference_seconds,0);
+ assert.throws(()=>nativeVideoDisplayQuote(input,{...quote,billable_duration_us:6000000},model));
+ assert.ok(typedReferenceIssue(audio,{...model,modes:["text","image"],reference_limits:{image:30},max_refs:30}));
+ assert.ok(typedReferenceIssue({...audio,model:"wan/3-0-video"},{...model,key:"wan/3-0-video",modes:["text","image"],reference_limits:{image:10,audio:5},max_refs:15}));
+});

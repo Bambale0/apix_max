@@ -1,6 +1,6 @@
 import {nativeImageEstimateMinor} from "@/lib/max-generation";
 import {NativeVideoReferences} from "@/components/native-video-references";
-import {emptyTypedRefs,typedCount,legacyVideoMaterials} from "@/lib/typed-video-references";
+import {emptyTypedRefs,typedCount,legacyVideoMaterials,seedanceAudioOnly} from "@/lib/typed-video-references";
 import { nativeHappyWanDefaults } from "@/lib/max-generation";
 import { HappyWanTopup } from "@/features/happywan-topup";
 import { HappyWanMaterials } from "@/components/happywan-materials";
@@ -515,9 +515,9 @@ function GenerationScreen({
             {!kling4Selected && (modes.length > 1 || kind !== "image") ? (
               <LabeledChips label="Режим" className="creation-modes">
                 {modes.map((mode) => (
-                  <button key={mode} type="button" aria-label={grokPairedComposer ? (mode === "image" ? "По фото" : "По тексту") : modeLabel(mode)} aria-pressed={draft.mode === mode} className="creation-mode apix-focus-ring" disabled={preserveMedia && (mediaUploading || submitting)} onClick={() => changeMode(mode)}>
+                  <button key={mode} type="button" aria-label={grokPairedComposer ? (mode === "image" ? "По фото" : "По тексту") : seedanceAudioOnly(selectedModel)&&mode==="audio"?"Аудио":modeLabel(mode)} aria-pressed={draft.mode === mode} className="creation-mode apix-focus-ring" disabled={preserveMedia && (mediaUploading || submitting)} onClick={() => changeMode(mode)}>
                     <span className="creation-mode-art"><CreationModeGlyph mode={mode} /></span>
-                    <span className="creation-mode-copy"><strong>{grokPairedComposer ? (mode === "image" ? "По фото" : "По тексту") : modeLabel(mode)}</strong><small>{creationModeHint(mode)}</small></span>
+                    <span className="creation-mode-copy"><strong>{grokPairedComposer ? (mode === "image" ? "По фото" : "По тексту") : seedanceAudioOnly(selectedModel)&&mode==="audio"?"Аудио":modeLabel(mode)}</strong><small>{creationModeHint(mode)}</small></span>
                     {draft.mode === mode && <Check className="creation-mode-check" aria-hidden="true" />}
                   </button>
                 ))}

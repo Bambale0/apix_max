@@ -1,4 +1,4 @@
-import {emptyTypedRefs,typedReferenceIssue} from "./typed-video-references.ts";
+import {emptyTypedRefs,typedReferenceIssue,seedanceAudioOnly} from "./typed-video-references.ts";
 import type { GenerationDraft, GenerationTask, ModelInfo } from "./types";
 import { decodeHappyWan, defaultHappyWan, happyWanPromptTooLong, type HappyWanOptions } from "./happywan.ts";
 
@@ -89,7 +89,7 @@ export function nativeInput(kind:"image"|"video",draft:GenerationDraft,model:Mod
   const typed=model.native_typed_references&&kind==="video"?(draft.typedVideoRefs??emptyTypedRefs()):null;
   const urls=typed?[...typed.image,...typed.audio]:draft.referenceUrls;
   const refs=urls.map(url=>{const id=privateMediaId(url,origin);if(!id)throw new Error("Загрузите референс с устройства в MAX.");return id;});
-  const mode=refs.length?"image":"text";
+  const mode=typed&&seedanceAudioOnly(model)&&typed.audio.length&&!typed.image.length?"audio":refs.length?"image":"text";
   if(!model.modes.includes(mode)||refs.length>(model.max_refs||0))throw new Error("Модель не поддерживает выбранные материалы.");
   if((kind==="video"||model.quality_by_mode&&Object.keys(model.quality_by_mode).length>0)&&draft.mode!==mode)throw new Error("Выбранный режим и референсы не совпадают.");
   const input:NativeInput={model:model.key,prompt:draft.prompt.trim(),mode,count:kind==="image"?draft.count:1,reference_ids:refs};

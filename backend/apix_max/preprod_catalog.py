@@ -157,3 +157,37 @@ def upgrade_happywan_edit(store,config):
         if not store.model_allowed(row):raise ValueError('Unreviewed edit route')
         row.revision+=1;s.add(CatalogChange(model_key=row.key,admin_user_id=user.id,revision=row.revision,before=before,after=row.contract))
         return True
+
+
+def upgrade_seedance25_audio(store,config):
+    """Owner-only image-v2 -> photo/audio-v3, preserving existing rates."""
+    from .preprod_runtime import Preprod
+    from .omni_candidates import advanced_candidates,seedance25_audio_candidate
+    from .seedance_audio import MODEL_KEY
+    if not isinstance(config,Preprod) or store.engine.dialect.name!='sqlite':
+        raise ValueError('Dedicated owner preproduction required')
+    _,prior_spec,prior_route=advanced_candidates()[MODEL_KEY]
+    _,spec,route=seedance25_audio_candidate()
+    with store.transaction() as s:
+        user=s.get(User,config.owner_id)
+        if not user or user.is_blocked or user.max_user_id!=config.owner_max_id or not s.get(CatalogAdmin,user.id):
+            raise ValueError('Verified tester/admin required')
+        row=s.scalar(select(CatalogModel).where(CatalogModel.key==MODEL_KEY).with_for_update())
+        if row is None or not row.enabled:raise ValueError('Active Seedance 2.5 required')
+        if row.contract.get('provider',{}).get('version')==route.version:return False
+        changed=s.scalar(update(CatalogModel).where(CatalogModel.key==row.key,CatalogModel.revision==row.revision)
+            .values(revision=CatalogModel.revision).returning(CatalogModel.key))
+        if changed is None:raise ValueError('Catalog changed during upgrade')
+        if config.runtime.routes.get(row.key)!=prior_route or row.contract.get('provider')!={'upstream_model':prior_route.upstream_model,'endpoint':prior_route.endpoint,'version':prior_route.version}:
+            raise ValueError('Reviewed image-only route required')
+        if s.scalar(select(GenerationJob.id).where(GenerationJob.model_key==row.key,GenerationJob.status.not_in(('done','failed'))).limit(1)) is not None:
+            raise ValueError('Quiesce unfinished Seedance 2.5 jobs before catalog upgrade')
+        before=deepcopy(row.contract);prior=VerifiedModel.model_validate(before['generation'])
+        if prior.model_dump(exclude={'resolution_price_minor'})!=prior_spec.model_dump(exclude={'resolution_price_minor'}) or set(prior.resolution_price_minor)!=set(prior_spec.resolution_price_minor):
+            raise ValueError('Unreviewed prior Seedance 2.5 capabilities')
+        new=VerifiedModel.model_validate({**spec.model_dump(),'resolution_price_minor':prior.resolution_price_minor})
+        row.contract={**before,'generation':new.model_dump(),'provider':{'upstream_model':route.upstream_model,'endpoint':route.endpoint,'version':route.version},
+            'candidate_evidence':{**before.get('candidate_evidence',{}),'route_version':route.version,'supersedes':prior_route.version,'notes':'Photo and MP3/WAV audio; exact selected output receipt. Video input/edit/extend/draft closed.'}}
+        if not store.model_allowed(row):raise ValueError('Unreviewed audio route')
+        row.revision+=1;s.add(CatalogChange(model_key=row.key,admin_user_id=user.id,revision=row.revision,before=before,after=row.contract))
+        return True

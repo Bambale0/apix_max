@@ -17,6 +17,7 @@ from .media import MediaStore, MediaError, MediaMissing, Output, StreamedOutput,
 from .reference_policy import ReferencePolicy
 from .image_dimensions import minimum_dimensions
 from .private_recipe import is_service_recipe
+from .seedance_audio import VERSION as SEEDANCE_AUDIO_VERSION, verify_audio
 from .happywan_billing import POLICY, round_reserve, actual_cost, REFERENCE_TOTAL_VERSION, REFERENCE_LIMITS, REFERENCE_TOTAL_BYTES, EDIT_VERSION, EDIT_OUTPUT_CAP_US
 
 Kind = Literal['image', 'video', 'music', 'analysis', 'assistant']
@@ -217,6 +218,10 @@ class GenerationService:
             for media_id in ids:
                 if media_id not in rows:raise GenerationError('Референс недоступен')
                 media_kind,media_size,measured_us,mime=rows[media_id]
+                if config['provider_route_version']==SEEDANCE_AUDIO_VERSION and media_kind=='audio':
+                    prefix=s.scalar(select(func.substr(MediaObject.data,1,12)).where(MediaObject.id==media_id,MediaObject.user_id==user_id,MediaObject.purpose=='reference'))
+                    try:verify_audio(mime,media_size,prefix)
+                    except ValueError as exc:raise GenerationError(str(exc)) from exc
                 if config['reference_content_types'] and mime not in config['reference_content_types']:raise GenerationError('Эта модель не принимает формат референса')
                 if config['reference_max_file_bytes'] and media_size>config['reference_max_file_bytes']:raise GenerationError('Размер фото превышает лимит модели')
                 measured_refs.append((media_kind,media_size,measured_us))

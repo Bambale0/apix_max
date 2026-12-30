@@ -147,3 +147,17 @@ def upgrade_local_references(store,max_user_id):
             row.contract=after;row.revision+=1
             s.add(CatalogChange(model_key=key,admin_user_id=actor.id,revision=row.revision,before=deepcopy(old),after=after));upgraded+=1
     return {'upgraded':upgraded,'unchanged':unchanged,'enabled':0}
+
+def seedance25_audio_candidate():
+    from .seedance_audio import VERSION,MODEL_KEY
+    base,prior,old=advanced_candidates()[MODEL_KEY]
+    policy=ReferencePolicy(limits={'image':30,'audio':10},total=40,max_bytes=96*1024*1024,
+        min_duration_us={'audio':2_000_000},max_duration_us={'audio':30_000_000},
+        max_total_duration_us={'audio':30_000_000})
+    spec=VerifiedModel.model_validate({**prior.model_dump(),'provider_route_version':VERSION,
+        'modes':['text','image','audio'],'reference_kinds':['image','audio'],'max_refs':40,
+        'reference_limits':policy.limits,'reference_policy':policy.model_dump()})
+    route=Route(old.upstream_model,'video','video',old.allowed_options,version=VERSION,omni_refs=True,
+        reference_policy=policy,allowed_modes=('text','image','audio'),generate_audio_option=True,
+        require_billed_duration=True,video_durations=old.video_durations,video_resolutions=old.video_resolutions,video_ratios=old.video_ratios)
+    return base,spec,route

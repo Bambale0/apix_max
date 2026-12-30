@@ -288,3 +288,59 @@ def test_happywan_v4_edit_reserves_cap_then_settles_exact_provider_usage(tmp_pat
         assert svc.poll_once(adapter,now=datetime.now(timezone.utc)+timedelta(seconds=45))
         assert svc.get(uid,job['id'])['status']=='done' and svc.get(uid,job['id'])['cost_minor']==2900
         assert w.balance(uid)==57100 and len(posts)==1
+
+def test_seedance25_audio_subset_only_exact_output_price_and_bounded_receipt(tmp_path,local):
+    from apix_max.omni_candidates import seedance25_audio_candidate
+    from apix_max.db import MediaObject
+    from apix_max.neironych import NeironychAdapter
+    store,media,svc,w,uid,other,_=local
+    base,spec,route=seedance25_audio_candidate()
+    key=base['key']
+    assert spec.max_refs==40 and spec.reference_limits=={'image':30,'audio':10} and spec.modes==['text','image','audio']
+    with store.transaction() as s:s.add(CatalogModel(key=key,kind='video',enabled=True,revision=1,contract={
+        'display_name':'Synthetic Seedance25','credits_minor':400,'generation':spec.model_dump()}))
+    buf=BytesIO()
+    with wave.open(buf,'wb') as f:f.setnchannels(1);f.setsampwidth(2);f.setframerate(8000);f.writeframes(b'\x00\x00'*24000)
+    data=buf.getvalue()
+    audio=media.create_reference(uid,Output(data,'a.wav','audio/wav'))['id']
+    photo=media.create_reference(uid,Output(PNG,'x.png','image/png'))['id']
+    short=media.create_reference(uid,Output(audio_bytes(),'short.wav','audio/wav'))['id']
+    clip=media.create_reference(uid,Output(clip_bytes(tmp_path),'video.mp4','video/mp4'))['id']
+    foreign=media.create_reference(other,Output(data,'foreign.wav','audio/wav'))['id']
+    p=GenerationInput(model=key,prompt='Use @Image 30 @Audio 10',mode='image',reference_ids=[photo]*30+[audio]*10,
+        duration=5,resolution='720p',aspect_ratio='9:16',generate_audio=False)
+    q=svc.quote(uid,'video',p);assert q.billable_duration_us==5_000_000 and q.cost_minor==5*spec.resolution_price_minor['720p']
+    a=p.model_copy(update={'mode':'audio','prompt':'@Audio 1','reference_ids':[audio]})
+    assert svc.quote(uid,'video',a).cost_minor==q.cost_minor
+    for invalid in [a.model_copy(update={'reference_ids':[clip]}),a.model_copy(update={'reference_ids':[short]}),
+                    a.model_copy(update={'reference_ids':[foreign]}),a.model_copy(update={'reference_ids':[audio]*11}),
+                    a.model_copy(update={'mode':'video','reference_ids':[clip]})]:
+        with pytest.raises(GenerationError):svc.quote(uid,'video',invalid)
+    with store.transaction() as s:row=s.get(MediaObject,audio);row.duration_us=3_000_001
+    with pytest.raises(GenerationError):svc.quote(uid,'video',p)
+    with store.transaction() as s:
+        row=s.get(MediaObject,audio);row.duration_us=3_000_000;oldsize=row.size_bytes;row.size_bytes=15_000_001
+    with pytest.raises(GenerationError):svc.quote(uid,'video',a)
+    with store.transaction() as s:
+        row=s.get(MediaObject,audio);row.size_bytes=oldsize;oldmime=row.content_type;row.content_type='audio/ogg'
+    with pytest.raises(GenerationError):svc.quote(uid,'video',a)
+    with store.transaction() as s:s.get(MediaObject,audio).content_type=oldmime
+    tickets=[];posts=[];task=str(uuid4());usage=[6]
+    def provider(req):
+        if req.url.path=='/v1/media/uploads':tickets.append(json.loads(req.content));return httpx.Response(200,json=make_ticket(len(tickets)))
+        if req.url.path=='/v1/videos/generations':
+            body=json.loads(req.content);posts.append(body);assert 'reference_videos' not in body and len(body['reference_audios'])==10 and len(body['reference_images'])==30
+            assert 'omni_reference_task_type' not in body and body['duration']==5 and body['generate_audio'] is False
+            return httpx.Response(202,json={'request_id':task})
+        if req.url.path.endswith('/content'):return httpx.Response(200,content=RESULT)
+        return httpx.Response(200,json={'request_id':task,'status':'done','usage':{'billed_seconds':usage[0]}})
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client,httpx.Client(transport=httpx.MockTransport(lambda req:httpx.Response(200))) as storage:
+        adapter=NeironychAdapter(client,KEY,{key:route},media,enabled=True,upload_transport=UploadTicketTransport(storage,{'upload.example.test','media.example.test'}))
+        payload={**p.model_dump(),'provider_route_version':route.version,'billable_duration_us':q.billable_duration_us}
+        for invalid in ([clip],[short],[foreign]):
+            out=adapter.submit(request_key=str(uuid4()),actor_id=uid,kind='video',payload={**payload,'reference_ids':invalid,'mode':'audio','prompt':'Synthetic'})
+            assert out.state=='rejected' and not tickets and not posts
+        op=str(uuid4());out=adapter.submit(request_key=op,actor_id=uid,kind='video',payload=payload)
+        assert out.state=='accepted' and [r['type'] for r in tickets]==['image']*30+['audio']*10 and len(posts)==1
+        assert adapter.poll(task_id=task,request_key=op,actor_id=uid,payload=payload).result=={'reason':'billing_mismatch'}
+        usage[0]=5;assert adapter.poll(task_id=task,request_key=op,actor_id=uid,payload=payload).state=='done' and len(posts)==1

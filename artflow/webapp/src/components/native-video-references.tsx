@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from "react";
 import {usePrivateMediaPreview} from "@/lib/private-media";
 import {PrivatePreviewStatus} from "./private-preview-status";
-import {typedCount,typedRemovalAllowed,type TypedVideoRefs} from "@/lib/typed-video-references";
+import {typedCount,typedRemovalAllowed,seedanceAudioOnly,type TypedVideoRefs} from "@/lib/typed-video-references";
 import type {ModelInfo} from "@/lib/types";
 import {privateMediaId} from "@/lib/max-generation";
 
@@ -14,8 +14,10 @@ export function NativeVideoReferences({value,model,mode,prompt,busy,onBusy,onCha
   const transfer=useRef<AbortController|null>(null),[notice,setNotice]=useState("");
   useEffect(()=>()=>{transfer.current?.abort();onBusy(false);},[onBusy]);
   const caps=model?.native_typed_references?model.reference_limits??{}:{};
+  const audioOnly=seedanceAudioOnly(model);
+  const permits=(kind:keyof TypedVideoRefs)=>mode==="image"||(audioOnly&&mode==="audio"&&kind==="audio");
   async function upload(kind:keyof TypedVideoRefs,files:File[]){
-    if(!files.length||busy||transfer.current||mode!=="image")return;
+    if(!files.length||busy||transfer.current||!permits(kind))return;
     if(files.length+value[kind].length>(caps[kind]??0)||files.length+typedCount(value)>(model?.max_refs??0)){setNotice("Выберите меньше файлов.");return;}
     const controller=new AbortController();transfer.current=controller;onBusy(true);setNotice("");let next=value;
     try{
@@ -38,15 +40,15 @@ export function NativeVideoReferences({value,model,mode,prompt,busy,onBusy,onCha
   }
   return <section aria-label="Референсы MAX" className="grid gap-3 rounded-xl border border-border p-3">
     <p className="text-xs text-muted-foreground">Файлы приватные. Используйте указанные ярлыки в промпте. Видеореференсы в этих режимах пока недоступны.</p>
-    {mode!=="image"&&<p className="text-xs">Для загрузки выберите режим «Фото».</p>}
+    {mode!=="image"&&!(audioOnly&&mode==="audio")&&<p className="text-xs">Для загрузки выберите режим {audioOnly?"«Фото» или «Аудио»":"«Фото»"}.</p>}
     {(["image","audio"] as const).map(kind=>{const cap=caps[kind]??0,label=kind==="image"?"Фото":"Аудио",token=kind==="image"?"Image":"Audio";
       if(!cap&&!value[kind].length)return null;
       return <div key={kind} className="grid gap-1 rounded-lg border border-border p-2 text-xs">
         <label className="grid gap-1">{label} · {value[kind].length}/{cap}
-          <input type="file" aria-label={`Загрузить ${label.toLowerCase()} MAX`} accept={kind==="image"?"image/*":"audio/*,.wav,.mp3,.m4a,.ogg,.flac"} multiple disabled={busy||mode!=="image"||value[kind].length>=cap||typedCount(value)>=(model?.max_refs??0)||(kind==="audio"&&!value.image.length)}
+          <input type="file" aria-label={`Загрузить ${label.toLowerCase()} MAX`} accept={kind==="image"?"image/*":audioOnly?"audio/mpeg,audio/wav,.mp3,.wav":"audio/*,.wav,.mp3,.m4a,.ogg,.flac"} multiple disabled={busy||!permits(kind)||value[kind].length>=cap||typedCount(value)>=(model?.max_refs??0)||(kind==="audio"&&!audioOnly&&!value.image.length)}
             onChange={event=>{const files=Array.from(event.currentTarget.files??[]);event.currentTarget.value="";void upload(kind,files);}}/>
         </label>
-        {kind==="audio"&&<p>Аудио только вместе с фото, суммарно до 15 секунд.</p>}
+        {kind==="audio"&&<p>{audioOnly?"MP3/WAV, до 15 МБ и 2–30 секунд на файл, суммарно до 30 секунд; можно без фото.":"Аудио только вместе с фото, суммарно до 15 секунд."}</p>}
         {value[kind].map((url,index)=><div key={`${url}:${index}`} className="flex flex-wrap justify-between gap-2"><code>@{token} {index+1}</code><Preview url={url} kind={kind}/><button type="button" disabled={busy} aria-label={`Убрать @${token} ${index+1}`} onClick={()=>remove(kind,index)}>Убрать</button></div>)}
         {kind==="audio"&&value.audio.length>0&&<button type="button" disabled={busy} onClick={()=>{if(!typedRemovalAllowed(prompt,"audio",0)){setNotice("Сначала удалите ярлыки @Audio из промпта.");return;}onChange({...value,audio:[]});setNotice("");}}>Обнулить аудиореференсы</button>}
       </div>;
