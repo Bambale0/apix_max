@@ -323,7 +323,7 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
   const receivedParts:number[]=[];const uploadSession="10000000-0000-4000-8000-000000000022";
   const ids=["00000000-0000-4000-8000-000000000011","00000000-0000-4000-8000-000000000012","00000000-0000-4000-8000-000000000013"];
   const model={key:"happywan",display_name:"HappyWan",credits:10,native_generation:true,native_omni:true,generate_audio_option:true,
-    available_in_studio:true,modes:["text","image","video","audio"],aspect_ratios:["9:16"],resolution_options:["720p"],
+    available_in_studio:true,modes:["text","image","video","audio"],aspect_ratios:["9:16","adaptive","1:1","16:9","4:3","3:4","21:9"],resolution_options:["720p"],
     duration_options:Array.from({length:44},(_,i)=>i+2),counts:[1],max_refs:50,reference_limits:{image:50,video:10,audio:10},is_per_second:true};
   await page.route("https://st.max.ru/js/max-web-app.js", r=>r.fulfill({body:"",contentType:"application/javascript"}));
   await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
@@ -375,6 +375,9 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
   await page.getByRole("button",{name:/Оживить фото/}).first().click();
   await page.getByPlaceholder("Сцена, стиль, свет, движение, детали").fill("Сцена @Image 1 @Video 1 @Audio 1");
   await page.getByLabel("Режим HappyWan").selectOption("reference");
+  const ratio=page.getByRole("region",{name:"Студия HappyWan"}).getByLabel("Формат");
+  await expect(ratio.locator("option")).toHaveCount(7);
+  await ratio.selectOption("16:9");
   await expect(page.getByRole("option",{name:/редактирование видео/})).toHaveAttribute("disabled","");
   await page.getByLabel("Загрузить фото HappyWan").setInputFiles({name:"ref.png",mimeType:"image/png",buffer:Buffer.from("synthetic image")});
   await expect(page.getByText("@Image 1",{exact:true})).toBeVisible();
@@ -396,7 +399,7 @@ test("native HappyWan uploads typed refs and confirms exact measured seconds bef
   expect(uploads).toEqual(["image","video","audio"]);
   expect(receivedParts).toEqual(partHashes.slice(1).map((_,index)=>index+1));
   expect(quoteCalls).toBeGreaterThan(1);
-  expect(submitted[0]).toMatchObject({model:"happywan",mode:"video",prompt:"Сцена @Image 1 @Video 1 @Audio 1",reference_ids:ids,generate_audio:false,duration:5,aspect_ratio:"9:16",quoted_minor:7250,quote_revision:4});
+  expect(submitted[0]).toMatchObject({model:"happywan",mode:"video",prompt:"Сцена @Image 1 @Video 1 @Audio 1",reference_ids:ids,generate_audio:false,duration:5,aspect_ratio:"16:9",quoted_minor:7250,quote_revision:4});
 });
 
 test("MAX assistant and video analysis explicitly confirm zero and paid quotes and recover own text",async({page})=>{

@@ -3,18 +3,22 @@ from .model_registry import load_candidates
 from .generation import VerifiedModel
 from .neironych import Route
 
-def happywan_candidate():
+HAPPYWAN_RATIOS=('9:16','adaptive','1:1','16:9','4:3','3:4','21:9')
+
+def happywan_candidate(*,legacy=False):
     base=next(r for r in load_candidates() if r['key']=='happywan')
-    version='sdk-d27b658-omni-v1:happywan'
+    version='sdk-d27b658-omni-v1:happywan' if legacy else 'sdk-d27b658-omni-v2:happywan-ratios'
     # Documented same-rate video-reference seconds; fractional durations measured
     # server-side, credits rounded to the smallest ledger unit. Actual confirmed
     # usage must match the admitted duration or settlement stays unconfirmed.
     generation=VerifiedModel.model_validate({**base['generation'],'provider_route_version':version,
         'modes':['text','image','video','audio'],'max_refs':50,'reference_kinds':['image','video','audio'],
         'reference_limits':{'image':50,'video':10,'audio':10},'max_reference_bytes':96*1024*1024,
-        'pricing':'per_second_with_video_refs','generate_audio_option':True})
+        'pricing':'per_second_with_video_refs','generate_audio_option':True,
+        'aspect_ratio':list(base['generation']['aspect_ratio'] if legacy else HAPPYWAN_RATIOS)})
     route=Route('happywan','video','video',('duration','resolution','aspect_ratio'),version=version,
-        omni_refs=True,require_billed_duration=True,generate_audio_option=True)
+        omni_refs=True,require_billed_duration=True,generate_audio_option=True,
+        video_ratios=() if legacy else HAPPYWAN_RATIOS)
     return generation,route
 
 def seedance25_transport_candidate():

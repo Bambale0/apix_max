@@ -353,3 +353,83 @@ def test_large_original_8k_image_uses_native_file_fallback(tmp_path,env):
     response=c.get(f'/api/web/generations/{jid}/download',headers=auth(1))
     assert response.status_code==200 and hashlib.sha256(response.content).hexdigest()==expected
     assert c.get(f'/api/web/generations/{jid}/download',headers=auth(2)).status_code==403
+
+
+def test_happywan_all_seven_ratios_native_quote_and_provider_dispatch(env):
+    import json
+    from apix_max.neironych import NeironychAdapter
+    from apix_max.media import MediaStore
+    from test_bot_flow import choose
+    store,uid,c,ctx=env;bot=store,uid,c
+    Wallet(store).credit(uid,'synthetic',100000)
+    def press(page,label):return send(bot,callback(choose(page,label)))
+    page=press(send(bot,message('/video')),'HappyWan · Видео')
+    choices=press(page,'Формат · 9:16')
+    labels={b['text'].removeprefix('✅ ') for row in choices['attachments'][0]['payload']['buttons'] for b in row}
+    expected={'adaptive','1:1','16:9','9:16','4:3','3:4','21:9'}
+    assert expected<=labels
+    page=press(choices,'16:9');page=send(bot,message('Нейтральное видео'))
+    quote=press(page,'Проверить цену')
+    assert 'Стоимость:' in quote['text']
+    assert 'принята' in press(quote,'Запустить')['text']
+    with store.transaction() as s:
+        row=s.scalar(select(GenerationJob));assert row.payload['aspect_ratio']=='16:9' and row.cost_minor==2000
+    calls=[]
+    def handler(req):
+        calls.append(json.loads(req.content))
+        return httpx.Response(202,json={'request_id':str(uuid4())})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        value=NeironychAdapter(client,'synthetic',dict(ctx.runtime.routes),MediaStore(store),enabled=True)
+        assert GenerationService(store,enabled=True,route_scope=ctx.runtime.scope,owner_scope=uid).run_once(value)
+    assert len(calls)==1 and calls[0]['aspect_ratio']=='16:9'
+
+
+def _legacy_happywan(store,ctx):
+    from dataclasses import replace
+    from apix_max.omni_candidates import happywan_candidate
+    from apix_max.generation import VerifiedModel
+    spec,route=happywan_candidate(legacy=True)
+    with store.transaction() as s:
+        row=s.get(CatalogModel,'happywan')
+        old=VerifiedModel.model_validate({**spec.model_dump(),'require_billed_duration':True,
+            'resolution_price_minor':{'480p':202,'720p':405,'1080p':609}})
+        row.contract={**row.contract,'generation':old.model_dump(),
+            'provider':{'upstream_model':route.upstream_model,'endpoint':route.endpoint,'version':route.version},
+            'candidate_evidence':{**row.contract['candidate_evidence'],'route_version':route.version}}
+        revision=row.revision
+    runtime=replace(ctx.runtime,routes={**ctx.runtime.routes,'happywan':route})
+    return replace(ctx,runtime=runtime),revision
+
+
+def test_happywan_ratio_upgrade_keeps_custom_prices_and_audits_once(env):
+    from apix_max.preprod_catalog import upgrade_happywan_ratios
+    from apix_max.db import CatalogChange
+    store,uid,c,ctx=env
+    old,revision=_legacy_happywan(store,ctx)
+    balance=Wallet(store).balance(uid)
+    assert upgrade_happywan_ratios(store,old)
+    assert not upgrade_happywan_ratios(store,old)
+    with store.transaction() as s:
+        row=s.get(CatalogModel,'happywan');assert row.revision==revision+1 and row.enabled
+        assert row.contract['generation']['resolution_price_minor']=={'480p':202,'720p':405,'1080p':609}
+        assert row.contract['generation']['aspect_ratio']==['9:16','adaptive','1:1','16:9','4:3','3:4','21:9']
+        change=s.scalar(select(CatalogChange).where(CatalogChange.model_key=='happywan',CatalogChange.revision==revision+1))
+        assert change.admin_user_id==uid and change.before['generation']['aspect_ratio']==['9:16']
+        assert change.after==row.contract
+    assert Wallet(store).balance(uid)==balance
+
+
+def test_happywan_ratio_upgrade_refuses_unfinished_jobs(env):
+    from apix_max.preprod_catalog import upgrade_happywan_ratios
+    from apix_max.generation import GenerationInput,SubmitInput
+    store,uid,c,ctx=env
+    old,revision=_legacy_happywan(store,ctx)
+    Wallet(store).credit(uid,'synthetic',10000)
+    svc=GenerationService(store,enabled=True,route_scope=old.runtime.scope,owner_scope=uid)
+    inp=GenerationInput(model='happywan',mode='text',prompt='test',count=1,duration=5,resolution='720p',aspect_ratio='9:16',generate_audio=False)
+    q=svc.quote(uid,'video',inp);job=svc.submit(uid,'video',SubmitInput(**inp.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))
+    balance=Wallet(store).balance(uid)
+    with pytest.raises(ValueError,match='Quiesce'):upgrade_happywan_ratios(store,old)
+    with store.transaction() as s:
+        assert s.get(CatalogModel,'happywan').revision==revision and s.get(GenerationJob,job['id']).status=='pending'
+    assert Wallet(store).balance(uid)==balance
