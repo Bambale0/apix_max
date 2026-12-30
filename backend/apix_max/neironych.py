@@ -398,12 +398,76 @@ class NeironychAdapter:
         except (httpx.HTTPError,ValueError,TypeError):pass
         return ProviderOutcome('unknown')
 
+    def _recover_nb21_image(self,body,route,payload,operation,actor_id):
+        """Recover only the documented persisted single NB2.1 raster.
+
+        The authenticated partner lookup binds the result to the original
+        client operation. The media UUID is distinct from the generation UUID.
+        Never fetch the signed public share URL or a third-party provider URL.
+        """
+        from .image_probe import verify_image
+        if (route.version!='sdk-d27b658-image-edit-v2:nano-banana-2.1' or route.upstream_model!='nano-banana-2.1'
+            or route.kind!='image' or route.endpoint!='image' or route.image_max_outputs!=1 or payload.get('model')!='nano-banana-2.1'
+            or type(actor_id) is not int or actor_id<=0 or type(payload.get('count')) is not int or payload['count']!=1
+            or not uuid_string(body.get('id')) or body.get('client_request_id')!=operation or body.get('idempotency_key')!=operation
+            or body.get('status')!='completed' or body.get('billing_status') not in (None,'charged') or body.get('public_error_code') is not None):
+            return ProviderOutcome('unknown')
+        refs=payload.get('reference_ids') or []
+        mode=payload.get('mode');quality=payload.get('quality');resolution=body.get('resolution')
+        if (mode not in ('text','image') or bool(refs)!=(mode=='image') or
+            body.get('mode')!=('images/edits' if refs else 'images/generations') or type(body.get('duration_seconds')) is not int or body['duration_seconds']!=1
+            or not isinstance(quality,str) or quality.lower() not in route.image_resolutions or not isinstance(resolution,str) or resolution.lower()!=quality.lower()
+            or body.get('aspect_ratio') not in (None,payload.get('aspect_ratio'))):
+            return ProviderOutcome('unknown')
+        try:
+            actual=body.get('actual_charge_rub')
+            if isinstance(actual,bool) or actual is None:return ProviderOutcome('unknown')
+            charge=Decimal(str(actual))
+            if not charge.is_finite() or charge<=0:return ProviderOutcome('unknown')
+        except (InvalidOperation,TypeError,ValueError):return ProviderOutcome('unknown')
+        result_urls=body.get('result_urls');result_url=body.get('result_url')
+        authenticated=body.get('authenticated_result_url')
+        if not isinstance(result_url,str) or not result_url or result_urls!=[result_url] or not isinstance(authenticated,str):
+            return ProviderOutcome('unknown')
+        match=re.fullmatch(re.escape(ORIGIN)+r'/api/v1/media/([0-9a-f-]{36})/content',authenticated)
+        if not match or not uuid_string(match.group(1)):return ProviderOutcome('unknown')
+        if self.stream_image_results and self.media.store.engine.dialect.name!='sqlite':return ProviderOutcome('unknown')
+        temporary=None
+        try:
+            temporary=tempfile.TemporaryDirectory(prefix='apix-max-owned-image-recovery-')
+            path=Path(temporary.name)/'original'
+            # Fetch the exact authenticated media asset with bounded bytes.
+            # The stored raster response has a Content-Length; require it
+            # to distinguish an incomplete transport from a successful result.
+            with self.client.stream('GET',ORIGIN+'/api/v1/media/'+match.group(1)+'/content',
+                  headers={'Authorization':'Bearer '+self._key,'Accept-Encoding':'identity'},follow_redirects=False,
+                  timeout=httpx.Timeout(30.0,connect=5.0)) as response:
+                if response.headers.get('Content-Length') is None:raise MediaError('Missing stored image length')
+                mime=response.headers.get('Content-Type','').split(';',1)[0].strip().lower()
+                size,digest=spill_http_response(response,path,self.image_result_max_bytes,seconds=180)
+            with path.open('rb') as f:fmt=image_type(f.read(12))
+            if not fmt or mime not in (fmt[0],'application/octet-stream') or not verify_image(path,fmt[0]):
+                raise MediaError('Stored image bytes not confirmed')
+            if self.stream_image_results:
+                output=StreamedOutput(path,'result.'+fmt[1],fmt[0],size,digest,None,temporary)
+                temporary=None
+            else:
+                data=path.read_bytes()
+                if len(data)!=size or hashlib.sha256(data).hexdigest()!=digest:raise MediaError('Stored image changed')
+                output=Output(data,'result.'+fmt[1],fmt[0])
+            return ProviderOutcome('done',media=(output,))
+        except (MediaError,httpx.HTTPError,OSError,ValueError,TypeError):
+            return ProviderOutcome('unknown')
+        finally:
+            if temporary is not None:temporary.cleanup()
+
     def recover(self,*,request_key,actor_id,kind,payload):
         if not self.enabled:return ProviderOutcome('unknown')
         body=self._lookup(request_key);route=self.routes.get(payload.get('model'))
         if not body or route is None or payload.get('provider_route_version')!=route.version or body.get('model_slug')!=route.upstream_model:return ProviderOutcome('unknown')
         if self._nonchargeable(body):return ProviderOutcome('rejected')
-        # The public authenticated content endpoint in the contract is video-only.
+        # Only NB2.1 persists a documented authenticated single-image asset.
+        if kind=='image' and route.upstream_model=='nano-banana-2.1':return self._recover_nb21_image(body,route,payload,request_key,actor_id)
         if kind=='video' and route.endpoint=='video' and body.get('status') in ('submitted','processing','running','pending','done'):
             task=uuid_string(body.get('id'))
             if task:return ProviderOutcome('accepted',task_id=task)
