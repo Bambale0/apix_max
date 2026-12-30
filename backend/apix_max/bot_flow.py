@@ -270,6 +270,9 @@ class BotFlow:
         if d.get('video_editor') and (step not in ('confirm','prompt') or d.get('preview')):
             from .video_editor import render
             return render(self,None,d,credits,notice)
+        if step=='own_animate':
+            from .native_animate import render
+            return render(self,d,notice)
         if step in ('library_search','library_submit'):
             from .native_library import render
             return render(self,d,notice)
@@ -544,6 +547,8 @@ class BotFlow:
         if self.native_paid_enabled:
             from .native_own_recipe import eligible
             if eligible(row):rows.insert(0,[button('Восстановить в чате','apix:ownrecipe:'+str(row.id))])
+            from .native_animate import eligible as animate_eligible
+            if animate_eligible(row):rows.insert(0,[button('Оживить фото','apix:ownanimate:'+str(row.id))])
         if self.delivery_enabled:
             state=result_status(s,user.id,row.id)
             if state:
@@ -759,7 +764,14 @@ class BotFlow:
             event.value.startswith('apix:library:') or re.fullmatch(r'apix:[a-f0-9]{16}:lib_[a-z_]+(?::[0-9]+)?',event.value)):
             from .native_library import handle as library_handle
             return library_handle(self,s,user,event,d)
+        if d.get('step')=='own_animate' or event.name=='callback' and re.fullmatch(r'apix:[a-f0-9]{16}:ownanim_[a-z_]+(?::[0-9]+)?',event.value):
+            from .native_animate import handle as animate_handle
+            return animate_handle(self,s,user,event,d)
         if event.name=='callback':
+            target=re.fullmatch(r'apix:ownanimate:([1-9][0-9]{0,9})',event.value)
+            if target and int(target[1])<2**31:
+                from .native_animate import start as animate_start
+                return animate_start(self,s,user,d,int(target[1]))
             target=re.fullmatch(r'apix:works:(older|newer):([1-9][0-9]{0,9})',event.value)
             if target and int(target[2])<2**31:return d,self._works(s,user,target[1],int(target[2]))
             target=re.fullmatch(r'apix:ownrecipe:([1-9][0-9]{0,9})',event.value)
