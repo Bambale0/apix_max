@@ -10,6 +10,7 @@ import os
 import time
 import json
 import re
+import socket
 from urllib.parse import urlsplit
 from uuid import uuid4
 import httpx
@@ -25,6 +26,9 @@ EXTENSIONS={'jpg':('image','image/jpeg'),'jpeg':('image','image/jpeg'),'png':('i
  'mp3':('audio','audio/mpeg'),'wav':('audio','audio/wav'),'m4a':('audio','audio/mp4'),'aac':('audio','audio/aac'),'ogg':('audio','audio/ogg'),'opus':('audio','audio/ogg'),'flac':('audio','audio/flac')}
 MIME_EXT={mime:ext for ext,(_,mime) in EXTENSIONS.items()}
 TOKEN=re.compile(r'[A-Za-z0-9_-]{1,512}')
+# Observed only in authenticated MAX GET /videos/{token} MP4 metadata.
+# Never add this rotating service to the direct attachment host allowlist.
+MAX_VIDEO_CDN=re.compile(r'maxvd[0-9]{1,6}\.okcdn\.ru')
 def attachment_source(raw,*,av_max_bytes=MAX_MEDIA_BYTES):
     if not isinstance(raw,dict) or not isinstance(raw.get('payload'),dict):raise ValueError('Недопустимое вложение')
     typ=raw.get('type');p=raw['payload'];name=p.get('filename')
@@ -46,6 +50,7 @@ def attachment_source(raw,*,av_max_bytes=MAX_MEDIA_BYTES):
 class MaxMediaTransport:
     def __init__(self,client:httpx.Client,token:str,*,download_hosts=(),enabled=False,av_max_bytes=MAX_MEDIA_BYTES):
         self.client=client;self._token=token;self.download_hosts=self._hosts(download_hosts);self.enabled=enabled
+        self._direct_download_hosts=frozenset(h for h in self.download_hosts if not MAX_VIDEO_CDN.fullmatch(h))
         self.av_max_bytes=native_av_reference_limit(av_max_bytes)
         if enabled and (not token or '\r' in token or '\n' in token):raise ValueError('Separate MAX credential required')
     @staticmethod
@@ -64,6 +69,60 @@ class MaxMediaTransport:
         p=urlsplit(url)
         if p.scheme!='https' or p.hostname not in hosts or p.netloc!=p.hostname or p.fragment or p.username or p.password:raise ValueError('Unreviewed media host')
         return url
+    def normalized_source(self,source):
+        if not isinstance(source,dict):raise ValueError('Malformed media source')
+        # A video with an unreviewed direct playback URL can be resolved
+        # through the original attachment token instead. Never fetch the URL.
+        if source.get('kind')=='video' and source.get('url') and isinstance(source.get('video_token'),str) and TOKEN.fullmatch(source['video_token']):
+            try:self._url(source['url'],self._direct_download_hosts)
+            except ValueError:return {**source,'url':None}
+        return source
+
+    def _video_variant_url(self,body,token):
+        if not isinstance(body,dict) or body.get('token')!=token or not isinstance(body.get('urls'),dict):
+            raise ValueError('Video not confirmed')
+        # Choose the highest *reviewed* official MP4, never an HLS playlist.
+        for key in ('mp4_1080','mp4_720','mp4_480','mp4_360','mp4_240','mp4_144'):
+            value=body['urls'].get(key)
+            if not isinstance(value,str) or not value or chr(92) in value:continue
+            try:return self._url(value,self._direct_download_hosts),None
+            except ValueError:pass
+            try:
+                host=urlsplit(value).hostname
+                if host and MAX_VIDEO_CDN.fullmatch(host):
+                    return self._url(value,{host}),host
+            except ValueError:pass
+        raise ValueError('Unreviewed media host')
+
+    @staticmethod
+    def _public_video_ip(host):
+        # The hostname is already anchored to the observed MAX video CDN
+        # service. All resolved A/AAAA endpoints must still be public unicast.
+        try:
+            rows=socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+            ips=[]
+            for row in rows:
+                ip=ipaddress.ip_address(row[4][0])
+                if isinstance(ip,ipaddress.IPv6Address) and ip.ipv4_mapped:ip=ip.ipv4_mapped
+                if not ip.is_global or ip.is_private or ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+                    raise ValueError('Unreviewed video CDN address')
+                ips.append(ip)
+            if not ips:raise ValueError('Unreviewed video CDN address')
+            return str(next((ip for ip in ips if ip.version==4),ips[0]))
+        except (OSError,ValueError,TypeError,IndexError) as exc:raise ValueError('Unreviewed video CDN address') from exc
+
+    def _request_pinned_video(self,url,host):
+        # Pin the TCP destination to a verified public address to prevent
+        # a second DNS lookup/rebinding; the HTTPS identity remains the
+        # official hostname (Host and TLS SNI). No MAX secret or cookie.
+        if not MAX_VIDEO_CDN.fullmatch(host):raise ValueError('Unreviewed media host')
+        self._url(url,{host})
+        ip=self._public_video_ip(host)
+        pinned=httpx.URL(url).copy_with(host=ip)
+        request=httpx.Request('GET',pinned,headers={'Host':host,'Accept-Encoding':'identity','Accept':'*/*','Connection':'close'},
+            extensions={'sni_hostname':host,'timeout':{'connect':5.,'read':20.,'write':20.,'pool':5.}})
+        return self.client.send(request,stream=True,auth=None,follow_redirects=False)
+
     def _request(self,method,url,*,api=False,body=None,files=None):
         headers={'Accept-Encoding':'identity','Accept':'application/json' if api else '*/*'}
         if api:
@@ -87,20 +146,21 @@ class MaxMediaTransport:
     @contextmanager
     def fetch_streamed(self,source):
         if not self.enabled or not self.download_hosts:raise ValueError('MAX media transport disabled')
-        kind=source['kind'];url=source.get('url');fallback=False
+        source=self.normalized_source(source)
+        kind=source['kind'];url=source.get('url');fallback=False;pinned_host=None
         if not url and kind=='video':
             token=source.get('video_token')
             if not isinstance(token,str) or not TOKEN.fullmatch(token):raise ValueError('Invalid video token')
             with closing(self._request('GET',MAX_ORIGIN+'/videos/'+token,api=True)) as r:
                 body=json.loads(self._read(r,512*1024))
-            if not isinstance(body,dict) or body.get('token')!=token or not isinstance(body.get('urls'),dict):raise ValueError('Video not confirmed')
-            url=next((body['urls'].get(k) for k in ('mp4_1080','mp4_720','mp4_480','mp4_360','mp4_240','mp4_144') if body['urls'].get(k)),None)
+            url,pinned_host=self._video_variant_url(body,token)
             fallback=True
-        url=self._url(url,self.download_hosts)
+        url=self._url(url,{pinned_host} if pinned_host else self._direct_download_hosts)
         bound=self.av_max_bytes if kind in ('audio','video') else MAX_MEDIA_BYTES
         with tempfile.TemporaryDirectory(prefix='apix-max-reference-') as name:
             path=Path(name)/'input'
-            with closing(self._request('GET',url)) as r:
+            with closing(self._request_pinned_video(url,pinned_host) if pinned_host else self._request('GET',url)) as r:
+                if pinned_host and r.headers.get('Content-Length') is None:raise ValueError('Incomplete video length')
                 mime=r.headers.get('Content-Type','').split(';',1)[0].lower()
                 size,digest=spill_http_response(r,path,bound)
             duration=None
@@ -112,6 +172,9 @@ class MaxMediaTransport:
                 if mime=='application/octet-stream':mime=source.get('mime') or ('video/mp4' if fallback else '')
                 duration=duration_us_path(path,kind)
                 if not mime.startswith(kind+'/') or mime not in MIME_EXT or duration is None:raise ValueError('Media kind not confirmed')
+                if fallback:
+                    with path.open('rb') as f:header=f.read(12)
+                    if mime!='video/mp4' or len(header)<12 or header[4:8]!=b'ftyp' or header[8:12]==b'qt  ':raise ValueError('MAX MP4 variant not confirmed')
             else:raise ValueError('Unknown media kind')
             if source.get('mime') and source['mime']!=mime:raise ValueError('Source file type mismatch')
             filename=source.get('filename') or f'{kind}.{MIME_EXT[mime]}'
@@ -139,6 +202,7 @@ def import_once(store,transport:MaxMediaTransport,*,enabled=False,now=None):
     with ExitStack() as stack:
         streamed=store.engine.dialect.name=='sqlite'
         try:
+            source=transport.normalized_source(source)
             if streamed:output=stack.enter_context(transport.fetch_streamed(source))
             else:
                 if transport.av_max_bytes>MAX_MEDIA_BYTES:raise ValueError('Streaming storage required')

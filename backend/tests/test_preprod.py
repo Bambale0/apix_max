@@ -668,3 +668,45 @@ def test_seedance25_audio_upgrade_denies_unfinished_image_route_jobs(env):
     q=svc.quote(uid,'video',p);svc.submit(uid,'video',SubmitInput(**p.model_dump(),request_key=uuid4().hex,quote_revision=q.revision,quoted_minor=q.cost_minor))
     with pytest.raises(ValueError,match='Quiesce'):upgrade_seedance25_audio(store,old)
     assert wallet.balance(uid)==100000-q.cost_minor
+
+
+def test_native_video_official_rotating_max_variant_preserves_bytes_and_measured_quote(tmp_path,env,monkeypatch):
+    import socket,subprocess,shutil,hashlib
+    from apix_max.db import BotMediaImport
+    from apix_max.media_probe import duration_us
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):pytest.skip('ffmpeg required')
+    source=tmp_path/'max-playback.mp4'
+    subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','color=c=black:s=360x640:r=10:d=4',
+        '-c:v','mpeg4','-y',str(source)],check=True,timeout=10)
+    data=source.read_bytes();host='maxvd349.okcdn.ru';public='93.184.216.34';calls=[]
+    monkeypatch.setattr(socket,'getaddrinfo',lambda *a,**k:[(socket.AF_INET,socket.SOCK_STREAM,socket.IPPROTO_TCP,'',(public,443))])
+    store,uid,c,ctx=env;bot=store,uid,c
+    Wallet(store).credit(uid,'synthetic',100000)
+    page=send(bot,message('/video'));page=send(bot,callback(choose(page,'HappyWan · Видео')))
+    page=send(bot,message('@Video 1',attachments=[{'type':'video','payload':{'url':'https://maxvd639.okcdn.ru/raw-direct','token':'video-token'}}]))
+    assert 'Файлы приняты' in page['text']
+    with store.transaction() as s:
+        row=s.scalar(select(BotMediaImport));assert row.source['url'] is None and row.source['video_token']=='video-token'
+    def handler(req):
+        calls.append(req.url.path)
+        if req.url.host=='platform-api2.max.ru':
+            assert req.headers['Authorization']=='synthetic'
+            return httpx.Response(200,json={'token':'video-token','width':360,'height':640,'duration':4000,'urls':{'mp4_360':f'https://{host}/video.mp4?expires=123&sig=synthetic'}})
+        assert req.url.host==public and req.headers['Host']==host and req.extensions['sni_hostname']==host
+        assert 'Authorization' not in req.headers and 'Cookie' not in req.headers
+        return httpx.Response(200,headers={'Content-Type':'video/mp4','Content-Length':str(len(data))},content=data)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        tr=MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True,av_max_bytes=32*1024*1024)
+        assert import_once(store,tr,enabled=True)=='done' and import_once(store,tr,enabled=True)=='idle'
+    assert calls==['/videos/video-token','/video.mp4']
+    page=send(bot,message('/resume'))
+    assert '@Video 1: готов (версия MAX)' in page['text']
+    quote=send(bot,callback(choose(page,'Проверить цену')))
+    measured=duration_us(data,'video');expected=((5_000_000+measured+9999)//10000)*10000
+    assert 'Стоимость:' in quote['text']
+    assert 'принята' in send(bot,callback(choose(quote,'Запустить')))['text']
+    with store.transaction() as s:
+        row=s.scalar(select(BotMediaImport));obj=s.get(MediaObject,row.media_id);job=s.scalar(select(GenerationJob))
+        assert row.source=={'variant':'max_mp4'} and obj.data==data and obj.sha256==hashlib.sha256(data).hexdigest()
+        assert obj.duration_us==measured and obj.user_id==uid and job.payload['reference_ids']==[obj.id]
+        assert job.payload['billable_duration_us']==expected

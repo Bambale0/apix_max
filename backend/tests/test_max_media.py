@@ -220,3 +220,120 @@ def test_streamed_digest_mismatch_rolls_back_private_media(tmp_path,env):
         with store.transaction() as s:
             MediaStore(store).create_streamed_in(s,uid,'reference',StreamedOutput(path,'a.png','image/png',7,'0'*64,None))
     with store.transaction() as s:assert s.scalar(select(MediaObject)) is None
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'),reason='ffmpeg required')
+def test_official_rotating_video_cdn_is_pinned_only_after_token_lookup(tmp_path,monkeypatch):
+    import socket
+    host='maxvd238.okcdn.ru';public='93.184.216.34';clip=tmp_path/'clip.mp4'
+    subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','color=c=black:s=360x640:r=10:d=4','-c:v','mpeg4','-y',str(clip)],check=True,timeout=10)
+    data=clip.read_bytes();calls=[];dns=[]
+    def resolve(name,port,**kwargs):
+        dns.append((name,port));assert name==host and port==443
+        return [(socket.AF_INET,socket.SOCK_STREAM,socket.IPPROTO_TCP,'',(public,443))]
+    monkeypatch.setattr(socket,'getaddrinfo',resolve)
+    def handler(req):
+        calls.append(req)
+        if req.url.host=='platform-api2.max.ru':
+            assert req.headers['Authorization']=='synthetic' and req.url.path=='/videos/video-token'
+            return httpx.Response(200,json={'token':'video-token','width':360,'height':640,'duration':4000,
+                'urls':{'mp4_720':'https://evil.invalid/not-reviewed','mp4_360':f'https://{host}/video.mp4?expires=123&sig=synthetic','hls':'https://evil.invalid/playlist'}})
+        assert req.url.host==public and req.headers['Host']==host and req.extensions['sni_hostname']==host
+        assert 'Authorization' not in req.headers and 'Cookie' not in req.headers
+        assert req.url.path=='/video.mp4' and req.url.params['sig']=='synthetic'
+        return httpx.Response(200,headers={'Content-Type':'video/mp4','Content-Length':str(len(data))},content=data)
+    raw={'type':'video','payload':{'url':'https://maxvd639.okcdn.ru/untrusted-direct','token':'video-token'}}
+    with httpx.Client(transport=httpx.MockTransport(handler),headers={'Authorization':'unrelated'},cookies={'secret':'bad'}) as client:
+        tr=MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru','maxvd238.okcdn.ru','maxvd639.okcdn.ru'],enabled=True)
+        assert tr.fetch(attachment_source(raw)).data==data
+    assert len(calls)==2 and dns==[(host,443)]
+
+
+@pytest.mark.parametrize('bad_url',[
+    'https://evil.invalid/video.mp4','http://maxvd238.okcdn.ru/video.mp4',
+    'https://maxvd238.okcdn.ru.evil.invalid/video.mp4','https://maxvd238.okcdn.ru@evil.invalid/video.mp4',
+    'https://maxvd238.okcdn.ru:443/video.mp4','https://maxvd238.okcdn.ru/video.mp4#frag',
+    'https://maxvd238.okcdn.ru./video.mp4','https://maxvdx.okcdn.ru/video.mp4',
+    'https://127.0.0.1/video.mp4','https://maxvd238.okcdn.ru\\evil.invalid/video.mp4',
+])
+def test_untrusted_video_metadata_host_never_downloaded(monkeypatch,bad_url):
+    import socket
+    monkeypatch.setattr(socket,'getaddrinfo',lambda *a,**k:pytest.fail('Unreviewed metadata must not resolve DNS'))
+    calls=[]
+    def handler(req):
+        calls.append(req)
+        assert req.url.host=='platform-api2.max.ru'
+        return httpx.Response(200,json={'token':'video-token','urls':{'mp4_360':bad_url}})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        tr=MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True)
+        with pytest.raises(ValueError):tr.fetch(attachment_source({'type':'video','payload':{'token':'video-token'}}))
+    assert len(calls)==1
+
+
+@pytest.mark.parametrize('addresses',[['127.0.0.1'],['93.184.216.34','10.0.0.1'],['169.254.169.254'],['::1']])
+def test_official_video_cdn_refuses_nonpublic_dns(monkeypatch,addresses):
+    import socket
+    calls=[]
+    monkeypatch.setattr(socket,'getaddrinfo',lambda *a,**k:[(socket.AF_INET6 if ':' in ip else socket.AF_INET,socket.SOCK_STREAM,socket.IPPROTO_TCP,'',(ip,443)) for ip in addresses])
+    def handler(req):
+        calls.append(req)
+        assert req.url.host=='platform-api2.max.ru'
+        return httpx.Response(200,json={'token':'video-token','urls':{'mp4_360':'https://maxvd238.okcdn.ru/video.mp4'}})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        tr=MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True)
+        with pytest.raises(ValueError):tr.fetch(attachment_source({'type':'video','payload':{'token':'video-token'}}))
+    assert len(calls)==1
+
+
+def test_dynamic_video_cdn_raw_url_without_token_and_wrong_token_never_download(monkeypatch):
+    import socket
+    monkeypatch.setattr(socket,'getaddrinfo',lambda *a,**k:pytest.fail('Untrusted URL or mismatched token must not resolve'))
+    calls=[]
+    def handler(req):
+        calls.append(req);assert req.url.host=='platform-api2.max.ru'
+        return httpx.Response(200,json={'token':'wrong-token','urls':{'mp4_360':'https://maxvd238.okcdn.ru/video.mp4'}})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        tr=MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru','maxvd238.okcdn.ru'],enabled=True)
+        for kind in ('video','image','audio'):
+            with pytest.raises(ValueError):tr.fetch(attachment_source({'type':kind,'payload':{'url':'https://maxvd238.okcdn.ru/direct'}}))
+        assert not calls
+        with pytest.raises(ValueError):tr.fetch(attachment_source({'type':'video','payload':{'token':'video-token'}}))
+        assert len(calls)==1
+
+
+@pytest.mark.parametrize('status,length,content',[(302,'4',b'xxxx'),(200,'33554433',b'x'),(200,'100',b'xxxx'),(200,None,b'xxxx'),(200,'4',b'xxxx')])
+def test_official_video_cdn_rejects_redirect_unbounded_truncated_or_nonvideo(monkeypatch,status,length,content):
+    import socket
+    public='93.184.216.34';calls=[]
+    monkeypatch.setattr(socket,'getaddrinfo',lambda *a,**k:[(socket.AF_INET,socket.SOCK_STREAM,socket.IPPROTO_TCP,'',(public,443))])
+    def handler(req):
+        calls.append(req)
+        if req.url.host=='platform-api2.max.ru':
+            return httpx.Response(200,json={'token':'video-token','urls':{'mp4_360':'https://maxvd238.okcdn.ru/video.mp4'}})
+        assert req.url.host==public and req.headers['Host']=='maxvd238.okcdn.ru'
+        headers={'Content-Type':'video/mp4'}
+        if length is not None:headers['Content-Length']=length
+        if status==302:headers['Location']='https://evil.invalid/redirect'
+        class Chunks(httpx.SyncByteStream):
+            def __iter__(self):yield content
+        return httpx.Response(status,headers=headers,stream=Chunks())
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        tr=MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True,av_max_bytes=32*1024*1024)
+        with pytest.raises(ValueError):tr.fetch(attachment_source({'type':'video','payload':{'token':'video-token'}}))
+    assert len(calls)==2
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'),reason='ffmpeg required')
+def test_reviewed_direct_video_attachment_with_token_stays_original(tmp_path,monkeypatch):
+    import socket
+    clip=tmp_path/'original.mp4'
+    subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10:d=1',
+        '-c:v','mpeg4','-y',str(clip)],check=True,timeout=10)
+    calls=[];data=clip.read_bytes()
+    monkeypatch.setattr(socket,'getaddrinfo',lambda *a,**k:pytest.fail('Existing exact host must use established direct path'))
+    def handler(req):
+        calls.append(req.url.path);assert req.url.host=='i.oneme.ru'
+        assert 'Authorization' not in req.headers and 'Cookie' not in req.headers
+        return httpx.Response(200,headers={'Content-Type':'video/mp4'},content=data)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        tr=MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True)
+        assert tr.fetch(attachment_source({'type':'video','payload':{'url':'https://i.oneme.ru/original.mp4','token':'video-token'}})).data==data
+    assert calls==['/original.mp4']
