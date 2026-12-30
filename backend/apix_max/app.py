@@ -9,10 +9,12 @@ from typing import Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
-from fastapi.responses import Response, JSONResponse
+from fastapi.responses import Response, JSONResponse, FileResponse
+from starlette.background import BackgroundTask
 from urllib.parse import quote, unquote, urlsplit
 from pydantic import BaseModel
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 from .auth import InvalidLaunch, verify_launch
 from .bot import parse_command, reply_payload
 from .bot_flow import BotFlow
@@ -32,10 +34,10 @@ from .repeat import RepeatService, RepeatInput, RepeatSubmit, RepeatMissing
 from .feed import FeedService, FeedError, FeedMissing, FeedDisabled
 from .trends import TrendService,TrendDraft,TrendChange,TrendRevision,TrendMissing,TrendDenied,TrendConflict
 from .library import LibraryService,PromptSubmission,Review,LibraryError,LibraryDenied,LibraryMissing,LibraryDisabled,LibraryConflict
-from .media import MediaStore, MediaMissing, MediaError, Output
+from .media import MediaStore, MediaMissing, MediaError, MediaTemporaryUnavailable, Output, MAX_MEDIA_BYTES, MAX_VIDEO_RESULT_BYTES
 from .own_media import OwnMedia
 from .pinterest import PinterestService,PinterestInput,PinterestSubmit,preview_info as pinterest_preview_info,MODEL as PINTEREST_MODEL
-from .media_upload import MediaUploads,UploadInit,UploadConflict,UploadExpired,UploadQuota,CHUNK_BYTES
+from .media_upload import MediaUploads,UploadInit,UploadConflict,UploadExpired,UploadQuota,CHUNK_BYTES,MAX_LOCAL_BYTES
 from .user_admin import UserAdmin,UserAdminDenied,UserAdminMissing,UserAdminConflict,AccessChange
 from .operations_admin import OperationsAdmin,OperationsDenied,OperationsConflict
 from .manual_credit import ManualCredit,ManualPreview,ManualConfirm,ManualDenied,ManualConflict,ManualMissing
@@ -468,11 +470,27 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     def finalize_upload(sid:str,user:User=Depends(current_user)):
         return upload_call(uploads.finalize,user.id,sid)
 
-    def download_response(row):
-        # Never render an untrusted uploaded document inline. Bytes unchanged.
-        return Response(content=row.data,media_type="application/octet-stream",headers={
-            "Content-Disposition": "attachment; filename*=UTF-8''"+quote(row.filename,safe=''),
-            "X-Content-Type-Options":"nosniff", "X-Media-Content-Type":row.content_type, "Cache-Control":"private, no-store"})
+    def download_response(user_id,media_id,purpose=None):
+        # Never render an untrusted uploaded document inline. Owner-checked
+        # small media keep the original response; large SQLite BLOBs spill
+        # privately and close before streaming so a slow client cannot hold
+        # open a DB transaction or force a full file into API memory.
+        if not isinstance(media_id,str) or len(media_id)!=36:raise MediaMissing('Файл не найден')
+        with store.transaction() as s:
+            q=select(MediaObject).options(defer(MediaObject.data)).where(MediaObject.id==media_id,MediaObject.user_id==user_id)
+            if purpose is not None:q=q.where(MediaObject.purpose==purpose)
+            row=s.scalar(q)
+            if row is None:raise MediaMissing('Файл не найден')
+            headers={"Content-Disposition":"attachment; filename*=UTF-8''"+quote(row.filename,safe=''),
+                "X-Content-Type-Options":"nosniff","X-Media-Content-Type":row.content_type,"Cache-Control":"private, no-store"}
+            if row.size_bytes<=MAX_MEDIA_BYTES or store.engine.dialect.name!='sqlite':
+                return Response(content=row.data,media_type="application/octet-stream",headers=headers)
+            cap=MAX_VIDEO_RESULT_BYTES if row.purpose=='result' and row.kind=='video' else MAX_LOCAL_BYTES
+            try:output=media.export_streamed_in(s,row,user_id,row.purpose,max_bytes=cap)
+            except (MediaTemporaryUnavailable,OSError):
+                raise HTTPException(503,"Файл пока недоступен. Повторите позже.",headers={"Retry-After":"60"}) from None
+            except MediaError:raise HTTPException(409,"Целостность файла не подтверждена") from None
+        return FileResponse(output.path,media_type="application/octet-stream",headers=headers,background=BackgroundTask(output.close))
 
     @app.get("/api/web/upload-media/policy")
     def upload_policy(_user:User=Depends(current_user)):
@@ -495,7 +513,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/media/{media_id}")
     def download_media(media_id:str,user:User=Depends(current_user)):
-        try:return download_response(media.get(user.id,media_id))
+        try:return download_response(user.id,media_id)
         except MediaMissing:raise HTTPException(404,"Файл не найден") from None
 
     @app.get("/api/web/generations/{job_id}/download")
@@ -504,7 +522,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             job=generations.get(user.id,job_id)
             ids=(job.get('result') or {}).get('media_ids',[])
             if job['status']!='done' or index>=len(ids):raise GenerationMissing('Результат не найден')
-            return download_response(media.get(user.id,ids[index],'result'))
+            return download_response(user.id,ids[index],'result')
         except (GenerationMissing,MediaMissing):raise HTTPException(404,"Результат не найден") from None
 
     def feed_call(method,*args):

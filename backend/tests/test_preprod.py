@@ -200,3 +200,92 @@ def test_native_av_size_config_and_video_token_fallback_are_bounded(env,monkeypa
         assert len(rows)==2 and rows[1].source['url'] is None and rows[1].source['video_token']=='valid-token'
     too_large={'type':'file','payload':{'filename':'oversized.mp4','size':33*1024*1024,'url':'https://i.oneme.ru/file'}}
     assert 'вне лимита' in send(bot,message('',attachments=[too_large]))['text']
+
+
+def test_large_video_provider_result_and_native_delivery_without_second_generation(tmp_path,env,monkeypatch):
+    import hashlib,struct,shutil,subprocess
+    from datetime import datetime,timezone,timedelta
+    from apix_max.neironych import NeironychAdapter
+    from apix_max.media import MediaStore,MAX_MEDIA_BYTES
+    from apix_max.max_results import MaxResultTransport,materialize_once,drain_result_once,result_status
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):pytest.skip('ffmpeg required')
+    source=tmp_path/'result.mp4'
+    subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','color=c=black:s=64x64:r=10:d=1',
+                    '-c:v','mpeg4','-y',str(source)],check=True,timeout=10)
+    size=MAX_MEDIA_BYTES+1024*1024
+    with source.open('ab') as f:
+        f.write(struct.pack('>I4s',size,b'free'));f.flush();f.truncate(source.stat().st_size+size-8)
+    expected=hashlib.sha256(source.read_bytes()).hexdigest()
+    store,uid,c,ctx=env;bot=store,uid,c
+    Wallet(store).credit(uid,'synthetic',100000)
+    def press(page,label):return send(bot,callback(choose(page,label)))
+    page=press(send(bot,message('/video')),'HappyWan · Видео')
+    page=send(bot,message('Нейтральное синтетическое видео'));quote=press(page,'Проверить цену')
+    assert 'принята' in press(quote,'Запустить')['text']
+    with store.transaction() as s:
+        row=s.scalar(select(GenerationJob));jid=row.id;cost=row.cost_minor;operation=row.provider_client_id;billed=row.payload['billable_duration_us']/1_000_000
+    task=str(uuid4());calls=[];content_reads=0;temporary_paths=[]
+    original_create=MediaStore.create_streamed_in
+    def capture_create(self,session,user_id,purpose,output):
+        temporary_paths.append(output.path)
+        return original_create(self,session,user_id,purpose,output)
+    monkeypatch.setattr(MediaStore,"create_streamed_in",capture_create)
+    class ChunkStream(httpx.SyncByteStream):
+        def __iter__(self):
+            with source.open('rb') as f:
+                while data:=f.read(64*1024):yield data
+    def provider(req):
+        nonlocal content_reads
+        calls.append((req.method,req.url.path))
+        if req.method=='POST':return httpx.Response(202,json={'request_id':task,'client_request_id':operation})
+        if req.url.path.endswith('/content'):
+            content_reads+=1
+            extra=1 if content_reads==1 else 0
+            return httpx.Response(200,headers={'Content-Type':'video/mp4','Content-Length':str(source.stat().st_size+extra)},stream=ChunkStream())
+        return httpx.Response(200,json={'request_id':task,'client_request_id':operation,'status':'done','usage':{'billed_seconds':billed}})
+    cap=32*1024*1024
+    svc=GenerationService(store,enabled=True,route_scope=ctx.runtime.scope,owner_scope=uid,video_result_max_bytes=cap)
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        value=NeironychAdapter(client,'synthetic',dict(ctx.runtime.routes),MediaStore(store),enabled=True,video_result_max_bytes=cap)
+        assert svc.run_once(value)
+        assert not svc.poll_once(value,now=datetime.now(timezone.utc)+timedelta(seconds=30))
+        with store.transaction() as s:assert s.get(GenerationJob,jid).status=='processing'
+        assert svc.poll_once(value,now=datetime.now(timezone.utc)+timedelta(seconds=60))
+        assert temporary_paths and all(not p.exists() for p in temporary_paths)
+        assert not svc.run_once(value)
+    with store.transaction() as s:
+        row=s.get(GenerationJob,jid);assert row.status=='done'
+        obj=s.get(MediaObject,row.result['media_ids'][0]);assert obj.size_bytes==source.stat().st_size and obj.sha256==expected
+    assert content_reads==2 and sum(method=='POST' for method,_ in calls)==1 and Wallet(store).balance(uid)==100000-cost
+    exports=[]
+    original_export=MediaStore.export_streamed_in
+    def capture_export(self,*args,**kwargs):
+        output=original_export(self,*args,**kwargs);exports.append(output.path);return output
+    monkeypatch.setattr(MediaStore,'export_streamed_in',capture_export)
+    response=c.get(f'/api/web/generations/{jid}/download',headers=auth(1))
+    assert response.status_code==200 and hashlib.sha256(response.content).hexdigest()==expected
+    assert response.headers['x-media-content-type']=='video/mp4'
+    assert exports and all(not p.exists() for p in exports)
+    assert c.get(f'/api/web/generations/{jid}/download',headers=auth(2)).status_code==403
+    assert materialize_once(store,enabled=True)=='materialized'
+    delivered=[]
+    def max_api(req):
+        delivered.append(req.url.path)
+        if req.url.path=='/uploads':return httpx.Response(200,json={'url':'https://upload.example.invalid/video','token':'result-token'})
+        if req.url.host=='upload.example.invalid':
+            assert 'Authorization' not in req.headers and source.read_bytes() in req.content
+            return httpx.Response(200,content=b'<retval>1</retval>')
+        return httpx.Response(200,json={'message':{'body':{'mid':'sent-result'},'recipient':{'user_id':1,'chat_type':'dialog'}}})
+    with httpx.Client(transport=httpx.MockTransport(max_api)) as client:
+        transport=MaxResultTransport(client,'synthetic',upload_hosts={'video':['upload.example.invalid']},enabled=True,video_result_max_bytes=cap)
+        from apix_max import media as media_module
+        original_space=media_module.ensure_media_space
+        def no_space(*args):raise media_module.MediaTemporaryUnavailable('synthetic low disk')
+        monkeypatch.setattr(media_module,'ensure_media_space',no_space)
+        assert drain_result_once(store,transport,enabled=True)=='storage_wait' and not delivered
+        monkeypatch.setattr(media_module,'ensure_media_space',original_space)
+        assert drain_result_once(store,transport,enabled=True,now=datetime.now(timezone.utc)+timedelta(minutes=2))=='ready'
+        assert drain_result_once(store,transport,enabled=True,now=datetime.now(timezone.utc)+timedelta(seconds=10))=='sent'
+        assert drain_result_once(store,transport,enabled=True)=='idle'
+    with store.transaction() as s:assert result_status(s,uid,jid)=='sent'
+    assert delivered==['/uploads','/video','/messages']

@@ -5,7 +5,6 @@ from datetime import datetime,timedelta,timezone
 from contextlib import closing,contextmanager
 from pathlib import PurePath,Path
 import tempfile
-import hashlib
 import ipaddress
 import os
 import time
@@ -16,7 +15,7 @@ from uuid import uuid4
 import httpx
 from sqlalchemy import select,update,or_,and_
 from .db import BotMediaImport,BotFlowState,User
-from .media import MediaStore,Output,StreamedOutput,safe_filename,MAX_MEDIA_BYTES,IO_CHUNK,native_av_reference_limit
+from .media import MediaStore,Output,StreamedOutput,safe_filename,MAX_MEDIA_BYTES,native_av_reference_limit,spill_http_response
 from .media_probe import duration_us,duration_us_path
 from .neironych import image_type
 
@@ -85,22 +84,6 @@ class MaxMediaTransport:
             data.extend(chunk)
         if not data or (length is not None and len(data)!=int(length)):raise ValueError('Incomplete media')
         return bytes(data)
-    @staticmethod
-    def _spill(response,path,bound):
-        if response.status_code!=200 or response.headers.get('Content-Encoding','identity').lower()!='identity':
-            raise ValueError('Media request not confirmed')
-        length=response.headers.get('Content-Length')
-        if length is not None and (not length.isdecimal() or not 0<int(length)<=bound):raise ValueError('Media size outside bound')
-        digest=hashlib.sha256();size=0;deadline=time.monotonic()+45
-        with path.open('xb') as f:
-            for chunk in response.iter_bytes(chunk_size=IO_CHUNK):
-                if time.monotonic()>deadline:raise ValueError('Media request deadline exceeded')
-                size+=len(chunk)
-                if size>bound:raise ValueError('Media size outside bound')
-                f.write(chunk);digest.update(chunk)
-        if not size or (length is not None and size!=int(length)):raise ValueError('Incomplete media')
-        return size,digest.hexdigest()
-
     @contextmanager
     def fetch_streamed(self,source):
         if not self.enabled or not self.download_hosts:raise ValueError('MAX media transport disabled')
@@ -119,7 +102,7 @@ class MaxMediaTransport:
             path=Path(name)/'input'
             with closing(self._request('GET',url)) as r:
                 mime=r.headers.get('Content-Type','').split(';',1)[0].lower()
-                size,digest=self._spill(r,path,bound)
+                size,digest=spill_http_response(r,path,bound)
             duration=None
             if kind=='image':
                 with path.open('rb') as f:fmt=image_type(f.read(12))

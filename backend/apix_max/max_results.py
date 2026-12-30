@@ -1,17 +1,18 @@
 """Private MAX result delivery. Explicitly disabled by default; no blind POST retries."""
 from datetime import datetime,timedelta,timezone
-from contextlib import closing
+from contextlib import closing,ExitStack
 import hashlib
 import json
 import os
 import re
 import httpx
 from sqlalchemy import select,update
+from sqlalchemy.orm import defer
 from .db import BotResultRequest,BotResultPart,BotDispatchGate,GenerationJob,MediaObject,User
 from .max_media import MaxMediaTransport,MAX_ORIGIN
-from .media import MAX_MEDIA_BYTES,safe_filename,Output
+from .media import MAX_MEDIA_BYTES,safe_filename,Output,StreamedOutput,MediaStore,MediaTemporaryUnavailable,native_video_result_limit
 from .neironych import image_type
-from .media_probe import duration_us
+from .media_probe import duration_us,duration_us_path
 
 TOKEN=re.compile(r'[!-~]{1,4096}')
 IMAGE_MIMES={'image/jpeg','image/png','image/gif','image/bmp','image/tiff','image/heic'}
@@ -19,10 +20,11 @@ VIDEO_MIMES={'video/mp4','video/quicktime','video/webm','video/x-matroska'}
 AUDIO_MIMES={'audio/mpeg','audio/mp4','audio/wav','audio/aac','audio/ogg','audio/flac'}
 
 class MaxResultTransport(MaxMediaTransport):
-    def __init__(self,client,token,*,upload_hosts=None,enabled=False):
+    def __init__(self,client,token,*,upload_hosts=None,enabled=False,video_result_max_bytes=MAX_MEDIA_BYTES):
         super().__init__(client,token,enabled=enabled)
         if any(k not in ('image','video','audio','file') for k in (upload_hosts or {})):raise ValueError('Unknown upload type')
         self.upload_hosts={kind:self._hosts(hosts) for kind,hosts in (upload_hosts or {}).items()}
+        self.video_result_max_bytes=native_video_result_limit(video_result_max_bytes)
     def upload(self,kind,output):
         if not self.enabled or not self.upload_hosts.get(kind):raise ValueError('Reviewed upload host required')
         with closing(self._request('POST',MAX_ORIGIN+'/uploads?type='+kind,api=True)) as r:
@@ -30,8 +32,13 @@ class MaxResultTransport(MaxMediaTransport):
         if not isinstance(ticket,dict):raise ValueError('Invalid MAX upload ticket')
         url=self._url(ticket.get('url'),self.upload_hosts[kind])
         if kind in ('video','audio') and not valid_token(ticket.get('token')):raise ValueError('Media token missing')
-        with closing(self._request('POST',url,files={'data':(safe_filename(output.filename),output.data,output.content_type)})) as r:
-            raw=self._read(r,512*1024)
+        with ExitStack() as stack:
+            if isinstance(output,StreamedOutput):
+                if kind!='video' or not 0<output.size_bytes<=self.video_result_max_bytes:raise ValueError('Unverified streamed upload')
+                data=stack.enter_context(output.path.open('rb'))
+            else:data=output.data
+            with closing(self._request('POST',url,files={'data':(safe_filename(output.filename),data,output.content_type)})) as r:
+                raw=self._read(r,512*1024)
         if kind in ('video','audio'):
             if raw.strip()!=b'<retval>1</retval>':raise ValueError('Upload not confirmed')
             token=ticket['token']
@@ -127,7 +134,7 @@ def materialize_once(store,*,enabled=False,now=None):
             elif job.kind in ('image','video','music') and isinstance(result.get('media_ids'),list) and 1<=len(result['media_ids'])<=4:
                 kind='audio' if job.kind=='music' else job.kind
                 for i,mid in enumerate(result['media_ids']):
-                    obj=s.get(MediaObject,mid)
+                    obj=s.get(MediaObject,mid,options=[defer(MediaObject.data)])
                     if not obj or obj.user_id!=row.user_id or obj.purpose!='result' or obj.kind!=kind:
                         row.status='rejected';return 'rejected'
                     parts.append((mid,f'Задача #{job.id} · результат {i+1}/{len(result["media_ids"])}'))
@@ -156,6 +163,10 @@ def _output(obj,job,user_id):
     return kind,Output(obj.data,obj.filename,mime)
 
 def drain_result_once(store,transport:MaxResultTransport,*,enabled=False,now=None):
+    with ExitStack() as stack:
+        return _drain_result_once(store,transport,stack,enabled=enabled,now=now)
+
+def _drain_result_once(store,transport,stack,*,enabled=False,now=None):
     if not enabled or not transport.enabled:return 'disabled'
     now=now or datetime.now(timezone.utc)
     with store.transaction() as s:
@@ -170,7 +181,19 @@ def drain_result_once(store,transport:MaxResultTransport,*,enabled=False,now=Non
         if not req or not job or not user or user.is_blocked or job.user_id!=req.user_id or job.status not in ('done','failed'):
             row.status='rejected';return 'rejected'
         if row.status=='pending_upload':
-            try:kind,output=_output(s.get(MediaObject,row.media_id),job,user.id)
+            try:
+                obj=s.get(MediaObject,row.media_id,options=[defer(MediaObject.data)])
+                if obj and obj.kind=='video' and transport.video_result_max_bytes>MAX_MEDIA_BYTES:
+                    if store.engine.dialect.name!='sqlite' or obj.user_id!=user.id or obj.purpose!='result' or obj.id not in (job.result or {}).get('media_ids',[]) or obj.content_type not in VIDEO_MIMES:
+                        raise ValueError('Result ownership or type mismatch')
+                    output=MediaStore(store).export_streamed_in(s,obj,user.id,'result',max_bytes=transport.video_result_max_bytes)
+                    stack.callback(output.close)
+                    if duration_us_path(output.path,'video') is None:raise ValueError('Video not confirmed')
+                    kind='video'
+                else:kind,output=_output(obj,job,user.id)
+            except (MediaTemporaryUnavailable,OSError):
+                # No upload/ticket or wallet action occurred; safely wait for disk.
+                row.next_at=now+timedelta(seconds=60);return 'storage_wait'
             except ValueError:row.status='rejected';return 'rejected'
             if not transport.upload_hosts.get(kind):row.status='blocked';return 'host_unconfigured'
             state='uploading'

@@ -3,9 +3,12 @@
 The database-backed implementation is explicit local/CI wiring, not a
 production object-storage configuration. All access requires the owner ID.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass,field
 import hashlib
 import os
+import shutil
+import tempfile
+import time
 from datetime import datetime,timezone
 from pathlib import Path
 import re
@@ -17,6 +20,36 @@ from .media_probe import duration_us
 MAX_MEDIA_BYTES = 20 * 1024 * 1024
 MAX_VIDEO_REFERENCE_BYTES = 96 * 1024 * 1024
 IO_CHUNK = 64 * 1024
+MAX_VIDEO_RESULT_BYTES = 200 * 1024 * 1024
+MEDIA_FREE_RESERVE = 512 * 1024 * 1024
+
+def native_video_result_limit(value=None):
+    if value is None:
+        value=int(os.environ.get('MAX_TEST_NATIVE_VIDEO_RESULT_MAX_BYTES',str(MAX_MEDIA_BYTES)))
+    if type(value) is not int or not MAX_MEDIA_BYTES<=value<=MAX_VIDEO_RESULT_BYTES:
+        raise ValueError('Native video result cap must be 20–200 MiB')
+    return value
+
+def ensure_media_space(path,needed):
+    if shutil.disk_usage(path).free<MEDIA_FREE_RESERVE+needed:
+        raise MediaTemporaryUnavailable('Недостаточно места для безопасной обработки файла')
+
+def spill_http_response(response,path,bound,*,seconds=45):
+    if response.status_code!=200 or response.headers.get('Content-Encoding','identity').lower()!='identity':
+        raise MediaError('Media request not confirmed')
+    length=response.headers.get('Content-Length')
+    if length is not None and (not length.isdecimal() or not 0<int(length)<=bound):raise MediaError('Media size outside bound')
+    ensure_media_space(path.parent,int(length) if length is not None else bound)
+    digest=hashlib.sha256();size=0;deadline=time.monotonic()+seconds
+    with path.open('xb') as f:
+        for chunk in response.iter_bytes(chunk_size=IO_CHUNK):
+            if time.monotonic()>deadline:raise MediaError('Media request deadline exceeded')
+            size+=len(chunk)
+            if size>bound:raise MediaError('Media size outside bound')
+            f.write(chunk);digest.update(chunk)
+    if not size or (length is not None and size!=int(length)):raise MediaError('Incomplete media')
+    return size,digest.hexdigest()
+
 
 def native_av_reference_limit(value=None):
     if value is None:
@@ -28,6 +61,9 @@ def native_av_reference_limit(value=None):
 
 class MediaError(ValueError):
     pass
+class MediaTemporaryUnavailable(MediaError):
+    pass
+
 class MediaMissing(MediaError):
     pass
 
@@ -46,6 +82,10 @@ class StreamedOutput:
     size_bytes: int
     sha256: str
     duration: int | None
+    temporary: object | None=field(default=None,repr=False,compare=False)
+
+    def close(self):
+        if self.temporary is not None:self.temporary.cleanup()
 
 @dataclass(frozen=True)
 class StoredMediaRef:
@@ -102,6 +142,8 @@ class MediaStore:
         kind=media_kind(output.content_type)
         if purpose=='reference' and kind in ('video','audio') and output.duration is None:
             raise MediaError('Media duration not confirmed')
+        database=self.store.engine.url.database
+        if database and database!=':memory:':ensure_media_space(Path(database).absolute().parent,2*output.size_bytes)
         mid=str(uuid.uuid4())
         s.execute(insert(MediaObject).values(id=mid,user_id=user_id,purpose=purpose,kind=kind,
             filename=safe_filename(output.filename),content_type=output.content_type,
@@ -117,6 +159,31 @@ class MediaStore:
                 digest.update(chunk);dest.write(chunk)
         if size!=output.size_bytes or digest.hexdigest()!=output.sha256:raise MediaError('Media bytes changed')
         return StoredMediaRef(mid,kind)
+
+    def export_streamed_in(self,s,obj,user_id,purpose,*,max_bytes):
+        """Spill exact owner-scoped SQLite BLOB to temporary private storage."""
+        if self.store.engine.dialect.name!='sqlite' or obj.user_id!=user_id or obj.purpose!=purpose:
+            raise MediaMissing('Файл не найден')
+        if not 0<obj.size_bytes<=max_bytes:
+            raise MediaError('Media size outside bound')
+        temporary=tempfile.TemporaryDirectory(prefix='apix-max-export-')
+        path=Path(temporary.name)/'data'
+        try:
+            ensure_media_space(path.parent,obj.size_bytes)
+            rowid=s.execute(text('SELECT rowid FROM max_media_objects WHERE id=:id AND user_id=:uid AND purpose=:purpose'),
+                {'id':obj.id,'uid':user_id,'purpose':purpose}).scalar_one()
+            connection=s.connection().connection.driver_connection
+            digest=hashlib.sha256();size=0
+            with connection.blobopen('max_media_objects','data',rowid,readonly=True) as blob,path.open('xb') as dest:
+                while chunk:=blob.read(IO_CHUNK):
+                    size+=len(chunk)
+                    if size>obj.size_bytes:raise MediaError('Media bytes changed')
+                    digest.update(chunk);dest.write(chunk)
+            if size!=obj.size_bytes or digest.hexdigest()!=obj.sha256:raise MediaError('Media bytes changed')
+            return StreamedOutput(path,obj.filename,obj.content_type,size,obj.sha256,obj.duration_us,temporary)
+        except BaseException:
+            temporary.cleanup()
+            raise
 
     def create_reference(self,user_id,output):
         with self.store.transaction() as s:return self.metadata(self.create_in(s,user_id,'reference',output))
