@@ -270,6 +270,9 @@ class BotFlow:
         if d.get('video_editor') and (step not in ('confirm','prompt') or d.get('preview')):
             from .video_editor import render
             return render(self,None,d,credits,notice)
+        if step in ('library_search','library_submit'):
+            from .native_library import render
+            return render(self,d,notice)
         if step=='native_admin':return self.native_manager.render(self,d,notice)
         if step=='repeat':return self.native_repeat.render(self,d,credits,notice)
         if step=='pinterest':return self._render_pinterest(d,notice)
@@ -538,6 +541,9 @@ class BotFlow:
             else:content+='\nРезультат сохранён в «Моих работах» студии.'
         rows=[[button('Обновить','apix:status:'+raw)],[button('Мои работы','apix:menu:works')]]
         if self.content and row.status=='done':rows[0:0]=self.content.owned_actions(s,user,row)
+        if self.native_paid_enabled:
+            from .native_own_recipe import eligible
+            if eligible(row):rows.insert(0,[button('Восстановить в чате','apix:ownrecipe:'+str(row.id))])
         if self.delivery_enabled:
             state=result_status(s,user.id,row.id)
             if state:
@@ -749,9 +755,17 @@ class BotFlow:
             if len(parts)==4 and parts[:2]==['apix','repeat'] and parts[2] in ('feed','trend') and parts[3].isascii() and parts[3].isdigit() and len(parts[3])<=10:
                 return repeat.start(self,s,user,d,parts[2],int(parts[3]))
         if repeat and d.get('step')=='repeat':return repeat.handle(self,s,user,d,event)
+        if d.get('step') in ('library_search','library_submit') or event.name=='callback' and (
+            event.value.startswith('apix:library:') or re.fullmatch(r'apix:[a-f0-9]{16}:lib_[a-z_]+(?::[0-9]+)?',event.value)):
+            from .native_library import handle as library_handle
+            return library_handle(self,s,user,event,d)
         if event.name=='callback':
             target=re.fullmatch(r'apix:works:(older|newer):([1-9][0-9]{0,9})',event.value)
             if target and int(target[2])<2**31:return d,self._works(s,user,target[1],int(target[2]))
+            target=re.fullmatch(r'apix:ownrecipe:([1-9][0-9]{0,9})',event.value)
+            if target and int(target[1])<2**31:
+                from .native_own_recipe import prepare
+                return prepare(self,s,user,d,int(target[1]))
             target=re.fullmatch(r'apix:libraryuse:([1-9][0-9]{0,9})',event.value)
             if target and int(target[1])<2**31:return self._library_use(s,user,d,int(target[1]))
         if d.get('preview') and self.native_paid_enabled and (d.get('photo_editor') or d.get('video_editor')):

@@ -150,6 +150,7 @@ class NativeContent:
         return [[button(LIBRARY[k],f'apix:content:library:{k}:all:0') for k in ('popular','top')],
                 [button(LIBRARY['catalog'],'apix:content:library:catalog:all:0')],
                 [button('📁 Разделы','apix:content:collections:0')],
+                [button('🔎 Поиск','apix:library:search'),button('➕ Добавить свой в чате','apix:library:submit')],
                 [app_button(self.username,'➕ Добавить свой в приложении','library')],
                 [button(LIBRARY['mine'],'apix:content:library:mine:all:0')]]
     def library_home(self):

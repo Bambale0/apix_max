@@ -64,11 +64,12 @@ def remove(bot,s,user,d,kind=None,keep=0):
     rows=bot._refs(s,user,d)
     selected=[r for r in rows if kind is None or r.kind==kind]
     for row in selected[keep:]:
+        borrowed=row.source.get('borrowed_owned_reference') is True
         row.status='cancelled';row.source={};row.claim_token=None
         # These media IDs are never admitted to a generation. The explicit
         # removal cancels the draft reference and releases private test storage.
         mid=row.media_id;row.media_id=None
-        if mid:
+        if mid and not borrowed:
             obj=s.scalar(select(MediaObject).where(MediaObject.id==mid,MediaObject.user_id==user.id,MediaObject.purpose=='reference'))
             if obj:s.delete(obj)
     s.flush()

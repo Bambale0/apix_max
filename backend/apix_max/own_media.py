@@ -38,17 +38,18 @@ class OwnMedia:
             if prior is None or prior.user_id!=user_id or prior.purpose!='reference' or prior.sha256!=source.sha256 or prior.data!=source.data or prior.kind!=source.kind or prior.content_type!=source.content_type:raise MediaError('Файл недоступен')
             return self.media.metadata(prior)
     def recipe(self,user_id,job_id):
-        with self.store.transaction() as s:
-            row=self._job(s,user_id,job_id)
-            # An inherited prompt is NOT the viewer's own prompt, even if the
-            # repeat's rendered result belongs to them. Never expose it.
-            if is_service_recipe(row) or row.repeat_source_id is not None or row.trend_source_id is not None or row.kind not in ('image','video'):raise GenerationMissing('Рецепт недоступен')
-            fields=set(GenerationInput.model_fields)-{'conversation'}
-            try:value=GenerationInput.model_validate({k:v for k,v in row.payload.items() if k in fields})
-            except (ValidationError,AttributeError) as exc:raise GenerationMissing('Рецепт недоступен') from exc
-            if value.model!=row.model_key:raise GenerationMissing('Рецепт недоступен')
-            ids=value.reference_ids
-            kinds=dict(s.execute(select(MediaObject.id,MediaObject.kind).where(MediaObject.id.in_(ids),MediaObject.user_id==user_id,MediaObject.purpose=='reference')).all()) if ids else {}
-            if any(kinds.get(i) not in ('image','video','audio') for i in ids):raise GenerationMissing('Исходные материалы недоступны')
-            return {'job_id':row.id,'kind':row.kind,**value.model_dump(exclude={'conversation','reference_ids'}),
-                'references':[{'url':'/api/v1/media/'+i,'kind':kinds[i]} for i in ids]}
+        with self.store.transaction() as s:return self.recipe_in(s,user_id,job_id)
+    def recipe_in(self,s,user_id,job_id):
+        row=self._job(s,user_id,job_id)
+        # An inherited prompt is NOT the viewer's own prompt, even if the
+        # repeat's rendered result belongs to them. Never expose it.
+        if is_service_recipe(row) or row.repeat_source_id is not None or row.trend_source_id is not None or row.kind not in ('image','video'):raise GenerationMissing('Рецепт недоступен')
+        fields=set(GenerationInput.model_fields)-{'conversation'}
+        try:value=GenerationInput.model_validate({k:v for k,v in row.payload.items() if k in fields})
+        except (ValidationError,AttributeError) as exc:raise GenerationMissing('Рецепт недоступен') from exc
+        if value.model!=row.model_key:raise GenerationMissing('Рецепт недоступен')
+        ids=value.reference_ids
+        kinds=dict(s.execute(select(MediaObject.id,MediaObject.kind).where(MediaObject.id.in_(ids),MediaObject.user_id==user_id,MediaObject.purpose=='reference')).all()) if ids else {}
+        if any(kinds.get(i) not in ('image','video','audio') for i in ids):raise GenerationMissing('Исходные материалы недоступны')
+        return {'job_id':row.id,'kind':row.kind,**value.model_dump(exclude={'conversation','reference_ids'}),
+            'references':[{'url':'/api/v1/media/'+i,'kind':kinds[i]} for i in ids]}

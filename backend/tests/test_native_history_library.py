@@ -103,4 +103,11 @@ def test_feed_offset_more_than_five_hundred(env):
             assert reply.status_code==200
             found.extend(row['id'] for row in reply.json())
         assert found==list(reversed(expected))
+        # Same bounded endpoint is scoped to the viewer's own publications.
+        own=[]
+        for offset in range(0,600,96):
+            reply=c.get(f'/api/v1/me/feed?limit=96&offset={offset}',headers=auth(1));assert reply.status_code==200
+            own.extend(row['id'] for row in reply.json())
+        assert own==list(reversed(expected))
+        assert c.get('/api/v1/me/feed?offset=0',headers=auth(2)).json()==[]
         assert c.get('/api/v1/feed?offset=-1',headers=auth(2)).status_code==422
