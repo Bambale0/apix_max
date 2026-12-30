@@ -156,3 +156,27 @@ def test_preprod_bank_requires_explicit_opt_in_and_verified_owner(env, monkeypat
     monkeypatch.setenv("MAX_PAYMENT_TBANK_ADMISSION_ENABLED","0")
     with TestClient(test_runtime.app()) as client:
         assert client.get("/api/v1/payment-methods",headers=auth(1)).json() == []
+
+
+def test_native_happywan_full_prompt_with_reference_caption_replay(env):
+    store,uid,c,ctx=env;bot=store,uid,c
+    Wallet(store).credit(uid,'synthetic',100000)
+    def press(page,label):return send(bot,callback(choose(page,label)))
+    page=press(send(bot,message('/video')),'HappyWan · Видео')
+    page=press(page,'Длинный промпт')
+    parts=['@Image 1 '+'a'*3991,'b'*3999+' ', '\n'+'c'*3999,'d'*4000,'е'*4000]
+    event=message(parts[0],attachments=[{'type':'image','payload':{'url':'https://i.oneme.ru/photo'}}])
+    page=send(bot,event)
+    assert 'Файлы приняты' in page['text'] and send(bot,event) is None
+    with httpx.Client(transport=httpx.MockTransport(lambda req:httpx.Response(200,headers={'Content-Type':'image/png'},content=PNG))) as client:
+        assert import_once(store,MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True),enabled=True)=='done'
+    for chunk in parts[1:]:page=send(bot,message(chunk))
+    quote=press(page,'Проверить цену')
+    assert 'Стоимость:' in quote['text'],quote['text']
+    confirm=callback(choose(quote,'Запустить'))
+    assert 'принята' in send(bot,confirm)['text'] and send(bot,confirm) is None
+    with store.transaction() as s:
+        row=s.scalar(select(GenerationJob))
+        assert row.payload['prompt']==''.join(parts) and len(row.payload['prompt'])==20000
+        assert s.get(MediaObject,row.payload['reference_ids'][0]).data==PNG
+        assert s.scalar(select(func.count()).select_from(GenerationJob))==1

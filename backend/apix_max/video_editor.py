@@ -198,16 +198,16 @@ def handle(bot,s,user,d,event):
         if not pair:return reject('Модель недоступна.')
         _,spec=pair
         state,notice,ok=queue(bot,s,user,d,event,limits(spec),spec.max_refs)
-        if not ok:return reject(notice)
+        if not ok:return changed(bot._rotate(state,step='video_edit'),notice)
         state,adjust=configure(bot,s,state,d['model'],requested_mode='reference',step='video_edit')
         return changed(state,notice+' '+adjust)
     if name in ('text','/prompt','attachment'):
         if step not in ('video_edit','video_review'):return reject('Вернитесь к задаче, чтобы изменить промпт.')
         if name=='attachment' and not value.strip():return reject('Тестовый режим: файл не загружен и не использован.')
         notice='Тестовый режим: файл не загружен; подпись сохранена как описание.' if name=='attachment' else ''
-        prompt=value.strip() if d.get('replace_prompt') else '\n'.join(filter(None,[d.get('prompt',''),value.strip()]))
-        if not prompt or len(prompt)>d['max_prompt']:return reject('Лимит промпта превышен или текст пуст. Предыдущий текст сохранён.')
-        return changed(bot._rotate(d,step='video_edit',prompt=prompt,replace_prompt=False,quote=None),notice)
+        from .prompt_compose import compose
+        state,error,ok=compose(d,event)
+        return changed(bot._rotate(state,step='video_edit'),notice if ok else error)
     if name=='/quote':action='video_check';args=[]
     else:
         parts=value.split(':')
@@ -276,9 +276,12 @@ def handle(bot,s,user,d,event):
         return changed(state,notice)
     if edit and not args:
         if action=='video_replace':return changed(bot._rotate(d,step='video_edit',replace_prompt=True))
-        if action=='video_clear':return changed(bot._rotate(d,step='video_edit',prompt='',replace_prompt=False,quote=None))
+        if action=='video_clear':return changed(bot._rotate(d,step='video_edit',prompt='',replace_prompt=False,prompt_overflow=False,quote=None))
         if action=='video_long' and spec.max_prompt>4000:return changed(bot._rotate(d,step='video_edit',long_prompt=not d.get('long_prompt',False)))
         if action=='video_check':
+            if d.get('prompt_overflow'):
+                from .prompt_compose import OVERFLOW
+                return reject(OVERFLOW)
             if not d.get('prompt','').strip():return reject('Введите описание.')
             if mode=='reference' and not slots_total(slots):return reject('Пришлите вложение в чат.' if bot.preview_reference_hosts else 'Добавьте тестовый слот. Файлы не загружаются.')
             if bot.preview_reference_hosts and d.get('ref_ready',0)!=slots_total(slots):return reject('Дождитесь загрузки всех файлов или удалите непринятые.')

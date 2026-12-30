@@ -38,8 +38,9 @@ def queue(bot,s,user,d,event,caps,max_refs):
         pending=s.scalar(select(func.count(BotMediaImport.id)).where(BotMediaImport.status.in_(('pending','fetching')))) or 0
         if used+(pending+len(sources))*MAX_MEDIA_BYTES>512*1024*1024:
             raise ValueError('Тестовое хранилище заполнено')
-        prompt=event.value.strip() if d.get('replace_prompt') and event.value.strip() else '\n'.join(filter(None,[d.get('prompt',''),event.value.strip()]))
-        if len(prompt)>d['max_prompt']:raise ValueError('Лимит промпта превышен')
+        from .prompt_compose import compose
+        state,notice,ok=compose(d,event)
+        if not ok:return state,notice,False
     except ValueError as exc:
         # Never include the raw URL, token or filename in replies.
         notice=str(exc)
@@ -50,7 +51,7 @@ def queue(bot,s,user,d,event,caps,max_refs):
         s.add(BotMediaImport(user_id=user.id,draft_id=d['draft_id'],ordinal=ordinal+i,kind=src['kind'],
             source=src,status='pending',attempts=0,created_at=datetime.now(timezone.utc)))
     s.flush()
-    return refresh(bot,s,user,{**d,'prompt':prompt,'replace_prompt':False,'quote':None}), 'Файлы приняты в очередь. Проверьте статус загрузки. Генерация не запущена.',True
+    return refresh(bot,s,user,{**state,'quote':None}), 'Файлы приняты в очередь. Проверьте статус загрузки. Генерация не запущена.',True
 
 def remove(bot,s,user,d,kind=None,keep=0):
     rows=bot._refs(s,user,d)
