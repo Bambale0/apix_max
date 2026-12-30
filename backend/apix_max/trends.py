@@ -167,9 +167,12 @@ class TrendService:
             return self._public(s,row)
     def plan(self,trend_id):
         with self.store.transaction() as s:
-            row=self._source(s,trend_id)
-            return {'recipe_key':row.public_key,'model':row.model_key,'kind':row.kind,'reference_count':len(row.reference_slots),
-                'reference_slots':row.reference_slots,**{k:row.recipe.get(k) for k in ('count','mode','duration','aspect_ratio','quality','resolution')}}
+            return self.plan_in(s,trend_id)
+
+    def plan_in(self,s,trend_id):
+        row=self._source(s,trend_id)
+        return {'recipe_key':row.public_key,'model':row.model_key,'kind':row.kind,'reference_count':len(row.reference_slots),
+            'reference_slots':row.reference_slots,**{k:row.recipe.get(k) for k in ('count','mode','duration','aspect_ratio','quality','resolution')}}
     def _params(self,s,actor,row,data):
         if len(data.reference_ids)!=len(row.reference_slots):raise GenerationError('Добавьте все свои референсы в исходном порядке')
         for ref in data.reference_ids:
@@ -178,19 +181,25 @@ class TrendService:
         return GenerationInput.model_validate({**row.recipe,'reference_ids':data.reference_ids})
     def quote(self,actor,trend_id,data:RepeatInput):
         with self.store.transaction() as s:
-            row=self._source(s,trend_id,data.recipe_key)
-            params=self._params(s,actor,row,data)
-            return self.generation._quote_in(s,actor,row.kind,params)
+            return self.quote_in(s,actor,trend_id,data)
+
+    def quote_in(self,s,actor,trend_id,data:RepeatInput):
+        row=self._source(s,trend_id,data.recipe_key)
+        params=self._params(s,actor,row,data)
+        return self.generation._quote_in(s,actor,row.kind,params)
     def submit(self,actor,trend_id,data:RepeatSubmit):
+        with self.store.transaction() as s:
+            return self.submit_in(s,actor,trend_id,data)
+
+    def submit_in(self,s,actor,trend_id,data:RepeatSubmit):
         validate_key(data.request_key)
         fingerprint=hashlib.sha256(json.dumps({'trend_source':trend_id,**data.model_dump(exclude={'request_key'})},sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()).hexdigest()
-        with self.store.transaction() as s:
-            prior=self.generation.prior_in(s,actor,data.request_key,fingerprint)
-            if prior is not None:return self.generation._view(prior)
-            row=self._source(s,trend_id,data.recipe_key,lock=True)
-            params=self._params(s,actor,row,data)
-            submit=SubmitInput(**params.model_dump(),request_key=data.request_key,quote_revision=data.quote_revision,quoted_minor=data.quoted_minor)
-            return self.generation.admit_in(s,actor,row.kind,submit,params.model_dump(mode='json'),fingerprint,attribution={'trend_source_id':row.id,'root_author_id':row.owner_id})
+        prior=self.generation.prior_in(s,actor,data.request_key,fingerprint)
+        if prior is not None:return self.generation._view(prior)
+        row=self._source(s,trend_id,data.recipe_key,lock=True)
+        params=self._params(s,actor,row,data)
+        submit=SubmitInput(**params.model_dump(),request_key=data.request_key,quote_revision=data.quote_revision,quoted_minor=data.quoted_minor)
+        return self.generation.admit_in(s,actor,row.kind,submit,params.model_dump(mode='json'),fingerprint,attribution={'trend_source_id':row.id,'root_author_id':row.owner_id})
     def cover(self,key):
         self._require()
         with self.store.transaction() as s:

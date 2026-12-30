@@ -143,6 +143,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     if library.enabled:bot_admin_roles=bot_admin_roles+(PromptModerator,)
     admin_panel=NativeAdmin(store,settings.bot_username,manual_credit,operations,finance,user_admin,catalog=catalog,library=library)
     bot_flow=BotFlow(store,generations,settings.bot_username,media_enabled=bot_media_enabled and bot_flows_enabled,delivery_enabled=bot_delivery_enabled and bot_flows_enabled,payments=payments,referrals=referrals,cashouts=cashouts,admin_roles=bot_admin_roles,model_preview_enabled=test_model_preview_enabled,content=content,preview_reference_hosts=preview_reference_hosts,native_paid_enabled=bool(preprod_context),admin_panel=admin_panel)
+    from .native_repeat import NativeRepeat
+    bot_flow.native_repeat=NativeRepeat(repeats,trends)
     if test_model_preview_enabled:
         from .model_preview import media_preview_shapes
         preview_profiles = media_preview_shapes(bot_flow.previews)
@@ -534,6 +536,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     @app.post("/api/v1/feed/{job_id}/like")
     def like_feed(job_id:int,user:User=Depends(current_user)):
         return feed_call(feed.like,user.id,job_id)
+
+    @app.get("/api/v1/feed/{job_id}/link")
+    def feed_link(job_id:int,user:User=Depends(current_user)):
+        feed_call(feed.item,user.id,job_id)
+        return {"link":f"https://max.ru/{settings.bot_username}?start=feedview_{job_id}"}
 
     @app.get("/api/v1/feed/{job_id}/repeat-plan")
     def repeat_plan(job_id:int,_user:User=Depends(current_user)):

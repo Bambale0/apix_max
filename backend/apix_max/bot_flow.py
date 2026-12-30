@@ -270,6 +270,7 @@ class BotFlow:
         if d.get('video_editor') and (step not in ('confirm','prompt') or d.get('preview')):
             from .video_editor import render
             return render(self,None,d,credits,notice)
+        if step=='repeat':return self.native_repeat.render(self,d,credits,notice)
         if step=='pinterest':return self._render_pinterest(d,notice)
         if step=='cashout':return self._cash_view(d,credits,notice)
         if step=='payment':return body(prefix+'Пополнение: откройте актуальный счёт кнопкой.',[[button('Баланс','apix:menu:balance')],[self._control(d,'pay_exit','Назад')]],self.username)
@@ -683,6 +684,17 @@ class BotFlow:
         return d,self._cash_view(d,user.credits_minor,'Кнопка устарела.')
 
     def handle(self,s,user,event,d,content_context=None):
+        repeat=getattr(self,'native_repeat',None)
+        if repeat and self.content and event.name=='/start':
+            target=event.identity.start_param
+            if target:
+                card=self.content.start_link(s,user,target)
+                if card is not None:return d,card
+        if repeat and event.name=='callback':
+            parts=event.value.split(':')
+            if len(parts)==4 and parts[:2]==['apix','repeat'] and parts[2] in ('feed','trend') and parts[3].isascii() and parts[3].isdigit() and len(parts[3])<=10:
+                return repeat.start(self,s,user,d,parts[2],int(parts[3]))
+        if repeat and d.get('step')=='repeat':return repeat.handle(self,s,user,d,event)
         if d.get('preview') and self.native_paid_enabled and (d.get('photo_editor') or d.get('video_editor')):
             from .preview_reference import refresh
             d=refresh(self,s,user,{**d,'preview':False})

@@ -16,7 +16,7 @@ from .generation import GenerationDisabled
 from .library import LibraryError
 from .private_recipe import is_service_recipe
 from .card_preview import attach_marker
-from .db import LibraryPrompt,FeedPublication,GenerationJob,CatalogModel
+from .db import LibraryPrompt,FeedPublication,GenerationJob,CatalogModel,CuratedTrend
 from sqlalchemy import select
 
 OFF_MAX=9999
@@ -90,6 +90,7 @@ class NativeContent:
             if re.fullmatch(r'[a-f0-9-]{36}',public_key):
                 actions.append([button('🗑 Убрать из ленты',f"apix:content:remove:{item['id']}:{public_key}")])
         if item['repeat_available']:
+            actions.append([button('Повторить в чате',f"apix:repeat:feed:{item['id']}")])
             actions.append([hint(self.username,'💫 Повторить','remix',item['id'])])
         else:text+='\nПовтор пока недоступен.'
         payload=body(text,self._feed_filters()+nav(f'apix:content:feed:{source}',offset,offset>0,len(rows)>1)+actions+([[button('📚 Библиотека промптов','apix:menu:library')]] if self.library.enabled else [])+self._base('feed'),self.username,append_app=False)
@@ -112,16 +113,38 @@ class NativeContent:
         back=[[button('← Категории',f'apix:content:trends:{category_offset}')]]
         if not found['items']:return body('В этой категории пока нет шаблонов.',back+self._base('trends'),self.username,append_app=False)
         item=found['items'][0]
-        text=f"🔥 Тренды · {index+1}\n📁 {found['category']['title']}\n\n{item['title']}\n{item['description']}\n\n{'🎬 Видео' if item['kind']=='video' else '🖼 Фото'}\n🧠 {self._model_label(s,item['model'])}\n🔥 Повторов: {item['uses_count']}\nРеференсов: {item['reference_count']}"
-        rows=nav(f'apix:content:folder:{key}:{category_offset}',index,index>0,found['has_more'])
+        return self._trend_detail(s,user,item,index,found['category']['title'],nav(f'apix:content:folder:{key}:{category_offset}',index,index>0,found['has_more']),back)
+
+    def _trend_detail(self,s,user,item,index,category_title,rows,back):
+        text=f"🔥 Тренды · {index+1}\n📁 {category_title}\n\n{item['title']}\n{item['description']}\n\n{'🎬 Видео' if item['kind']=='video' else '🖼 Фото'}\n🧠 {self._model_label(s,item['model'])}\n🔥 Повторов: {item['uses_count']}\nРеференсов: {item['reference_count']}"
         rows.append([hint(self.username,'Открыть тренд','trendview',item['id'])])
+        rows.append([button('📤 Поделиться',f"apix:content:trendshare:{item['id']}")])
         if self.trends.generation.enabled:
+            rows.append([button('Повторить в чате',f"apix:repeat:trend:{item['id']}")])
             rows.append([hint(self.username,'🔥 Повторить шаблон','trend',item['id'])])
         else:text+='\nЗапуск пока недоступен.'
         payload=body(text,rows+back+self._base('trends'),self.username,append_app=False)
         match=re.fullmatch(r'/api/v1/trend-cover/([a-f0-9-]{36})',item.get('preview_url') or '')
         if self.previews_enabled and match:return attach_marker(self.trends.store,s,user.id,payload,'trend',match[1])
         return payload
+
+    def start_link(self,s,user,target):
+        match=re.fullmatch(r'(feedview|trendview|remix|trend|prompt)_([1-9][0-9]{0,9})',target)
+        if not match:return None
+        kind,ident=match[1],int(match[2])
+        try:
+            if ident>=2**31:raise ValueError()
+            if kind in ('feedview','remix'):
+                return self.feed_page(s,user,'recent',0,exact=self.feed.item_in(s,user.id,ident))
+            if kind in ('trendview','trend'):
+                self.trends._require()
+                row=s.scalar(self.trends._visible(s).where(CuratedTrend.id==ident))
+                if row is None:raise TrendMissing('Тренд недоступен')
+                item=self.trends._public(s,row)
+                return self._trend_detail(s,user,item,0,item['category_title'],[],[[button('← Категории','apix:content:trends:0')]])
+            return self.prompt_card(s,user,ident)
+        except (ValueError,FeedError,TrendMissing,GenerationDisabled,LibraryError):
+            return body('Раздел или работа больше недоступны. Откройте актуальное меню.',[[home_button()]],self.username,append_app=False)
 
     def library_filters(self):
         return [[button(LIBRARY[k],f'apix:content:library:{k}:all:0') for k in ('popular','top')],
@@ -257,7 +280,7 @@ class NativeContent:
             if action=='share' and len(parts)==6:
                 ident=bounded(parts[3],2**31-1);source=parts[4];offset=bounded(parts[5])
                 item=self.feed.item_in(s,user.id,ident)
-                return self.feed_page(s,user,source,offset,exact=item,notice=f"Ссылка на работу:\nhttps://max.ru/{self.username}?startapp=feedview_{ident}")
+                return self.feed_page(s,user,source,offset,exact=item,notice=f"Ссылка на работу в чате:\nhttps://max.ru/{self.username}?start=feedview_{ident}\nВ приложении:\nhttps://max.ru/{self.username}?startapp=feedview_{ident}")
             if action in ('remove','removeconfirm') and len(parts)==(6 if action.endswith('confirm') else 5):
                 ident=bounded(parts[3],2**31-1);key=parts[4]
                 if not re.fullmatch(r'[a-f0-9-]{36}',key):raise ValueError('Некорректная публикация')
@@ -269,10 +292,15 @@ class NativeContent:
                 self._confirm(context,action,ident,parts[5],key)
                 with s.begin_nested():self.feed.remove_in(s,user.id,ident,public_key=key)
                 return self.feed_page(s,user,'mine',0,notice='Работа убрана из ленты.')
+            if action=='trendshare' and len(parts)==4:
+                ident=bounded(parts[3],2**31-1);self.trends._require()
+                row=s.scalar(self.trends._visible(s).where(CuratedTrend.id==ident))
+                if row is None:raise TrendMissing('Тренд недоступен')
+                return body(f"Ссылка на тренд в чате:\nhttps://max.ru/{self.username}?start=trendview_{ident}\nВ приложении:\nhttps://max.ru/{self.username}?startapp=trendview_{ident}",[[button('← Тренды','apix:menu:trends')]]+self._base('trends'),self.username,append_app=False)
             if action=='promptshare' and len(parts)==4:
                 ident=bounded(parts[3],2**31-1);item=self.library.detail_in(s,user.id,ident)
                 if item['status']!='approved':raise ValueError('Промпт не опубликован')
-                return body(f"📤 Поделиться промптом:\nhttps://max.ru/{self.username}?startapp=prompt_{ident}",
+                return body(f"📤 Поделиться промптом:\nhttps://max.ru/{self.username}?start=prompt_{ident}\nВ приложении:\nhttps://max.ru/{self.username}?startapp=prompt_{ident}",
                     [[button('← Назад',f'apix:content:prompt:{ident}')]]+self._base('library'),self.username,append_app=False)
             if action in ('promptremove','promptremoveconfirm') and len(parts)==(6 if action.endswith('confirm') else 5):
                 ident=bounded(parts[3],2**31-1);key=parts[4]
