@@ -489,8 +489,8 @@ export class MiniAppApi {
     };
   }
 
-  getFeed(source: "recent" | "top_day" | "top", limit = FEED_PAGE_SIZE, signal?: AbortSignal): Promise<FeedItem[]> {
-    return this.request<unknown>(`/feed?source=${source}&limit=${limit}`, {}, signal).then((value) => asArray<FeedItem>(value));
+  getFeed(source: "recent" | "top_day" | "top", limit = FEED_PAGE_SIZE, signal?: AbortSignal, offset = 0): Promise<FeedItem[]> {
+    return this.request<unknown>(`/feed?source=${source}&limit=${limit}${offset ? `&offset=${offset}` : ""}`, {}, signal).then((value) => asArray<FeedItem>(value));
   }
 
   likeFeed(id: number): Promise<{ likes_count?: number }> {

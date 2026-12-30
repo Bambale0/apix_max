@@ -202,10 +202,11 @@ class NativeContent:
             prompt=item['prompt_text'];text+=prompt[:500]+('\n… Полный текст в приложении.' if len(prompt)>500 else '')
             if item.get('reject_reason'):text+='\nПричина отказа: '+item['reject_reason']
         else:
-            text+='Текст промпта можно подготовить к использованию в приложении.'
+            text+='Текст промпта можно подготовить в чате или приложении.'
         if item['tags']:text+='\n'+' '.join('#'+tag for tag in item['tags'])
         rows=[[hint(self.username,'Открыть промпт','prompt',item['id'])]]
         if item['status']=='approved':
+            rows.append([button('Использовать в чате',f"apix:libraryuse:{item['id']}")])
             rows.append([button('❤️ Нравится',f"apix:content:promptlike:{item['id']}"),button('📤 Поделиться',f"apix:content:promptshare:{item['id']}")])
             if mine:
                 key=s.scalar(select(LibraryPrompt.public_key).where(LibraryPrompt.id==prompt_id))

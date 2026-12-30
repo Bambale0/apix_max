@@ -110,9 +110,9 @@ class FeedService:
                     (GenerationJob.root_source_id==job.id if job.root_source_id is None else GenerationJob.repeat_source_id==job.id))),
                 'aspect_ratio':job.payload.get('aspect_ratio'), 'author':author.first_name or 'Автор'}
 
-    def list(self, viewer, source='recent', limit=96, *, mine=False):
+    def list(self, viewer, source='recent', limit=96, *, mine=False, offset=0):
         with self.store.transaction() as s:
-            return self.list_in(s,viewer,source,limit,mine=mine)
+            return self.list_in(s,viewer,source,limit,mine=mine,offset=offset)
 
     def list_in(self,s,viewer,source='recent',limit=96,*,mine=False,offset=0):
         if not self.enabled:return []

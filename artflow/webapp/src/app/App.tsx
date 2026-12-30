@@ -285,6 +285,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const [feedHasMore, setFeedHasMore] = useState(true);
   const [feedLoading, setFeedLoading] = useState(false);
   const [feedLoadingMore, setFeedLoadingMore] = useState(false);
+  const feedPageRequest = useRef<AbortController | null>(null);
   const [trendsFilter, setTrendsFilter] = useState<"all" | "image" | "video">("all");
   const [trendsLoading, setTrendsLoading] = useState(false);
   const [preparingTrendId, setPreparingTrendId] = useState<number | null>(null);
@@ -605,6 +606,11 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       client.enableNativeMedia([...bootstrap.imageModels,...bootstrap.videoModels]);
       setApi(client);
       setData(bootstrap);
+      feedPageRequest.current?.abort();
+      feedPageRequest.current = null;
+      setFeedSource("recent");
+      setFeedLoading(false);
+      setFeedLoadingMore(false);
       setFeedLimit(FEED_PAGE_SIZE);
       setFeedHasMore(bootstrap.feed.length >= FEED_PAGE_SIZE);
       let savedPreview: string | null = null;
@@ -1090,34 +1096,49 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     }
   }, [api, refreshCore, taskBusy]);
 
-  const loadFeed = useCallback(async (source = feedSource, limit = FEED_PAGE_SIZE) => {
-    if (!api || feedLoading) return;
+  const loadFeed = useCallback(async (source = feedSource) => {
+    const owner = latestActor.current;
+    if (!api || owner === null) return;
+    // A changed sort or refresh invalidates any earlier page; no cross-user merge.
+    feedPageRequest.current?.abort();
+    const controller = new AbortController();
+    feedPageRequest.current = controller;
     setFeedLoading(true);
+    setFeedLoadingMore(false);
+    setFeedHasMore(false);
+    const currentRequest = () => feedPageRequest.current === controller && !controller.signal.aborted && latestActor.current === owner;
     try {
-      const feed = await api.getFeed(source, limit);
-      setData((current) => current ? { ...current, feed } : current);
-      setFeedLimit(limit);
-      setFeedHasMore(feed.length >= limit);
+      const feed = await api.getFeed(source, FEED_PAGE_SIZE, controller.signal);
+      if (!currentRequest()) return;
+      setData((current) => current?.user.id === owner ? { ...current, feed } : current);
+      setFeedLimit(feed.length);
+      setFeedHasMore(feed.length === FEED_PAGE_SIZE);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Не удалось обновить ленту");
+      if (currentRequest()) toast.error(error instanceof Error ? error.message : "Не удалось обновить ленту");
     } finally {
-      setFeedLoading(false);
+      if (feedPageRequest.current === controller) { feedPageRequest.current = null; setFeedLoading(false); }
     }
-  }, [api, feedLoading, feedSource]);
+  }, [api, feedSource]);
 
   const loadMoreFeed = useCallback(async () => {
-    if (!api || feedLoading || feedLoadingMore || !feedHasMore) return;
-    const nextLimit = feedLimit + FEED_PAGE_SIZE;
+    const owner = latestActor.current;
+    if (!api || owner === null || feedPageRequest.current || feedLoading || feedLoadingMore || !feedHasMore || feedLimit > 100_000) return;
+    const controller = new AbortController();
+    feedPageRequest.current = controller;
     setFeedLoadingMore(true);
+    const currentRequest = () => feedPageRequest.current === controller && !controller.signal.aborted && latestActor.current === owner;
     try {
-      const feed = await api.getFeed(feedSource, nextLimit);
-      setData((current) => current ? { ...current, feed: mergeFeedPage(current.feed, feed) } : current);
-      setFeedLimit(nextLimit);
-      setFeedHasMore(feed.length >= nextLimit);
+      // Fixed-size pages: API caps each response at 500, not the total history.
+      const feed = await api.getFeed(feedSource, FEED_PAGE_SIZE, controller.signal, feedLimit);
+      if (!currentRequest()) return;
+      const nextOffset = feedLimit + feed.length;
+      setData((current) => current?.user.id === owner ? { ...current, feed: mergeFeedPage(current.feed, feed) } : current);
+      setFeedLimit(nextOffset);
+      setFeedHasMore(feed.length === FEED_PAGE_SIZE && nextOffset <= 100_000);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Не удалось подгрузить ленту");
+      if (currentRequest()) toast.error(error instanceof Error ? error.message : "Не удалось подгрузить ленту");
     } finally {
-      setFeedLoadingMore(false);
+      if (feedPageRequest.current === controller) { feedPageRequest.current = null; setFeedLoadingMore(false); }
     }
   }, [api, feedHasMore, feedLimit, feedLoading, feedLoadingMore, feedSource]);
 
@@ -1437,9 +1458,9 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
           onSourceChange={(source) => {
             setFeedSource(source);
             setFeedHasMore(true);
-            void loadFeed(source, FEED_PAGE_SIZE);
+            void loadFeed(source);
           }}
-          onRefresh={() => void loadFeed(feedSource, Math.max(feedLimit, FEED_PAGE_SIZE))}
+          onRefresh={() => void loadFeed(feedSource)}
           onLoadMore={() => void loadMoreFeed()}
           onLike={(item) => void likeFeed(item)}
           onRemix={(item, sourceMediaUrl) => void remixFeed(item, sourceMediaUrl)}
