@@ -21,7 +21,8 @@ def route_registry():
     out={(key,route.version):route for key,route in candidate_routes().items()}
     for key,(_,_,route) in reviewed_image_candidates().items():out[key,route.version]=route
     for key,(_,_,route) in advanced_candidates().items():out[key,route.version]=route
-    _,happy=happywan_candidate();out['happywan',happy.version]=happy
+    for legacy in (True,False):
+        _,happy=happywan_candidate(legacy=legacy);out['happywan',happy.version]=happy
     # Text route shape is independent of budget. Real sponsored quota is on
     # the versioned model contract, not invented by this worker.
     for key,(_,_,_,_,route) in text_candidates(actor_limit=1,global_limit=1).items():out[key,route.version]=route

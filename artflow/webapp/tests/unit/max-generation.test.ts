@@ -66,13 +66,15 @@ test("repeat idempotency is distinct from direct generation and binds ordered sl
 test("native HappyWan uses ordered private typed material groups and exact measured quote",async()=>{
  const {nativeHappyWanInput,nativeHappyWanDefaults,nativeVideoDisplayQuote}=await import("../../src/lib/max-generation.ts");
  const model={key:"happywan",display_name:"HappyWan",credits:1,native_generation:true,native_omni:true,generate_audio_option:true,
-  modes:["text","image","video","audio"],aspect_ratios:["9:16"],resolution_options:["720p"],duration_options:[5],max_refs:5,
+  modes:["text","image","video","audio"],aspect_ratios:["9:16","adaptive","1:1","16:9","4:3","3:4","21:9"],resolution_options:["720p"],duration_options:[5],max_refs:5,
   reference_limits:{image:3,video:2,audio:2}};
  const d=nativeHappyWanDefaults(model);assert.equal(d.aspect_ratio,"9:16");
  const b="00000000-0000-4000-8000-000000000002",c="00000000-0000-4000-8000-000000000003";
  const options={...d,scenario:"reference",image_urls:["/api/v1/media/"+key,"/api/v1/media/"+key],video_urls:["/api/v1/media/"+b],audio_urls:["/api/v1/media/"+c],generate_audio:false};
  const result=nativeHappyWanInput(options,"@Image 2 @Video 1 @Audio 1",model,"https://app.example");
  assert.deepEqual(result,{model:"happywan",prompt:"@Image 2 @Video 1 @Audio 1",mode:"video",count:1,duration:5,aspect_ratio:"9:16",resolution:"720p",generate_audio:false,reference_ids:[key,key,b,c]});
+ for(const aspect_ratio of model.aspect_ratios)assert.equal(nativeHappyWanInput({...options,aspect_ratio},"test",model,"https://app.example").aspect_ratio,aspect_ratio);
+ assert.throws(()=>nativeHappyWanInput({...options,aspect_ratio:"2:1"},"test",model,"https://app.example"));
  const displayed=nativeVideoDisplayQuote(result,{...quote,billable_duration_us:7250000},model);
  assert.equal(displayed.billable_seconds,7.25);assert.equal(displayed.reference_seconds,2.25);
  assert.throws(()=>nativeVideoDisplayQuote(result,quote,model));
