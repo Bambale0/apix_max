@@ -289,3 +289,67 @@ def test_large_video_provider_result_and_native_delivery_without_second_generati
         assert drain_result_once(store,transport,enabled=True)=='idle'
     with store.transaction() as s:assert result_status(s,uid,jid)=='sent'
     assert delivered==['/uploads','/video','/messages']
+
+
+def test_large_original_8k_image_uses_native_file_fallback(tmp_path,env):
+    import base64,hashlib,struct,shutil
+    from datetime import datetime,timezone,timedelta
+    from apix_max.neironych import NeironychAdapter
+    from apix_max.media import MediaStore
+    from apix_max.max_results import MaxResultTransport,materialize_once,drain_result_once,result_status
+    if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):pytest.skip('ffmpeg required')
+    width,height=10880,6120
+    size=width*height;offset=14+40+1024
+    path=tmp_path/'8k.bmp'
+    with path.open('wb') as f:
+        f.write(struct.pack('<2sIHHI',b'BM',offset+size,0,0,offset))
+        f.write(struct.pack('<IiiHHIIiiII',40,width,height,1,8,0,size,0,0,256,256))
+        f.write(bytes(x for i in range(256) for x in (i,i,i,0)));f.truncate(offset+size)
+    expected=hashlib.sha256(path.read_bytes()).hexdigest()
+    store,uid,c,ctx=env;bot=store,uid,c
+    Wallet(store).credit(uid,'synthetic',100000)
+    def press(page,label):return send(bot,callback(choose(page,label)))
+    page=send(bot,message('/photo'))
+    labels=[b['text'] for row in page['attachments'][0]['payload']['buttons'] for b in row]
+    page=press(page,next(x for x in labels if 'Nano Banana 3' in x))
+    quote=press(send(bot,message('Нейтральное изображение')),'Проверить цену')
+    assert 'принята' in press(quote,'Запустить')['text']
+    with store.transaction() as s:
+        row=s.scalar(select(GenerationJob));jid=row.id;cost=row.cost_minor
+    submitted=[]
+    def provider(req):
+        submitted.append(req.method)
+        return httpx.Response(200,json={'data':[{'b64_json':base64.b64encode(path.read_bytes()).decode('ascii')}]})
+    cap=80*1024*1024
+    svc=GenerationService(store,enabled=True,route_scope=ctx.runtime.scope,owner_scope=uid,image_result_max_bytes=cap)
+    with httpx.Client(transport=httpx.MockTransport(provider)) as client:
+        value=NeironychAdapter(client,'synthetic',dict(ctx.runtime.routes),MediaStore(store),enabled=True,image_result_max_bytes=cap,stream_image_results=True)
+        assert svc.run_once(value)
+        assert not svc.run_once(value)
+    with store.transaction() as s:
+        row=s.get(GenerationJob,jid);assert row.status=='done'
+        obj=s.get(MediaObject,row.result['media_ids'][0]);assert obj.size_bytes==path.stat().st_size and obj.sha256==expected and obj.filename.endswith('.bmp')
+    assert submitted==['POST'] and Wallet(store).balance(uid)==100000-cost
+    assert materialize_once(store,enabled=True)=='materialized'
+    delivered=[]
+    def max_api(req):
+        delivered.append(req.url.path)
+        if req.url.path=='/uploads':
+            assert req.url.params['type']=='file'
+            return httpx.Response(200,json={'url':'https://upload.example.invalid/file'})
+        if req.url.host=='upload.example.invalid':
+            assert 'Authorization' not in req.headers and path.read_bytes() in req.content and b'.bmp"' in req.content
+            return httpx.Response(200,json={'fileId':1,'token':'image-as-file-token'})
+        assert req.url.path=='/messages' and req.url.params['user_id']=='1'
+        assert __import__('json').loads(req.content)['attachments']==[{'type':'file','payload':{'token':'image-as-file-token'}}]
+        return httpx.Response(200,json={'message':{'body':{'mid':'sent-result'},'recipient':{'user_id':1,'chat_type':'dialog'}}})
+    with httpx.Client(transport=httpx.MockTransport(max_api)) as client:
+        transport=MaxResultTransport(client,'synthetic',upload_hosts={'file':['upload.example.invalid']},enabled=True,image_result_max_bytes=cap)
+        assert drain_result_once(store,transport,enabled=True)=='ready'
+        assert drain_result_once(store,transport,enabled=True,now=datetime.now(timezone.utc)+timedelta(seconds=10))=='sent'
+        assert drain_result_once(store,transport,enabled=True)=='idle'
+    with store.transaction() as s:assert result_status(s,uid,jid)=='sent'
+    assert delivered==['/uploads','/file','/messages']
+    response=c.get(f'/api/web/generations/{jid}/download',headers=auth(1))
+    assert response.status_code==200 and hashlib.sha256(response.content).hexdigest()==expected
+    assert c.get(f'/api/web/generations/{jid}/download',headers=auth(2)).status_code==403

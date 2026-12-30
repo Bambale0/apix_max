@@ -21,7 +21,15 @@ MAX_MEDIA_BYTES = 20 * 1024 * 1024
 MAX_VIDEO_REFERENCE_BYTES = 96 * 1024 * 1024
 IO_CHUNK = 64 * 1024
 MAX_VIDEO_RESULT_BYTES = 200 * 1024 * 1024
+MAX_IMAGE_RESULT_BYTES = 96 * 1024 * 1024
 MEDIA_FREE_RESERVE = 512 * 1024 * 1024
+
+def native_image_result_limit(value=None):
+    if value is None:
+        value=int(os.environ.get('MAX_TEST_NATIVE_IMAGE_RESULT_MAX_BYTES',str(MAX_MEDIA_BYTES)))
+    if type(value) is not int or not MAX_MEDIA_BYTES<=value<=MAX_IMAGE_RESULT_BYTES:
+        raise ValueError('Native image result cap must be 20–96 MiB')
+    return value
 
 def native_video_result_limit(value=None):
     if value is None:
