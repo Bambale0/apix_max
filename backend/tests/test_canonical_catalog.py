@@ -179,3 +179,29 @@ def test_catalog_remote_cannot_expand_reviewed_byte_caps():
     for row in value["items"]:row["variants"][0]["max_prompt_bytes"]=65536
     snapshot=intersect(registry(value["items"]),REVIEWED+VIDEO_REVIEWED+SEEDANCE_REVIEWED)
     assert {v.local.canonical_model:v.max_prompt_bytes for v in snapshot.variants}=={"nano-banana-2":16000,"happywan":60000,"bytedance/seedance-2-5":40000}
+
+
+def extra_photo_registry():
+    from apix_max.canonical_catalog import EXTRA_PHOTO_REVIEWED
+    rows=[model()]
+    for spec in EXTRA_PHOTO_REVIEWED:
+        row=model();row.update(model_key=spec.canonical_model,provider_model=spec.provider_model,contract_revision=spec.contract_revision)
+        row["variants"][0].update(settings=spec.settings.wire(),max_prompt_bytes=20000 if spec.max_prompt_chars==5000 else 16000,max_prompt_chars=5000 if spec.max_prompt_chars==5000 else None)
+        rows.append(row)
+    return registry(rows)
+
+def test_extra_photo_exact_muse_and_seedream_basic_mapping():
+    from apix_max.canonical_catalog import EXTRA_PHOTO_REVIEWED
+    from apix_max.model_policy import NeironychOnly
+    value=extra_photo_registry();assert len(intersect(value).variants)==1
+    snapshot=intersect(value,REVIEWED+EXTRA_PHOTO_REVIEWED)
+    assert len(snapshot.variants)==3
+    for local in EXTRA_PHOTO_REVIEWED:
+        assert locally_verified(local) and local.canonical_only
+        assert (local.local_key,local.local_route_version) not in NeironychOnly().routes
+        v=next(x for x in snapshot.variants if x.local==local)
+        prompt="😀"*local.max_prompt_chars
+        assert snapshot.prepare(local.canonical_model,v.id,snapshot.revision,prompt).exact_quote_body()=={"model":local.canonical_model,"prompt":prompt,**local.settings.wire()}
+        with pytest.raises(CatalogError):snapshot.prepare(local.canonical_model,v.id,snapshot.revision,prompt+"😀")
+    value["items"][-1]["variants"][0]["settings"]["quality"]="1K"
+    assert {v.local.canonical_model for v in intersect(registry(value["items"]),REVIEWED+EXTRA_PHOTO_REVIEWED).variants}=={"nano-banana-2","muse-image-2"}
