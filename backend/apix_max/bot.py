@@ -52,8 +52,9 @@ def parse_command(data: dict, *, native=False) -> Command | None:
             command = command_text.strip().split(maxsplit=1)[0].lower() if command_text.strip() else ""
             if command not in {"/start", "/menu", "/help", "/balance"}:
                 if not native:return None
-                if command.startswith("/") and command not in {"/photo","/video","/assistant","/analysis","/models","/works","/status","/cancel","/resume","/quote","/prompt","/topup","/referrals","/withdraw","/exchange","/feed","/trends","/library","/pinterest","/settings","/admin","/adminprice"}:return None
+                if command.startswith("/") and command not in {"/photo","/video","/assistant","/analysis","/models","/works","/status","/cancel","/resume","/quote","/prompt","/topup","/referrals","/withdraw","/exchange","/feed","/trends","/library","/prompts","/pinterest","/settings","/admin","/adminprice"}:return None
                 if not command.startswith("/"):command="text"
+            if native and command=="/prompts":command="/library"
             raw_text=command_text if command=="text" else None
             value=command_text.strip() if command=="text" else command_text.strip().partition(" ")[2].strip()
             if native and command=="/start" and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",value):start_param=value
