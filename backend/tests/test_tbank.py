@@ -142,3 +142,39 @@ def test_separate_runtime_release_gates():
     with httpx.Client(transport=httpx.MockTransport(lambda req:pytest.fail("wrong terminal must not call bank"))) as client:
         adapter=TbankAdapter(client,terminal_key="other",password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts=HOSTS,enabled=True)
         assert not adapter.enabled and adapter.read("123456789") is None
+
+
+def test_exact_signed_check_order_335_releases_only_after_grace(env):
+    from datetime import datetime,timedelta,timezone
+    import json
+    from apix_max.db import TbankCallbackNotice
+    store,hub,bank,uid,_,req=env;id=hub.submit(uid,req)["id"];calls=[]
+    expected={"Success":False,"ErrorCode":"335","Message":f"OrderId {id.replace('-','')} не найден для TerminalKey {TERMINAL}"}
+    response=expected
+    def handler(request):
+        calls.append(request.url.path);body=json.loads(request.content)
+        assert body["Token"]==make_token(body,PASSWORD) and body["TerminalKey"]==TERMINAL
+        assert body["OrderId"]==id.replace("-","")
+        if request.url.path=="/v2/Init":return httpx.Response(503)
+        if response is None:return httpx.Response(503)
+        return httpx.Response(200,json=response)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        adapter=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts=HOSTS,enabled=True)
+        assert bank.create_once(adapter)=="unknown_create"
+        due(store,id);assert bank.reconcile_once(adapter)=="unknown_create"
+        with store.transaction() as s:s.get(PaymentInvoice,id).created_at=datetime.now(timezone.utc)-timedelta(minutes=3)
+        for ambiguous in (None,{"Success":False,"ErrorCode":"335"}, {**expected,"Message":"wrong order"},
+            {**expected,"TerminalKey":"different"}, {**expected,"ErrorCode":"204"}, {**expected,"PaymentId":"123456789"},
+            {**expected,"Payments":[{"PaymentId":"123456789"}]}):
+            response=ambiguous;due(store,id);assert bank.reconcile_once(adapter)=="unknown_create"
+        # Authenticated notice prevents retirement irrespective of a later 335.
+        response=expected
+        with store.transaction() as s:s.add(TbankCallbackNotice(invoice_id=id,status="NEW",received_at=datetime.now(timezone.utc),evidence_digest="a"*64))
+        due(store,id);assert bank.reconcile_once(adapter)=="unknown_create"
+        with store.transaction() as s:s.delete(s.scalar(select(TbankCallbackNotice).where(TbankCallbackNotice.invoice_id==id)))
+        due(store,id);assert bank.reconcile_once(adapter)=="order_not_found"
+        assert bank.reconcile_once(adapter)=="idle" and bank.create_once(adapter)=="idle"
+    assert calls.count("/v2/Init")==1 and all(x in ("/v2/Init","/v2/CheckOrder") for x in calls)
+    assert hub.active(uid) is None and hub.get(uid,id)["status"]=="failed" and Wallet(store).balance(uid)==0
+    assert hub.submit(uid,req)["id"]==id
+    assert hub.submit(uid,req.model_copy(update={"request_key":"bank-two"}))["id"]!=id

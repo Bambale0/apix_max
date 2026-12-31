@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
-from .db import CreditPlan, PaymentBinding, PaymentInvoice, User
+from .db import CreditPlan, PaymentBinding, PaymentInvoice, TbankCallbackNotice, User
 from .wallet import Wallet, validate_key, validate_amount
 from .payment_runtime import checkout_url
 from . import tbank_contract as tb
@@ -18,6 +18,10 @@ from .referrals import ReferralService
 PROVIDER = "lava"
 TTL = timedelta(minutes=30)
 POLL = timedelta(seconds=15)
+# Wait well beyond the 10s Init network timeout and 1m create claim,
+# and never retire a row still in 'creating'. Only a signed exact absence
+# result with no accepted payment evidence can clear the active slot.
+TBANK_ORDER_ABSENCE_GRACE = timedelta(minutes=2)
 
 
 class PaymentError(ValueError):
@@ -255,6 +259,29 @@ class PaymentService:
         # Reads may safely retry; successful receipts only are applied.
         if not row.external_id:
             candidate=adapter.recover(row)
+            if self.provider==tb.TBANK and isinstance(candidate,tb.OrderNotFound):
+                if row.status!="unknown_create" or utc(row.created_at)>stamp-TBANK_ORDER_ABSENCE_GRACE:
+                    return "unknown_create"
+                with self.store.transaction() as s:
+                    current=s.scalar(select(PaymentInvoice).where(PaymentInvoice.id==row.id).with_for_update())
+                    if (not current or not current.active or current.status!="unknown_create"
+                            or current.external_id is not None or current.checkout_url is not None
+                            or current.provider!=tb.TBANK or current.merchant_ref!=self.merchant_ref
+                            or not tb.context_valid(current.provider_context)
+                            or current.provider_context["terminal_hash"]!=candidate.terminal_hash
+                            or candidate.order_id!=tb.order_id(current)
+                            or utc(current.created_at)>stamp-TBANK_ORDER_ABSENCE_GRACE):
+                        return "unknown_create"
+                    # Any authenticated callback implies bank-side transaction
+                    # evidence. Lock with the callback receiver and fence the
+                    # write against a concurrent callback or adopted identity.
+                    notice=select(TbankCallbackNotice.invoice_id).where(TbankCallbackNotice.invoice_id==current.id)
+                    changed=s.scalar(update(PaymentInvoice).where(
+                        PaymentInvoice.id==current.id,PaymentInvoice.active.is_(True),
+                        PaymentInvoice.status=="unknown_create",PaymentInvoice.external_id.is_(None),
+                        PaymentInvoice.checkout_url.is_(None),~notice.exists()
+                    ).values(status="failed",active=False,email=None).returning(PaymentInvoice.id))
+                    return "order_not_found" if changed else "unknown_create"
             if not candidate:return "unknown_create"
             external_id=tb.payment_id(candidate.get("PaymentId")) if self.provider==tb.TBANK else uuid_string(candidate.get("id"))
             if not external_id or not self._identity(row,candidate,external_id):return "unknown_create"

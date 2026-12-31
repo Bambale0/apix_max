@@ -4,7 +4,7 @@ import json
 import httpx
 from urllib.parse import urlsplit
 from .payment_runtime import checkout_url
-from .tbank_contract import context_valid,terminal_hash,payment_id,order_id,identity,amount_matches
+from .tbank_contract import context_valid,terminal_hash,payment_id,order_id,identity,amount_matches,OrderNotFound
 
 BASE="https://securepay.tinkoff.ru"
 
@@ -69,6 +69,16 @@ class TbankAdapter:
     def recover(self,row):
         if not self._route(row):return None
         result=self._request("/v2/CheckOrder",{"OrderId":order_id(row)})
+        # Published code 335 is order-not-found for the exact terminal. Do
+        # not treat generic failures, an unmatched message or a payment
+        # identity/checkout hint as authoritative absence.
+        if (result and result.get("Success") is False and str(result.get("ErrorCode"))=="335"
+                and result.get("Message")==f"OrderId {order_id(row)} не найден для TerminalKey {self.terminal_key}"
+                and result.get("TerminalKey",self.terminal_key)==self.terminal_key
+                and result.get("OrderId",order_id(row))==order_id(row)
+                and result.get("Payments") in (None,[]) and result.get("PaymentId") is None
+                and result.get("PaymentURL") is None and result.get("Status") is None):
+            return OrderNotFound(order_id(row),self.context["terminal_hash"])
         if not result or result.get("Success") is not True or str(result.get("ErrorCode"))!="0" or result.get("TerminalKey")!=self.terminal_key or result.get("OrderId")!=order_id(row):return None
         payments=result.get("Payments")
         # No guessing if the bank returned more than one attempt for this order.
