@@ -2,8 +2,9 @@ import {useEffect,useRef,useState} from "react";
 import type {MiniAppApi} from "@/lib/api";
 import {readMaxInitData} from "@/lib/max";
 
-type CatalogChoice={catalogRevision:string;variantId:string;maxChars:number;maxBytes:number};
-type Intent={id:string;status:"quoted"|"admitting"|"unknown"|"processing"|"done"|"failed"|"rejected"|"expired"|"cancelled";job_id:string|null;credits:string;expires_at:string;recovery_required:boolean;delivery:string;media_available:boolean;error_code:string|null};
+const names:Record<string,string>={"nano-banana-2":"Nano Banana 2","nano-banana-2.1":"Nano Banana 2.1","nano-banana-3":"Nano Banana 3","nano-banana-pro":"Nano Banana Pro"};
+type CatalogChoice={modelKey:string;catalogRevision:string;variantId:string;maxChars:number;maxBytes:number};
+type Intent={id:string;model?:string;status:"quoted"|"admitting"|"unknown"|"processing"|"done"|"failed"|"rejected"|"expired"|"cancelled";job_id:string|null;credits:string;expires_at:string;recovery_required:boolean;delivery:string;media_available:boolean;error_code:string|null};
 const activeState=(v:Intent|null)=>!!v&&["quoted","admitting","unknown","processing"].includes(v.status);
 const labels:Record<Intent["status"],string>={quoted:"Подтвердите стоимость",admitting:"Проверяем запуск",unknown:"Статус запуска уточняется. Не запускайте повторно.",processing:"Фото готовится",done:"Фото готово",failed:"Генерация не выполнена",rejected:"Запуск отклонён",expired:"Расчёт просрочен",cancelled:"Черновик закрыт"};
 function PhotoResult({id}:{id:string}){
@@ -21,10 +22,11 @@ function PhotoResult({id}:{id:string}){
       object.current=URL.createObjectURL(blob);setSrc(object.current);
     }catch{if(!c.signal.aborted)setError(true);}finally{if(!c.signal.aborted)setBusy(false);}
   };
-  return src?<img src={src} className="w-full rounded-lg" alt="Готовое фото Nano Banana 2"/>:<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":error?"Повторить просмотр фото":"Открыть готовое фото"}</button>;
+  return src?<img src={src} className="w-full rounded-lg" alt="Готовое фото"/>:<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":error?"Повторить просмотр фото":"Открыть готовое фото"}</button>;
 }
 export function CanonicalPhoto({api,catalogMode=false}:{api:MiniAppApi;catalogMode?:boolean}){
-  const [prompt,setPrompt]=useState(""),[current,setCurrent]=useState<Intent|null>(null),[history,setHistory]=useState<Intent[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[ready,setReady]=useState(false),[choice,setChoice]=useState<CatalogChoice|null>(null),[catalogReady,setCatalogReady]=useState(!catalogMode);
+  const [prompt,setPrompt]=useState(""),[current,setCurrent]=useState<Intent|null>(null),[history,setHistory]=useState<Intent[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[ready,setReady]=useState(false),[choices,setChoices]=useState<CatalogChoice[]>([]),[selected,setSelected]=useState(""),[catalogReady,setCatalogReady]=useState(!catalogMode);
+  const choice=choices.find(v=>v.modelKey===selected)??null;
   const currentRef=useRef<Intent|null>(null),lock=useRef(false),alive=useRef(false),controller=useRef<AbortController|null>(null),auth=useRef("");
   const safe=()=>alive.current&&!!auth.current&&readMaxInitData()===auth.current;
   const adopt=(v:Intent|null)=>{if(safe()){currentRef.current=v;setCurrent(v);}};
@@ -37,13 +39,17 @@ export function CanonicalPhoto({api,catalogMode=false}:{api:MiniAppApi;catalogMo
   };
   const loadCatalog=async(signal:AbortSignal)=>{
     if(!catalogMode)return;
-    setChoice(null);setCatalogReady(false);
+    setChoices([]);setCatalogReady(false);
     try{
       const data=await api.request<{revision:string;items:{model_key:string;kind:string;variants:{variant_id:string;mode:string;settings:{quality:string;aspect_ratio:string;count:number;resolution?:string};max_prompt_bytes:number;max_prompt_chars:number}[]}[]}>("/canonical/catalog",{cache:"no-store",redirect:"error"},signal);
       if(!safe())return;
-      const row=data.items.find(item=>item.model_key==="nano-banana-2"&&item.kind==="image");
-      const variant=row?.variants.find(v=>v.mode==="text"&&v.settings.quality==="1K"&&v.settings.aspect_ratio==="1:1"&&v.settings.count===1&&v.settings.resolution===undefined);
-      if(variant&&/^[a-f0-9]{64}$/.test(data.revision)&&/^[a-f0-9]{64}$/.test(variant.variant_id)&&Number.isSafeInteger(variant.max_prompt_chars)&&variant.max_prompt_chars>0&&variant.max_prompt_chars<=4000&&Number.isSafeInteger(variant.max_prompt_bytes)&&variant.max_prompt_bytes>0&&variant.max_prompt_bytes<=16000)setChoice({catalogRevision:data.revision,variantId:variant.variant_id,maxChars:variant.max_prompt_chars,maxBytes:variant.max_prompt_bytes});
+      const approved:CatalogChoice[]=[];
+      for(const row of data.items){
+        if(!Object.prototype.hasOwnProperty.call(names,row.model_key)||row.kind!=="image")continue;
+        const variant=row.variants.find(v=>v.mode==="text"&&v.settings.quality==="1K"&&v.settings.aspect_ratio==="1:1"&&v.settings.count===1&&v.settings.resolution===undefined);
+        if(variant&&/^[a-f0-9]{64}$/.test(data.revision)&&/^[a-f0-9]{64}$/.test(variant.variant_id)&&Number.isSafeInteger(variant.max_prompt_chars)&&variant.max_prompt_chars>0&&variant.max_prompt_chars<=4000&&Number.isSafeInteger(variant.max_prompt_bytes)&&variant.max_prompt_bytes>0&&variant.max_prompt_bytes<=16000)approved.push({modelKey:row.model_key,catalogRevision:data.revision,variantId:variant.variant_id,maxChars:variant.max_prompt_chars,maxBytes:variant.max_prompt_bytes});
+      }
+      setChoices(approved);setSelected(old=>approved.some(v=>v.modelKey===old)?old:approved.length===1?approved[0].modelKey:"");
     }catch{if(safe())setError("Общий каталог недоступен. Новые запуски закрыты.");}
     finally{if(safe())setCatalogReady(true);}
   };
@@ -63,8 +69,8 @@ export function CanonicalPhoto({api,catalogMode=false}:{api:MiniAppApi;catalogMo
   const quote=()=>void run(async signal=>{
     if(activeState(currentRef.current)||!prompt.trim()||catalogMode&&!choice)return;
     if(Array.from(prompt).length>(choice?.maxChars??20000)||choice&&new TextEncoder().encode(prompt).length>choice.maxBytes){setError("Промпт превышает допустимый объём модели.");return;}
-    if(new TextEncoder().encode(JSON.stringify({model:"nano-banana-2",prompt,quality:"1K",aspect_ratio:"1:1",count:1})).length>65536){setError("Промпт превышает допустимый объём 64 КиБ.");return;}
-    adopt(await request<Intent>("/quote",signal,{prompt,...(catalogMode&&choice?{catalog_revision:choice.catalogRevision,variant_id:choice.variantId}:{})}));
+    if(new TextEncoder().encode(JSON.stringify({model:choice?.modelKey??"nano-banana-2",prompt,quality:"1K",aspect_ratio:"1:1",count:1})).length>65536){setError("Промпт превышает допустимый объём 64 КиБ.");return;}
+    adopt(await request<Intent>("/quote",signal,{prompt,...(catalogMode&&choice?{catalog_revision:choice.catalogRevision,variant_id:choice.variantId,...(choice.modelKey!=="nano-banana-2"?{model_key:choice.modelKey}:{})}:{})}));
   });
   const action=(operation:"admit"|"cancel")=>void run(async signal=>{
     const v=currentRef.current;if(!v||v.status!=="quoted")return;
@@ -72,19 +78,20 @@ export function CanonicalPhoto({api,catalogMode=false}:{api:MiniAppApi;catalogMo
     await loadHistory(signal);
   });
   return <section className="rounded-xl border p-4 grid gap-3">
-    <h2 className="text-lg font-semibold">{catalogMode&&!choice?"Модели пилота":"Создать фото · Nano Banana 2"}</h2>
-    {catalogMode&&!choice?<><p>{catalogReady?"Модели пилота сейчас недоступны.":"Проверяем общий каталог…"}</p><button className="rounded-lg border p-2" disabled={busy} onClick={()=>void run(loadCatalog)}>Обновить модели</button></>:<p className="text-sm">Пилот общего аккаунта: 1K · 1:1 · 1 фото, только текст. Кредиты списывает центральный сервис после явного запуска.</p>}
+    <h2 className="text-lg font-semibold">{catalogMode&&!choice?"Модели пилота":"Создать фото · "+names[choice?.modelKey??"nano-banana-2"]}</h2>
+    {catalogMode&&!choices.length?<><p>{catalogReady?"Модели пилота сейчас недоступны.":"Проверяем общий каталог…"}</p><button className="rounded-lg border p-2" disabled={busy} onClick={()=>void run(loadCatalog)}>Обновить модели</button></>:<p className="text-sm">Пилот общего аккаунта: 1K · 1:1 · 1 фото, только текст. Кредиты списывает центральный сервис после явного запуска.</p>}
+    {!activeState(current)&&catalogMode&&choices.length>1&&<><label htmlFor="canonical-model">Модель фото</label><select id="canonical-model" value={selected} disabled={busy} onChange={event=>setSelected(event.target.value)}><option value="" disabled>Выберите модель</option>{choices.map(v=><option key={v.modelKey} value={v.modelKey}>{names[v.modelKey]}</option>)}</select></>}
     {!activeState(current)&&(!catalogMode||choice)&&<><label htmlFor="canonical-photo-prompt">Промпт</label><textarea id="canonical-photo-prompt" className="border rounded-lg p-2 min-h-32" value={prompt} onChange={event=>setPrompt(event.target.value)} disabled={busy||!ready}/><button className="rounded-lg border p-3" disabled={busy||!ready||!prompt.trim()} onClick={quote}>Рассчитать стоимость</button></>}
     {current&&<article className="rounded-lg border p-3 grid gap-2" role="status">
       <h3 className="font-semibold">{labels[current.status]}</h3>
-      {current.status==="quoted"&&<><p>Стоимость: {current.credits} кредитов</p><button className="rounded-lg border p-3" disabled={busy} onClick={()=>action("admit")}>Запустить фото</button><button className="rounded-lg border p-2" disabled={busy} onClick={()=>action("cancel")}>Отменить черновик</button></>}
+      {current.status==="quoted"&&<><p>{names[current.model??"nano-banana-2"]} · 1K · 1:1 · 1 фото</p><p>Стоимость: {current.credits} кредитов</p><button className="rounded-lg border p-3" disabled={busy} onClick={()=>action("admit")}>Запустить фото</button><button className="rounded-lg border p-2" disabled={busy} onClick={()=>action("cancel")}>Отменить черновик</button></>}
       {current.recovery_required&&<p>Запрос сохранён. Проверяем существующую задачу, повторный запуск закрыт.</p>}
       {current.status==="rejected"&&current.error_code==="insufficient_funds"&&<p>Недостаточно кредитов в общем аккаунте.</p>}
       {current.status==="done"&&<PhotoResult key={current.id} id={current.id}/>}
       {current.status==="done"&&<p className="text-xs">Доставка в MAX: {current.delivery==="sent"?"отправлено":current.delivery==="unknown"||current.delivery==="sending"?"проверяется; не отправляем повторно":"ожидает"}. Фото доступно здесь.</p>}
       {activeState(current)&&current.status!=="quoted"&&<button className="rounded-lg border p-2" disabled={busy} onClick={()=>void run(refresh)}>Проверить статус</button>}
     </article>}
-    {!activeState(current)&&history.length>0&&<div className="grid gap-2"><h3 className="font-semibold">Недавние задачи пилота</h3>{history.filter(v=>v.status!=="quoted"&&v.status!=="cancelled").map(v=><button type="button" className="rounded-lg border p-2 text-left" key={v.id} disabled={busy} onClick={()=>adopt(v)}>{labels[v.status]} · {v.job_id?.slice(0,8)||v.id.slice(0,8)}</button>)}</div>}
+    {!activeState(current)&&history.length>0&&<div className="grid gap-2"><h3 className="font-semibold">Недавние задачи пилота</h3>{history.filter(v=>v.status!=="quoted"&&v.status!=="cancelled").map(v=><button type="button" className="rounded-lg border p-2 text-left" key={v.id} disabled={busy} onClick={()=>adopt(v)}>{labels[v.status]} · {names[v.model??"nano-banana-2"]} · {v.job_id?.slice(0,8)||v.id.slice(0,8)}</button>)}</div>}
     {error&&<p role="alert">{error}</p>}
   </section>;
 }

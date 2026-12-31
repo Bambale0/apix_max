@@ -120,6 +120,9 @@ class CanonicalGenerationIntent(Base):
     id:Mapped[str]=mapped_column(String(36),primary_key=True)
     user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
     account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    model_key:Mapped[str]=mapped_column(String(64),nullable=False,default="nano-banana-2",server_default="nano-banana-2")
+    variant_id:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    contract_revision:Mapped[str|None]=mapped_column(String(128),nullable=True)
     quote_id:Mapped[str]=mapped_column(String(36),nullable=False)
     request_key:Mapped[str]=mapped_column(String(128),nullable=False)
     credits:Mapped[str]=mapped_column(String(64),nullable=False)
@@ -138,6 +141,9 @@ class CanonicalPhotoDraft(Base):
     __tablename__="max_canonical_photo_drafts"
     user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
     awaiting_prompt:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    model_key:Mapped[str]=mapped_column(String(64),nullable=False,default="nano-banana-2",server_default="nano-banana-2")
+    variant_id:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    catalog_revision:Mapped[str|None]=mapped_column(String(64),nullable=True)
     updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
