@@ -312,8 +312,7 @@ def test_large_original_8k_image_uses_native_file_fallback(tmp_path,env):
     page=send(bot,message('/photo'))
     labels=[b['text'] for row in page['attachments'][0]['payload']['buttons'] for b in row]
     page=press(page,next(x for x in labels if 'Nano Banana 3' in x))
-    quote=press(send(bot,message('Нейтральное изображение')),'Проверить цену')
-    assert 'принята' in press(quote,'Запустить')['text']
+    assert 'принята' in send(bot,message('Нейтральное изображение'))['text']
     with store.transaction() as s:
         row=s.scalar(select(GenerationJob));jid=row.id;cost=row.cost_minor
     submitted=[]
@@ -764,3 +763,25 @@ def test_native_photo_pending_reference_never_submits_then_ready_prompt_launches
     with store.transaction() as s:
         row=s.scalar(select(GenerationJob));assert row.payload['prompt']=='Сделай синим'
         assert row.payload['mode']=='image' and len(row.payload['reference_ids'])==1
+
+
+def test_native_photo_insufficient_balance_opens_payment_without_invoice(env):
+    from apix_max.db import BotFlowState,CreditPlan,PaymentBinding,PaymentInvoice
+    store,uid,c,ctx=env
+    with store.transaction() as s:
+        s.add(CreditPlan(key='pay-test',label='15',credits_minor=1500,price_rub_minor=15050,enabled=True,position=1));s.flush()
+        s.add(PaymentBinding(plan_key='pay-test',provider='lava',merchant_ref='synthetic',offer_id=str(uuid4()),
+            product_name='Synthetic product',offer_name='Synthetic offer',enabled=True))
+    with TestClient(create_app(Settings(str(store.engine.url),TOKEN,'test_max_bot',SECRET),store,
+            generation_enabled=True,bot_flows_enabled=True,bot_media_enabled=True,preprod_context=ctx,
+            preview_reference_hosts=('i.oneme.ru',),payments_enabled=True,payment_merchant_ref='synthetic')) as pay_client:
+        bot=store,uid,pay_client
+        _select_native_photo(bot)
+        result=send(bot,message('Нейтральное описание'))
+        assert 'Недостаточно средств' in result['text'] and 'Выберите пакет' in result['text']
+        with store.transaction() as s:
+            state=s.get(BotFlowState,uid).data
+            assert state['step']=='payment' and state['resume']['prompt']=='Нейтральное описание'
+            assert s.scalar(select(func.count()).select_from(PaymentInvoice))==0
+            assert s.scalar(select(func.count()).select_from(GenerationJob))==0
+        assert Wallet(store).balance(uid)==0

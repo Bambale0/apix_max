@@ -85,13 +85,13 @@ def _rows(items,n):
 def render(bot,s,d,credits,notice=''):
     from .bot_flow import body,home_balance
     control=lambda action,label:bot._control(d,action,label)
-    prefix=(notice+'\n\n' if notice else '')+('🧪 Предпрод: реальные генерации и списания только после подтверждения.\n\n' if bot.native_paid_enabled else (('🧪 Тестовый режим: файлы и настройки доступны, запуск закрыт.' if bot.preview_reference_hosts else '🧪 Тестовый режим: настройки доступны, файлы и запуск закрыты.')+'\n\n'))
+    prefix=(notice+'\n\n' if notice else '')+('🧪 Предпрод: отправка обычного текстового промпта запускает фото со списанием по текущему тарифу.\n\n' if bot.native_paid_enabled else (('🧪 Тестовый режим: файлы и настройки доступны, запуск закрыт.' if bot.preview_reference_hosts else '🧪 Тестовый режим: настройки доступны, файлы и запуск закрыты.')+'\n\n'))
     step=d['step']
     if step=='photo_models':
         rows=[[control('photo_model:'+row.key,bot._label(row))] for row,_ in models(bot,s)]
         rows.append([control('photo_fast','🍌 nana banano · быстрый режим')])
         rows.append([control('photo_back','← К задаче' if d.get('model') else '🏠 Главное меню')])
-        return body(prefix+f'🖼 Создание фото\n💋 Баланс: {home_balance(credits)}\n\nШаг 1. Выберите модель.\nПосле выбора откроется экран задачи с промптом, референсами и параметрами. Стоимость будет показана перед запуском.',rows,bot.username,append_app=False)
+        return body(prefix+f'🖼 Создание фото\n💋 Баланс: {home_balance(credits)}\n\nШаг 1. Выберите модель.\nПосле выбора откроется экран задачи с промптом, референсами и параметрами. Стоимость можно проверить перед отправкой промпта.',rows,bot.username,append_app=False)
     pair=match(bot,s,d.get('model'))
     if not pair:return body(prefix+'Модель недоступна.',[[control('photo_models','🧠 Сменить модель')],[control('cancel','Отменить черновик')]],bot.username)
     row,spec=pair
@@ -119,13 +119,13 @@ def render(bot,s,d,credits,notice=''):
         return body(prefix+bot._label(row)+' · Режим',rows+[[control('photo_back','← Назад')]],bot.username,append_app=False)
     prompt=d.get('prompt','')
     suffix=('\n'+prompt[:350]+('…' if len(prompt)>350 else '')) if prompt else ' — не задан'
-    info=f'🎨 {bot._label(row)}\n\n📝 Отправьте описание. Можно несколькими сообщениями.\n'
+    info=f'🎨 {bot._label(row)}\n\n📝 '+('Отправьте описание для запуска фото. Для нескольких частей включите длинный промпт.\n' if bot.native_paid_enabled else 'Отправьте описание. Можно несколькими сообщениями.\n')
     if limit:info+=('🖼 Пришлите фото для редактирования.\n' if bot.preview_reference_hosts else '🖼 Фото — референс для редактирования (загрузка в тесте отключена).\n')
     info+=f'\nРежим: {MODE[mode]}\n📎 '+(f'Референсы: {slots}/{limit} · файлов загружено: {d.get("ref_ready",0)}\n'+d.get('media_summary','') if bot.preview_reference_hosts else f'Тестовые слоты: {slots}/{limit} · файлов загружено: 0')
     info+=f'\n📐 Формат: {_label("aspect_ratio",params.get("aspect_ratio"))}'
     info+=f'\n💎 Качество: {_label("quality",params.get("quality"))}'
     info+=f'\n🔢 Количество: {params.get("count",1)}\n\nПромпт: {len(prompt)}/{spec.max_prompt} символов'+suffix
-    if d.get('long_prompt'):info+='\nРежим длинного промпта включён: отправляйте части без изменений.'
+    if d.get('long_prompt'):info+='\nРежим длинного промпта включён: отправляйте части без изменений. После последней части нажмите «Проверить цену».'
     if d.get('replace_prompt'):info+='\nОтправьте новый текст для замены. Предыдущий сохранён до принятия нового.'
     if step=='photo_review':info+='\n\nНастройки сохранены. Задача не создана.'
     rows=[]
@@ -172,7 +172,32 @@ def handle(bot,s,user,d,event):
         else:notice=''
         from .prompt_compose import compose
         state,error,ok=compose(d,event)
-        return changed(bot._rotate(state,step='photo_edit'),notice if ok else error)
+        state=bot._rotate(state,step='photo_edit')
+        # A normal explicit text prompt is the user's launch action. Multipart
+        # pastes, captions, and reference-only uploads remain editable drafts.
+        # The outer event receipt and the existing quote/confirm transaction
+        # deduplicate a retransmitted MAX message and reserve credits atomically.
+        if (ok and bot.native_paid_enabled and name in ('text','/prompt')
+                and value.strip() and not state.get('long_prompt') and not state.get('prompt_overflow')):
+            selected=match(bot,s,state.get('model'))
+            if not selected:return changed(state,'Модель перестала быть доступна.')
+            _,spec=selected
+            slots=state.get('planned_refs',0)
+            if state['input_mode']=='image' and not slots:
+                return changed(state,'Пришлите фото в чат. Промпт сохранён.')
+            if bot.preview_reference_hosts and state.get('ref_ready',0)!=slots:
+                return changed(state,'Дождитесь загрузки всех файлов, затем нажмите «Проверить цену».')
+            draft={**state,'step':'prompt','preview':False,'aspect_ratio_min_refs':spec.aspect_ratio_min_refs,'quote':None}
+            quoted,reply=bot._quote(s,user,draft)
+            if quoted.get('step')!='confirm':return quoted,reply
+            if quoted.get('quote',{}).get('can_run'):
+                return bot._confirm(s,user,quoted)
+            # If available, open the established top-up UI, preserving the
+            # exact quote as its resume state. Never create an invoice here.
+            if bot.payments and bot.payments.enabled and bot.payments.plans_in(s):
+                return bot._pay_begin(s,user,quoted,notice='Недостаточно средств для запуска фото.')
+            return quoted,reply
+        return changed(state,notice if ok else error)
     if name=='/quote':action='photo_check';args=[]
     else:
         parts=value.split(':')
