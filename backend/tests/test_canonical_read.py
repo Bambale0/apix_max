@@ -122,3 +122,12 @@ def test_native_authenticated_link_claim_status_scrub_and_block(env):
     with store.transaction() as s:s.scalar(select(User).where(User.max_user_id==123)).is_blocked=True
     assert c.get("/api/v1/canonical/me",headers=auth()).status_code==403
     assert not c.post("/api/max/webhook",headers=headers,json=message("/balance",uid=123)).json()["queued"]
+
+
+def test_legacy_worker_entrypoints_stop_before_store_or_provider(monkeypatch):
+    from apix_max import preprod_worker,generation_worker,payment_worker,tbank_worker,refund_worker,feed_reward_worker,media_upload_worker,referral_risk_worker
+    monkeypatch.setenv("APIX_MAX_CANONICAL_READ_ENABLED","1")
+    def forbidden(*args,**kwargs):raise AssertionError("legacy store/provider accessed in canonical mode")
+    for worker in (preprod_worker,generation_worker,payment_worker,tbank_worker,refund_worker,feed_reward_worker,media_upload_worker,referral_risk_worker):
+        monkeypatch.setattr(worker,"Store",forbidden)
+        worker.main()
