@@ -1,12 +1,14 @@
 """T-Bank signed one-stage checkout. Read-only CheckOrder/GetState reconciliation."""
 import hashlib
 import json
+import logging
 import httpx
 from urllib.parse import urlsplit
 from .payment_runtime import checkout_url
 from .tbank_contract import context_valid,terminal_hash,payment_id,order_id,identity,amount_matches,OrderNotFound
 
 BASE="https://securepay.tinkoff.ru"
+LOG=logging.getLogger(__name__)
 
 
 def make_token(payload,password):
@@ -60,7 +62,16 @@ class TbankAdapter:
         if not result:return None,None
         external=payment_id(result.get("PaymentId"))
         if not external or not identity(row,result,external) or not amount_matches(row,result):return None,None
-        return external,checkout_url(result.get("PaymentURL"),self.hosts) if result.get("Status")=="NEW" else None
+        raw_checkout=result.get("PaymentURL")
+        link=checkout_url(raw_checkout,self.hosts) if result.get("Status")=="NEW" else None
+        if not link:
+            # No provider response/body, URL, order, user or payment identifier
+            # in logs. A missing checkout never permits another Init.
+            reason=("status_not_new" if result.get("Status")!="NEW" else
+                "missing" if not raw_checkout else
+                "host_not_allowlisted" if checkout_url(raw_checkout) else "invalid_url")
+            LOG.warning("MAX acquiring Init accepted without checkout: %s",reason)
+        return external,link
 
     def read(self,external_id):
         if not payment_id(external_id):return None

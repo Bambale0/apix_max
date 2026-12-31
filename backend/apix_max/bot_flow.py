@@ -586,26 +586,33 @@ class BotFlow:
             labels={'pending_create':'Счёт в очереди','creating':'Создаём счёт','awaiting_payment':'Ожидает оплаты',
                 'unknown_create':'Создание проверяется. Не оплачивайте повторно.','unknown_payment':'Оплата проверяется. Не оплачивайте повторно.',
                 'paid':'Оплата подтверждена','refunded':'Платёж полностью возвращён','failed':'Оплата не прошла','cancelled':'Счёт отменён','expired':'Неотправленный счёт просрочен'}
-            text=labels.get(invoice['status'],'Статус проверяется')+'\n'+self._pay_amount(invoice)+'\nСчёт: '+invoice['id']
+            text=labels.get(invoice['status'],'Статус проверяется')+'\n'+self._pay_amount(invoice)
             if invoice.get('refunded_minor'):
                 text+=f'\nВозвращено: {invoice["refunded_minor"]//100}.{invoice["refunded_minor"]%100:02d} ₽'
             if invoice.get('refund_review'):text+='\nВозврат требует сверки.'
             if invoice['checkout_url']:
                 # Only the server-validated, unexpired URL for this owner's invoice.
                 rows.append([{'type':'link','text':'Оплатить','url':invoice['checkout_url']}])
-            rows.append([self._control(d,'pay_check','Проверить оплату')])
-            if invoice['can_cancel']:rows.append([self._control(d,'pay_cancel','Отменить неотправленный счёт')])
-            if not invoice['active']:rows.append([self._control(d,'pay_new','Выбрать пакет')])
+            elif invoice['active']:
+                rows.append([{'type':'open_app','text':'Продолжить оплату','web_app':self.username,'payload':'checkout_'+invoice['id']}])
+            else:rows.append([self._control(d,'pay_new','Выбрать пакет')])
         elif step=='plans':
-            text='Выберите пакет. Счёт создаётся только после подтверждения.'
-            rows=[[self._control(d,'pay_plan:'+str(i),self._pay_amount(q)+(f' · Способ {1 if q.get("provider")=="lava" else 2}' if len({x.get('provider') for x in d['plans']})>1 else ''))] for i,q in enumerate(d['plans'])]
+            text='Выберите пакет, чтобы перейти к оплате.'
+            rows=[[{'type':'open_app','text':self._pay_amount(q)+(f' · Способ {1 if q.get("provider")=="lava" else 2}' if len({x.get('provider') for x in d['plans']})>1 else ''),
+                'web_app':self.username,'payload':'payment_'+q['provider']+'_'+q['plan_key']}]
+                for q in d['plans'] if q.get('provider') in ('lava','tbank') and re.fullmatch(r'[A-Za-z0-9_-]{1,64}',q['plan_key'])]
+            if not rows:rows=[[{'type':'open_app','text':'Пополнить баланс','web_app':self.username,'payload':'section_payment'}]]
         elif step=='email':
             text=self._pay_amount(d['quote'])+'\nПришлите email для чека. Он не будет повторён в сообщении.'
         elif step=='confirm':
             text=self._pay_amount(d['quote'])+'\nEmail принят. Подтвердите создание счёта. Это ещё не оплата.'
             rows=[[self._control(d,'pay_submit','Создать счёт')],[self._control(d,'pay_edit','Изменить email')]]
         else:text='Проверьте актуальный счёт.'
-        return body(prefix+'Баланс: '+balance(user.credits_minor)+'\n'+text,rows+[[self._control(d,'pay_exit','Назад')]],self.username)
+        # A ready checkout should have exactly one payment action. Back remains
+        # on plan/email selection, and /start still closes the native draft.
+        if invoice and invoice['active']:
+            return body(prefix+text,rows,self.username,append_app=False)
+        return body(prefix+'Баланс: '+balance(user.credits_minor)+'\n'+text,rows+[[self._control(d,'pay_exit','Назад')]],self.username,append_app=False)
 
     def _pay_handle(self,s,user,event,d):
         name=event.name;value=event.value

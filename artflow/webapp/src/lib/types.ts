@@ -417,7 +417,7 @@ export interface GenerationDraft {
 }
 
 export interface StartTarget {
-  kind: "ref" | "profile" | "feed" | "feedview" | "remix" | "prompt" | "task" | "trend" | "trendview" | "section";
+  kind: "ref" | "profile" | "feed" | "feedview" | "remix" | "prompt" | "task" | "trend" | "trendview" | "section" | "payment" | "checkout";
   value: string;
 }
 

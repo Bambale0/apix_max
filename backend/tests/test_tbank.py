@@ -178,3 +178,25 @@ def test_exact_signed_check_order_335_releases_only_after_grace(env):
     assert hub.active(uid) is None and hub.get(uid,id)["status"]=="failed" and Wallet(store).balance(uid)==0
     assert hub.submit(uid,req)["id"]==id
     assert hub.submit(uid,req.model_copy(update={"request_key":"bank-two"}))["id"]!=id
+
+@pytest.mark.parametrize("status,url,reason",[
+    ("NEW",None,"missing"),
+    ("NEW","http://checkout.example.test/private-token","invalid_url"),
+    ("NEW","https://unreviewed.example.test/private-token","host_not_allowlisted"),
+    ("FORM_SHOWED","https://checkout.example.test/private-token","status_not_new"),
+])
+def test_accepted_init_without_checkout_is_diagnosed_without_secrets(env,caplog,status,url,reason):
+    store,hub,bank,uid,_,req=env;invoice=hub.submit(uid,req)
+    calls=[]
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200,json={**raw(invoice["id"],status=status),"PaymentURL":url})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        adapter=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts=HOSTS,enabled=True)
+        assert bank.create_once(adapter)=="unknown_payment"
+        assert bank.create_once(adapter)=="idle"
+    assert calls==["/v2/Init"] and hub.active(uid)["checkout_url"] is None
+    assert "MAX acquiring Init accepted without checkout: "+reason in caplog.text
+    for secret in (invoice["id"],"123456789","private-token",TERMINAL,PASSWORD):
+        assert secret not in caplog.text
+    assert Wallet(store).balance(uid)==0

@@ -63,7 +63,11 @@ export function parseStartTarget(rawValue: string): StartTarget | null {
   const value = String(rawValue || "").trim();
   const compound = /^remix_([1-9][0-9]{0,17})__ref_([A-Za-z0-9_-]{1,32})$/.exec(value);
   if (compound) return { kind: "remix", value: compound[1] };
-  const section = /^section_(feed|trends|library|settings|studio|owner|pinterest)$/.exec(value);
+  const checkout = /^checkout_([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/.exec(value);
+  if(checkout)return {kind:"checkout",value:checkout[1]};
+  const payment = /^payment_(lava|tbank)_([A-Za-z0-9_-]{1,64})$/.exec(value);
+  if (payment) return {kind:"payment",value:payment[1]+"_"+payment[2]};
+  const section = /^section_(feed|trends|library|settings|studio|owner|pinterest|payment)$/.exec(value);
   if (section) return { kind: "section", value: section[1] };
   if(value.startsWith("feedview_")||value.startsWith("trendview_")){const match=/^(feedview|trendview)_([1-9][0-9]{0,15})$/.exec(value);return match&&Number.isSafeInteger(Number(match[2]))?{kind:match[1] as "feedview"|"trendview",value:match[2]}:null;}
   const separator = value.indexOf("_");
