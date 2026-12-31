@@ -6,14 +6,15 @@ from sqlalchemy.exc import IntegrityError
 from .db import User,CanonicalGenerationIntent as Intent,CanonicalPhotoDraft as Draft
 from .canonical_client import CanonicalError
 from .canonical_pilot_client import PilotError,MODEL,valid_uuid
+from . import canonical_repeat_client as repeat
 
 ACTIVE=("quoted","admitting","unknown","processing")
 def now():return datetime.now(timezone.utc)
 def utc(v):return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v
 
 class CanonicalPilot:
-    def __init__(self,store,client,owner_max_id):
-        self.store=store;self.client=client;self.owner=owner_max_id
+    def __init__(self,store,client,owner_max_id,repeat_enabled=False):
+        self.store=store;self.client=client;self.owner=owner_max_id;self.repeat_enabled=repeat_enabled
     def allowed(self,actor):return type(actor) is int and actor==self.owner
     def _who(self,user_id,actor):
         if not self.allowed(actor):raise PilotError(403,"unavailable")
@@ -23,12 +24,13 @@ class CanonicalPilot:
         account=self.client.me(actor)
         if account.get("linked") is not True:raise PilotError(403,"unlinked")
         return account["account_id"]
-    @staticmethod
-    def view(row):
+    def view(self,row):
         return {"id":row.id,"status":row.state,"job_id":row.job_id,"model":MODEL,
             "credits":row.credits,"expires_at":utc(row.expires_at).isoformat(),
             "recovery_required":bool(row.recovery_required or row.state in ("admitting","unknown")),
-            "error_code":row.error_code,"delivery":row.delivery,"media_available":row.state=="done"}
+            "error_code":row.error_code,"delivery":row.delivery,"media_available":row.state=="done",
+            "source_id":str(row.source_id) if row.source_id is not None else None,"source_revision":row.source_revision,
+            "admission_enabled":row.source_id is None or self.repeat_enabled}
     def _owned(self,s,user_id,account,ident):
         if not valid_uuid(ident):raise PilotError(404,"not_found")
         row=s.scalar(select(Intent).where(Intent.id==ident,Intent.user_id==user_id,Intent.account_id==account))
@@ -48,7 +50,18 @@ class CanonicalPilot:
         account=self._who(user_id,actor)
         with self.store.transaction() as s:
             return [self.view(row) for row in s.scalars(select(Intent).where(Intent.user_id==user_id,Intent.account_id==account).order_by(Intent.created_at.desc()).limit(30))]
+    def repeat_availability(self,user_id,actor,source):
+        if not self.repeat_enabled:raise PilotError(404,"not_found")
+        self._who(user_id,actor)
+        return repeat.availability(self.client,actor,source)
+    def repeat_quote(self,user_id,actor,source,expected_revision):
+        if not self.repeat_enabled:raise PilotError(404,"not_found")
+        ident=repeat.source_id(source)
+        if not repeat.revision(expected_revision):raise PilotError(422,"invalid_body")
+        return self._quote(user_id,actor,lambda:repeat.quote(self.client,actor,source,expected_revision),ident,expected_revision)
     def quote(self,user_id,actor,prompt):
+        return self._quote(user_id,actor,lambda:self.client.photo_quote(actor,prompt))
+    def _quote(self,user_id,actor,fetch_quote,source_id=None,source_revision=None):
         account=self._who(user_id,actor)
         # A previous ambiguous admission must hold the slot indefinitely.
         with self.store.transaction() as s:
@@ -59,14 +72,14 @@ class CanonicalPilot:
                     s.execute(update(Intent).where(Intent.id==prev.id,Intent.state=="quoted").values(state="expired",updated_at=now()))
                 else:raise PilotError(409,"active_intent")
         # No DB transaction/lock across remote HTTP. Quotes never debit.
-        q=self.client.photo_quote(actor,prompt)
+        q=fetch_quote()
         if self._who(user_id,actor)!=account:raise PilotError(409,"account_conflict")
         if q["expires_at"]<=now():raise PilotError(409,"quote_expired")
         stamp=now();ident=str(uuid4())
         try:
             with self.store.transaction() as s:
                 row=Intent(id=ident,user_id=user_id,account_id=account,quote_id=q["quote_id"],request_key=uuid4().hex,
-                    credits=q["credits"],expires_at=q["expires_at"],state="quoted",delivery="none",created_at=stamp,updated_at=stamp)
+                    source_id=source_id,source_revision=source_revision,credits=q["credits"],expires_at=q["expires_at"],state="quoted",delivery="none",created_at=stamp,updated_at=stamp)
                 s.add(row);s.flush();return self.view(row)
         except IntegrityError:raise PilotError(409,"active_intent") from None
     def cancel(self,user_id,actor,ident):
@@ -92,18 +105,37 @@ class CanonicalPilot:
             s.refresh(row);return self.view(row)
     def admit(self,user_id,actor,ident):
         account=self._who(user_id,actor)
+        # Recheck the protected source while no paid request has been attempted.
+        # If visibility changed, close this still-unsubmitted quote rather than
+        # making even a rejected central admission. Central still rechecks atomically.
+        with self.store.transaction() as s:
+            initial=self._owned(s,user_id,account,ident)
+            source,revision=initial.source_id,initial.source_revision
+            quoted=initial.state=="quoted" and utc(initial.expires_at)>now()
+        if quoted and (source is not None or revision is not None):
+            if source is None or not repeat.revision(revision):raise PilotError()
+            if not self.repeat_enabled:raise PilotError(404,"not_found")
+            try:current=repeat.availability(self.client,actor,str(source))
+            except PilotError as error:
+                if error.status!=404:raise
+                current={"can_repeat":False,"source_revision":None}
+            if not current["can_repeat"] or current["source_revision"]!=revision:
+                with self.store.transaction() as s:
+                    row=self._owned(s,user_id,account,ident)
+                    s.execute(update(Intent).where(Intent.id==ident,Intent.state=="quoted").values(state="rejected",error_code="feed_revision_conflict",updated_at=now()))
+                    s.refresh(row);return self.view(row)
         with self.store.transaction() as s:
             row=self._owned(s,user_id,account,ident)
             if row.state=="quoted" and utc(row.expires_at)<=now():
                 s.execute(update(Intent).where(Intent.id==ident,Intent.state=="quoted").values(state="expired",updated_at=now()));s.refresh(row);return self.view(row)
             claimed=s.scalar(update(Intent).where(Intent.id==ident,Intent.state=="quoted").values(state="admitting",recovery_required=True,updated_at=now()).returning(Intent.id))
-            q,key=row.quote_id,row.request_key
+            q,key,source=row.quote_id,row.request_key,row.source_id
         if not claimed:return self.status(user_id,actor,ident)
         try:
             # Only this once-claimed explicit confirmation can submit. If
             # identity changed or transmission fails, hold; never re-POST.
             if self._who(user_id,actor)!=account:raise PilotError(409,"account_conflict")
-            receipt=self.client.photo_admit(actor,q,key)
+            receipt=repeat.admit(self.client,actor,str(source),q,key) if source is not None else self.client.photo_admit(actor,q,key)
             return self._adopt(user_id,account,ident,receipt)
         except CanonicalError as exc:
             with self.store.transaction() as s:
