@@ -39,17 +39,17 @@ class FeedInteractions:
         work_id=ident(work_id)
         if liked is not None and type(liked) is not bool:raise CanonicalError(422)
         v=self.client._call(actor,"GET" if liked is None else "PUT",f"/feed/{work_id}/like",payload=None if liked is None else {"liked":liked})
-        if v.get("id")!=work_id or type(v.get("liked")) is not bool or not nonnegative(v.get("likes_count")) or liked is not None and v["liked"] is not liked:
+        if type(v.get("id")) is not int or v["id"]!=int(work_id) or type(v.get("liked")) is not bool or not nonnegative(v.get("likes_count")) or liked is not None and v["liked"] is not liked:
             raise CanonicalError()
-        return {k:v[k] for k in ("id","liked","likes_count")}
+        return {"id":work_id,"liked":v["liked"],"likes_count":v["likes_count"]}
 
     def publication(self,actor,work_id,published=None,revision=None):
         self.linked(actor,self.write_enabled and self.works_enabled)
         work_id=ident(work_id)
         path=f"/feed/{work_id}/publication"
         def checked(value):
-            if value.get("id")!=work_id or type(value.get("published")) is not bool or not nonnegative(value.get("revision")):raise CanonicalError()
-            return {k:value[k] for k in ("id","published","revision")}
+            if type(value.get("id")) is not int or value["id"]!=int(work_id) or type(value.get("published")) is not bool or not nonnegative(value.get("revision")):raise CanonicalError()
+            return {"id":work_id,"published":value["published"],"revision":value["revision"]}
         # Central GET is actor-scoped ownership proof. Do not infer identity from MAX local job IDs.
         current=checked(self.client._call(actor,"GET",path))
         if published is None:return current

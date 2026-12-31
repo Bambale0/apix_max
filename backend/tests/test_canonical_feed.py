@@ -45,7 +45,7 @@ def make(tmp_path,monkeypatch):
                     body=json.loads(req.content);assert set(body)=={"liked"} and type(body["liked"]) is bool
                     if body["liked"]!=state["liked"]:
                         state["count"]+=1 if body["liked"] else -1;state["liked"]=body["liked"]
-                return httpx.Response(200,json={"id":"9999" if state["malformed"] else "1234","liked":state["liked"],"likes_count":state["count"],"private":"never expose"})
+                return httpx.Response(200,json={"id":9999 if state["malformed"] else 1234,"liked":state["liked"],"likes_count":state["count"],"private":"never expose"})
             if req.url.path=="/internal/v1/feed/1234/publication":
                 if state["foreign"]:return httpx.Response(404)
                 if req.method=="PUT":
@@ -53,7 +53,7 @@ def make(tmp_path,monkeypatch):
                     if body["expected_revision"]!=state["revision"]:return httpx.Response(409)
                     if state["published"]!=body["published"]:
                         state["published"]=body["published"];state["revision"]+=1
-                return httpx.Response(200,json={"id":"1234","published":state["published"],"revision":state["revision"]})
+                return httpx.Response(200,json={"id":1234,"published":state["published"],"revision":state["revision"]})
             if req.url.path=="/internal/v1/works":
                 return httpx.Response(200,json={"items":[{"work_id":"1234","kind":"image","model":"nano-banana","status":"done","created_at":STAMP,"finished_at":STAMP,"credits":"1.0","is_public":state["published"],"can_publish":True,"publication_revision":state["revision"],"media":[{"path":"/internal/v1/works/"+("999" if state["foreign"] else "1234")+"/media/0","type":"image"}],"private_prompt":"never expose"}],"next_cursor":"opaque"})
             if req.url.path in ("/internal/v1/works/1234/media/0","/internal/v1/feed/1234/media/0"):
