@@ -9,6 +9,7 @@ from .canonical_client import Config,enabled
 from .canonical_pilot_client import CanonicalPilotClient
 from .canonical_pilot import CanonicalPilot
 from .max_results import MaxResultTransport
+from .media import MAX_VIDEO_RESULT_BYTES
 from .card_preview import UPLOAD_HOSTS
 
 def main():
@@ -23,7 +24,7 @@ def main():
     send=os.environ.get("APIX_MAX_CANONICAL_NB2_DELIVERY_ENABLED")=="1" and os.environ.get("MAX_ENABLE_BOT_SENDS")=="1"
     try:
         with httpx.Client(timeout=httpx.Timeout(30,connect=5),trust_env=False,follow_redirects=False,verify=os.environ.get("SSL_CERT_FILE") or True) as max_client:
-            transport=MaxResultTransport(max_client,settings.bot_token,upload_hosts={"image":UPLOAD_HOSTS["image"]},enabled=send)
+            transport=MaxResultTransport(max_client,settings.bot_token,upload_hosts={"image":UPLOAD_HOSTS["image"],"video":UPLOAD_HOSTS["video"]},enabled=send,video_result_max_bytes=MAX_VIDEO_RESULT_BYTES)
             print("Canonical NB2 read-only receipt worker ready",flush=True)
             while True:
                 try:

@@ -1,0 +1,89 @@
+"""Short-lived native HappyWan text draft; exact paste chunks and explicit quote."""
+from datetime import timedelta
+from uuid import uuid4
+from sqlalchemy import select,update,delete
+from .db import CanonicalVideoDraft as Draft
+from .canonical_pilot import now,utc
+from .canonical_pilot_client import PilotError,VIDEO_MODEL,valid_uuid
+from .canonical_catalog import canonical_json
+from .prompt_compose import compose,OVERFLOW
+
+TTL=timedelta(minutes=30)
+SETTINGS={"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}
+
+class VideoDrafts:
+    def __init__(self,pilot):
+        self.pilot=pilot;self.store=pilot.store
+    def _live(self,row):
+        return bool(row and utc(row.updated_at)>now()-TTL)
+    def _view(self,row):
+        return {"draft_id":row.draft_id,"revision":row.revision,"chars":len(row.prompt),"overflow":row.overflow,"state":row.state}
+    def clear(self,user,ident=None):
+        with self.store.transaction() as s:
+            query=delete(Draft).where(Draft.user_id==user)
+            if ident is not None:query=query.where(Draft.draft_id==ident)
+            return s.execute(query).rowcount>0
+    def current(self,user,actor):
+        with self.store.transaction() as s:
+            row=s.get(Draft,user)
+            if not self._live(row):
+                if row:s.execute(delete(Draft).where(Draft.user_id==user,Draft.draft_id==row.draft_id))
+                return None
+            binding=row.account_id;view=self._view(row)
+        if self.pilot._who(user,actor)!=binding:
+            self.clear(user,view["draft_id"]);return None
+        return view
+    def begin(self,user,actor,stamp):
+        account=self.pilot._who(user,actor)
+        if self.pilot.active(user,actor):raise PilotError(409,"active_intent")
+        snapshot,v=self.pilot.catalog_variant(actor,VIDEO_MODEL)
+        values={"draft_id":str(uuid4()),"account_id":account,"variant_id":v.id,"catalog_revision":snapshot.revision,"prompt":"",
+            "revision":0,"last_stamp":stamp,"overflow":False,"state":"collecting","updated_at":now()}
+        with self.store.transaction() as s:
+            s.execute(self.store.insert(Draft).values(user_id=user,**values).on_conflict_do_update(index_elements=[Draft.user_id],set_=values))
+            return self._view(s.get(Draft,user))
+    def append(self,user,actor,event):
+        account=self.pilot._who(user,actor)
+        if event.name!="text" or event.attachments:raise PilotError(422,"invalid_body")
+        ident=None
+        with self.store.transaction() as s:
+            row=s.scalar(select(Draft).where(Draft.user_id==user).with_for_update())
+            if not self._live(row) or row.account_id!=account or row.state!="collecting":raise PilotError(409,"draft_unavailable")
+            ident=row.draft_id;revision=row.revision
+            result,msg,ok=compose({"prompt":row.prompt,"max_prompt":20000,"long_prompt":True,"prompt_overflow":row.overflow},event)
+            prompt=result.get("prompt",row.prompt)
+            out_of_order=event.timestamp<row.last_stamp
+            try:
+                overflow=(not ok and result.get("prompt_overflow",False)) or out_of_order or len(prompt.encode("utf-8"))>60000 or len(canonical_json({"model":VIDEO_MODEL,"prompt":prompt,**SETTINGS}))>65536
+            except UnicodeError:overflow=True
+            if overflow:prompt=row.prompt
+            if not ok and not overflow:raise PilotError(422,"invalid_body")
+            claimed=s.scalar(update(Draft).where(Draft.user_id==user,Draft.draft_id==ident,Draft.revision==revision,Draft.state=="collecting").values(
+                prompt=prompt,overflow=overflow,revision=revision+1,last_stamp=max(event.timestamp,row.last_stamp),updated_at=now()).returning(Draft.user_id))
+            if claimed is not None:
+                s.refresh(row);return self._view(row),("Части пришли не по порядку. Очистите промпт и отправьте заново." if out_of_order else OVERFLOW) if row.overflow else ""
+        # Concurrent distinct chunks cannot silently overwrite one another.
+        with self.store.transaction() as s:
+            s.execute(update(Draft).where(Draft.user_id==user,Draft.draft_id==ident,Draft.state=="collecting").values(overflow=True,revision=Draft.revision+1,updated_at=now()))
+        raise PilotError(409,"draft_conflict")
+    def finish(self,user,actor,ident,revision):
+        account=self.pilot._who(user,actor)
+        if not valid_uuid(ident) or type(revision) is not int or not 0<=revision<=2**31-1:raise PilotError(422,"invalid_body")
+        with self.store.transaction() as s:
+            row=s.scalar(select(Draft).where(Draft.user_id==user).with_for_update())
+            if not self._live(row) or row.account_id!=account or row.draft_id!=ident or row.revision!=revision or row.state!="collecting":raise PilotError(409,"draft_conflict")
+            if row.overflow or not row.prompt.strip():raise PilotError(422,"invalid_body")
+            prompt,variant_id=row.prompt,row.variant_id
+            claimed=s.scalar(update(Draft).where(Draft.user_id==user,Draft.draft_id==ident,Draft.revision==revision,Draft.state=="collecting").values(state="quoting",updated_at=now()).returning(Draft.user_id))
+            if claimed is None:raise PilotError(409,"draft_conflict")
+        try:
+            snapshot,variant=self.pilot.catalog_variant(actor,VIDEO_MODEL)
+            if variant.id!=variant_id:raise PilotError(409,"model_unavailable")
+            if self.pilot._who(user,actor)!=account:raise PilotError(409,"account_conflict")
+            result=self.pilot.quote(user,actor,prompt,snapshot.revision,variant_id,model_key=VIDEO_MODEL,expected_account=account)
+        except Exception:
+            with self.store.transaction() as s:
+                s.execute(update(Draft).where(Draft.user_id==user,Draft.draft_id==ident,Draft.revision==revision,Draft.state=="quoting").values(state="collecting",updated_at=now()))
+            raise
+        with self.store.transaction() as s:s.execute(delete(Draft).where(Draft.user_id==user,Draft.draft_id==ident,Draft.revision==revision,Draft.state=="quoting"))
+        return result

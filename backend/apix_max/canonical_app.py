@@ -54,13 +54,15 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     app=FastAPI(title="APIX MAX canonical read",docs_url=None,redoc_url=None,openapi_url=None)
     from .canonical_pilot import CanonicalPilot
     from .canonical_pilot_client import PilotError,valid_uuid
-    from .canonical_catalog import CanonicalCatalogClient,enabled as catalog_enabled,expanded as catalog_expanded
+    from .canonical_catalog import CanonicalCatalogClient,enabled as catalog_enabled,expanded as catalog_expanded,video_enabled as catalog_video
     catalog=None
-    if catalog_expanded() and not catalog_enabled():raise ValueError("Canonical photo expansion requires catalog")
+    if (catalog_expanded() or catalog_video()) and not catalog_enabled():raise ValueError("Canonical photo expansion requires catalog")
     if catalog_enabled():
         if pilot_owner is None:raise ValueError("Canonical catalog requires owner pilot")
-        catalog=CanonicalCatalogClient(client,pilot_owner,allow=True,expand=catalog_expanded())
+        catalog=CanonicalCatalogClient(client,pilot_owner,allow=True,expand=catalog_expanded(),video=catalog_video())
     pilot=CanonicalPilot(store,client,pilot_owner,catalog=catalog,repeat_enabled=os.environ.get("APIX_MAX_CANONICAL_REPEAT_ENABLED")=="1") if pilot_owner is not None else None
+    from .canonical_video_draft import VideoDrafts
+    video_drafts=VideoDrafts(pilot) if pilot is not None else None
     from .canonical_checkout import CanonicalCheckout
     from .canonical_payment_client import CheckoutError
     checkout=CanonicalCheckout(store,payment_client,payment_owner) if payment_client is not None else None
@@ -220,7 +222,14 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         @app.get("/api/v1/canonical/generations/{ident}/media")
         def photo_media(ident:str,who=Depends(actor)):
             raw,mime=pilot_call(pilot.media,who[0],who[1],ident)
-            return Response(raw,media_type=mime,headers={"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"})
+            headers={"Cache-Control":"private, no-store","X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"}
+            from .media import StreamedOutput
+            if isinstance(raw,StreamedOutput):
+                def chunks():
+                    with raw.path.open("rb") as file:
+                        while block:=file.read(65536):yield block
+                return StreamingResponse(chunks(),media_type=mime,background=BackgroundTask(raw.close),headers={**headers,"Content-Length":str(raw.size_bytes)})
+            return Response(raw,media_type=mime,headers=headers)
     if checkout:
         def payment_call(fn,*args):
             try:return fn(*args)
@@ -258,7 +267,9 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         menu=[[button("Связать аккаунт","link"),button("Баланс","me")],[button("Лента","feed")],[{"type":"open_app","text":"Открыть приложение","web_app":settings.bot_username}]]
         if works_read and private_works:menu[1].append(button("Мои работы","works"))
         if trend_read:menu.append([button("Тренды","trends")])
-        if photo:menu.insert(0,[button("Создать фото" if catalog else "Создать фото · Nano Banana 2","photo")])
+        if photo:
+            menu.insert(0,[button("Создать фото" if catalog else "Создать фото · Nano Banana 2","photo")])
+            if catalog and catalog.video:menu[0].append(button("Создать видео","video"))
         if payment:menu.insert(0,[button("Пополнить баланс","payment")])
         return {"text":text[:4000],"attachments":[{"type":"inline_keyboard","payload":{"buttons":[*rows,*menu]}}],"_canonical_reply":True,**({"_canonical_pairing":True} if pairing else {})}
     def link_body(v):
@@ -275,13 +286,15 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         return body(text,rows,pairing=bool(code),private_works=state=="linked")
     photo_names={"nano-banana-2":"Nano Banana 2","nano-banana-2.1":"Nano Banana 2.1","nano-banana-3":"Nano Banana 3","nano-banana-pro":"Nano Banana Pro"}
     def photo_body(v):
-        state=v["status"];ident=v["id"]
+        state=v["status"];ident=v["id"];video=v.get("kind")=="video"
         msgs={"quoted":photo_names.get(v["model"],"Фото")+" · 1K · 1:1 · 1 фото. Кредиты по расчёту: "+v["credits"]+".",
               "admitting":"Запуск проверяется. Не отправляйте запрос повторно.","unknown":"Статус запуска уточняется. Повторный запуск заблокирован.",
               "processing":"Фото готовится. Статус можно проверить.","done":"Фото готово. Результат доступен в приложении.",
               "failed":"Генерация не выполнена. Статус и баланс сверяются в общем аккаунте.",
               "rejected":"Запуск отклонён. Новый запрос возможен после проверки условий.",
               "expired":"Срок расчёта истёк.","cancelled":"Черновик закрыт."}
+        if video:
+            msgs.update(quoted="HappyWan · 480p · 4 сек · 9:16 · без звука. Резерв: "+v["credits"]+" кредитов.",processing="Видео готовится. Статус можно проверить.",done="Видео готово. Результат доступен в приложении. Списано: "+str(v["actual_credits"])+" кредитов.",failed="Видео не создано. Итоговое списание: "+str(v["actual_credits"])+" кредитов.")
         rows=[]
         if state=="quoted":
             if v.get("source_id"):
@@ -296,8 +309,10 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         user,actor=who[:2]
         if cmd.name in ("/start","/menu"):
             pilot.draft(user,False)
+            video_drafts.clear(user)
             return None
         if pilot.repeat_enabled and action.startswith("repeat-view:"):
+            video_drafts.clear(user)
             source=action.split(":",1)[1]
             pilot.draft(user,False)
             v=pilot.repeat_availability(user,actor,source)
@@ -307,15 +322,17 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             match=re.fullmatch(r"repeat-quote:([1-9][0-9]{0,9}):([0-9]{1,19})",action)
             if not match:raise PilotError(422,"invalid_body")
             source,revision=match.groups()
+            video_drafts.clear(user)
             pilot.draft(user,False)
             return photo_body(pilot.repeat_quote(user,actor,source,int(revision)))
         if cmd.name=="/photo" or action=="photo":
+            video_drafts.clear(user)
             active=pilot.active(user,actor)
             if active:return photo_body(active)
             pilot.draft(user,False)
             if catalog and catalog.expand:
                 snapshot=pilot.catalog_choices(actor)
-                rows=[[button(photo_names[v.local.canonical_model],"photo_model:"+v.local.canonical_model)] for v in snapshot.variants]
+                rows=[[button(photo_names[v.local.canonical_model],"photo_model:"+v.local.canonical_model)] for v in snapshot.variants if v.local.kind=="image"]
                 return body("Выберите модель фото." if rows else "Модели фото пока недоступны.",rows,photo=True)
             if catalog:
                 snapshot,v=pilot.catalog_variant(actor)
@@ -325,17 +342,47 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         if action.startswith("photo_model:"):
             if not catalog or not catalog.expand:return body("Модель недоступна.",photo=True)
             model=action.split(":",1)[1]
+            if model not in photo_names:return body("Модель недоступна.",photo=True)
+            video_drafts.clear(user)
             active=pilot.active(user,actor)
             if active:return photo_body(active)
             snapshot,v=pilot.catalog_variant(actor,model)
             pilot.draft(user,True,model_key=model,variant_id=v.id,catalog_revision=snapshot.revision)
             return body(photo_names[model]+" · 1K · 1:1 · 1 фото. Пришлите текстовый промпт одним сообщением (до "+str(v.max_prompt_chars)+" символов). Сначала покажем цену.",photo=True)
         if cmd.name=="/cancel":
+            video_drafts.clear(user)
             pilot.draft(user,False)
             active=pilot.active(user,actor)
             if active and active["status"]=="quoted":return photo_body(pilot.cancel(user,actor,active["id"]))
             if active:return photo_body(active)
             return body("Черновик закрыт.",photo=True)
+        def video_draft_body(v,warning=""):
+            text="HappyWan · 480p · 4 сек · 9:16 · без звука.\nПромпт: "+str(v["chars"])+"/20000 символов. Отправляйте части текста по порядку, без вложений; части соединяются без изменений. Дождитесь подтверждения приёма каждой части."
+            rows=[]
+            if v["chars"] and not v["overflow"] and v["state"]=="collecting":rows.append([button("Готово · стоимость",f'video_done:{v["draft_id"]}:{v["revision"]}')])
+            rows.append([button("Очистить промпт","video_reset:"+v["draft_id"]),button("Отмена","video_cancel:"+v["draft_id"])])
+            return body(text+("\n"+warning if warning else ""),rows,photo=True)
+        if catalog and catalog.video:
+            if cmd.name=="/video" or action=="video":
+                active=pilot.active(user,actor)
+                if active:return photo_body(active)
+                pilot.draft(user,False)
+                return video_draft_body(video_drafts.current(user,actor) or video_drafts.begin(user,actor,cmd.timestamp))
+            if action.startswith(("video_cancel:","video_reset:")):
+                current=video_drafts.current(user,actor)
+                if current is None or action.split(":",1)[1]!=current["draft_id"]:raise PilotError(409,"draft_conflict")
+                if not video_drafts.clear(user,current["draft_id"]):raise PilotError(409,"draft_conflict")
+                if action.startswith("video_reset:"):return video_draft_body(video_drafts.begin(user,actor,cmd.timestamp))
+                return body("Видео-черновик закрыт.",photo=True)
+            if action.startswith("video_done:"):
+                fields=action.split(":")
+                if len(fields)!=3 or not re.fullmatch(r"[0-9]{1,10}",fields[2]):raise PilotError(422,"invalid_body")
+                return photo_body(video_drafts.finish(user,actor,fields[1],int(fields[2])))
+            current=video_drafts.current(user,actor) if cmd.name in ("text","attachment") else None
+            if current:
+                if cmd.name=="attachment":return video_draft_body(current,"В этом режиме доступны только текстовые промпты, вложение не добавлено.")
+                v,warning=video_drafts.append(user,actor,cmd)
+                return video_draft_body(v,warning)
         if cmd.name=="text" and pilot.draft(user):
             selected=pilot.draft_selection(user)
             if selected is None:return body("Выберите модель снова.",photo=True)
@@ -374,7 +421,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 result=photo_handle(cmd,who,action)
                 if result is not None:return result
             except PilotError as error:
-                message={"unlinked":"Сначала свяжите аккаунт Telegram.","active_intent":"Есть активный запуск. Проверьте его статус.","invalid_body":"Промпт не подходит. Пришлите текст одним сообщением.","body_too_large":"Промпт слишком длинный.","insufficient_funds":"Недостаточно кредитов в общем аккаунте.","feed_revision_conflict":"Исходная работа изменилась или снята с публикации. Проверьте ленту."}.get(error.code,"Запуск или общий сервис недоступен. Проверьте статус.")
+                message={"unlinked":"Сначала свяжите аккаунт Telegram.","active_intent":"Есть активный запуск. Проверьте его статус.","invalid_body":"Промпт или настройки не подходят. Проверьте черновик.","body_too_large":"Промпт слишком длинный.","insufficient_funds":"Недостаточно кредитов в общем аккаунте.","feed_revision_conflict":"Исходная работа изменилась или снята с публикации. Проверьте ленту.","draft_conflict":"Черновик изменился. Откройте свежий черновик или сбросьте промпт."}.get(error.code,"Запуск или общий сервис недоступен. Проверьте статус.")
                 return body(message,photo=True)
         if name in ("/start","/menu","/help"):
             available=bool(pilot and pilot.allowed(actor_id))
