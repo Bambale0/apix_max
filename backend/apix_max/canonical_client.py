@@ -100,6 +100,28 @@ class CanonicalClient:
             if not isinstance(code,str) or not re.fullmatch(r"[A-Za-z0-9_-]{22}",code) or v["state"]!="pending_tg":raise CanonicalError()
             result["code"]=code
         return result
+    def account_mode(self,actor):
+        v=self._call(actor,"GET","/accounts/registration/account")
+        if set(v)!={"mode","payment_eligible"} or v["mode"] not in ("none","telegram_linked","max_only") or v["payment_eligible"] is not (v["mode"]=="telegram_linked"):
+            raise CanonicalError()
+        return v
+    def registration(self,actor,action="create",ident=None):
+        path="/accounts/registration/challenges"
+        if action=="create" and ident is None:v=self._call(actor,"POST",path)
+        else:
+            if not isinstance(ident,str) or not UUID.fullmatch(ident) or action not in ("status","confirm","cancel"):raise CanonicalError(404)
+            v=self._call(actor,"GET" if action=="status" else "POST",path+"/"+ident+("" if action=="status" else "/"+action),payload={"confirm":True} if action=="confirm" else None)
+        if (not isinstance(v.get("challenge_id"),str) or not UUID.fullmatch(v["challenge_id"]) or (ident and v["challenge_id"]!=ident)
+            or v.get("state") not in ("pending","confirmed","expired","cancelled") or not isinstance(v.get("expires_at"),str) or len(v["expires_at"])>80):raise CanonicalError()
+        expected={"challenge_id","state","expires_at"}
+        if v["state"]=="confirmed":
+            expected.add("account_id")
+            if not isinstance(v.get("account_id"),str) or not UUID.fullmatch(v["account_id"]):raise CanonicalError()
+        if set(v)!=expected:raise CanonicalError()
+        try:
+            if datetime.fromisoformat(v["expires_at"].replace("Z","+00:00")).tzinfo is None:raise ValueError()
+        except ValueError:raise CanonicalError() from None
+        return v
     def media_url(self,v,private=False,trend=False):
         if not isinstance(v,str) or len(v)>2048 or any(ord(x)<33 for x in v) or "\\" in v:raise CanonicalError()
         if v.startswith("/") and not v.startswith("//"):v=self.config.origin+v
