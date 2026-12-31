@@ -1,8 +1,9 @@
 import {useEffect,useRef,useState} from "react";
+import {CanonicalPhoto} from "@/components/canonical-photo";
 import type {MiniAppApi} from "@/lib/api";
 import {readMaxInitData} from "@/lib/max";
 
-type Account={linked:boolean;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number};
+type Account={linked:boolean;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;photo_pilot_enabled?:boolean};
 type Challenge={challenge_id:string;state:"pending_tg"|"pending_max"|"linked"|"expired"|"cancelled";expires_at:string;code?:string};
 type Item={id:string;kind:"image"|"video";model:string;likes:number;shares:number;repeat_count:number;can_repeat:false;media:{handle:string;type:"image"|"video"}[]};
 type Page={items:Item[];next_cursor:string|null};
@@ -62,7 +63,7 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
   const pending=challenge?.state==="pending_tg"||challenge?.state==="pending_max";
   return <main className="mx-auto max-w-3xl grid gap-4 p-4 pb-12">
     <h1 className="text-2xl font-bold">APIX · общий аккаунт</h1>
-    <p className="text-sm">Режим просмотра. Покупки, генерации, публикации, реакции, повторы и админка пока недоступны. Старые MAX работы и баланс не перенесены.</p>
+    <p className="text-sm">Общий аккаунт. Покупки, публикации, реакции, повторы и админка пока недоступны. {account?.photo_pilot_enabled?"Открыт пилот фото Nano Banana 2.":"Генерации закрыты."} Старые MAX работы и баланс не перенесены.</p>
     <section className="rounded-xl border p-4 grid gap-2">
       <h2 className="font-semibold">Общий баланс</h2>
       {account?account.linked?<><p>{account.credits} кредитов</p><p>Реферальный баланс: {account.referral_balance_rub} ₽</p></>:<p>Аккаунт Telegram не связан.</p>:<p>Баланс пока недоступен.</p>}
@@ -77,6 +78,7 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
        <button className="rounded-lg border p-2" disabled={busy} onClick={()=>link("cancel")}>Отменить привязку</button></>}
       </section>}
     </section>
+    {account?.linked&&account.photo_pilot_enabled&&<CanonicalPhoto api={api}/>}
     <section className="grid gap-3"><h2 className="font-semibold">Общая лента — только просмотр</h2>
       <button className="rounded-lg border p-2" disabled={busy} onClick={refresh}>Обновить</button>
       {items.map(item=><article key={item.id} className="rounded-xl border overflow-hidden">

@@ -1,0 +1,184 @@
+"""Durable MAX transport intent; canonical TG is sole writer."""
+from datetime import datetime,timezone,timedelta
+from uuid import uuid4
+from sqlalchemy import select,update
+from sqlalchemy.exc import IntegrityError
+from .db import User,CanonicalGenerationIntent as Intent,CanonicalPhotoDraft as Draft
+from .canonical_client import CanonicalError
+from .canonical_pilot_client import PilotError,MODEL,valid_uuid
+
+ACTIVE=("quoted","admitting","unknown","processing")
+def now():return datetime.now(timezone.utc)
+def utc(v):return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v
+
+class CanonicalPilot:
+    def __init__(self,store,client,owner_max_id):
+        self.store=store;self.client=client;self.owner=owner_max_id
+    def allowed(self,actor):return type(actor) is int and actor==self.owner
+    def _who(self,user_id,actor):
+        if not self.allowed(actor):raise PilotError(403,"unavailable")
+        with self.store.transaction() as s:
+            row=s.get(User,user_id)
+            if row is None or row.max_user_id!=actor or row.is_blocked:raise PilotError(403,"unavailable")
+        account=self.client.me(actor)
+        if account.get("linked") is not True:raise PilotError(403,"unlinked")
+        return account["account_id"]
+    @staticmethod
+    def view(row):
+        return {"id":row.id,"status":row.state,"job_id":row.job_id,"model":MODEL,
+            "credits":row.credits,"expires_at":utc(row.expires_at).isoformat(),
+            "recovery_required":bool(row.recovery_required or row.state in ("admitting","unknown")),
+            "error_code":row.error_code,"delivery":row.delivery,"media_available":row.state=="done"}
+    def _owned(self,s,user_id,account,ident):
+        if not valid_uuid(ident):raise PilotError(404,"not_found")
+        row=s.scalar(select(Intent).where(Intent.id==ident,Intent.user_id==user_id,Intent.account_id==account))
+        if row is None:raise PilotError(404,"not_found")
+        return row
+    def active(self,user_id,actor):
+        account=self._who(user_id,actor)
+        with self.store.transaction() as s:
+            row=s.scalar(select(Intent).where(Intent.user_id==user_id,Intent.state.in_(ACTIVE)))
+            if row is None:return None
+            if row.account_id!=account:raise PilotError(409,"account_conflict")
+            if row.state=="quoted" and utc(row.expires_at)<=now():
+                s.execute(update(Intent).where(Intent.id==row.id,Intent.state=="quoted").values(state="expired",updated_at=now()))
+                return None
+            return self.view(row)
+    def history(self,user_id,actor):
+        account=self._who(user_id,actor)
+        with self.store.transaction() as s:
+            return [self.view(row) for row in s.scalars(select(Intent).where(Intent.user_id==user_id,Intent.account_id==account).order_by(Intent.created_at.desc()).limit(30))]
+    def quote(self,user_id,actor,prompt):
+        account=self._who(user_id,actor)
+        # A previous ambiguous admission must hold the slot indefinitely.
+        with self.store.transaction() as s:
+            prev=s.scalar(select(Intent).where(Intent.user_id==user_id,Intent.state.in_(ACTIVE)))
+            if prev:
+                if prev.account_id!=account:raise PilotError(409,"account_conflict")
+                if prev.state=="quoted" and utc(prev.expires_at)<=now():
+                    s.execute(update(Intent).where(Intent.id==prev.id,Intent.state=="quoted").values(state="expired",updated_at=now()))
+                else:raise PilotError(409,"active_intent")
+        # No DB transaction/lock across remote HTTP. Quotes never debit.
+        q=self.client.photo_quote(actor,prompt)
+        if self._who(user_id,actor)!=account:raise PilotError(409,"account_conflict")
+        if q["expires_at"]<=now():raise PilotError(409,"quote_expired")
+        stamp=now();ident=str(uuid4())
+        try:
+            with self.store.transaction() as s:
+                row=Intent(id=ident,user_id=user_id,account_id=account,quote_id=q["quote_id"],request_key=uuid4().hex,
+                    credits=q["credits"],expires_at=q["expires_at"],state="quoted",delivery="none",created_at=stamp,updated_at=stamp)
+                s.add(row);s.flush();return self.view(row)
+        except IntegrityError:raise PilotError(409,"active_intent") from None
+    def cancel(self,user_id,actor,ident):
+        account=self._who(user_id,actor)
+        with self.store.transaction() as s:
+            row=self._owned(s,user_id,account,ident)
+            if row.state=="quoted":
+                s.execute(update(Intent).where(Intent.id==row.id,Intent.state=="quoted").values(state="cancelled",updated_at=now()))
+                s.refresh(row)
+            elif row.state!="cancelled":raise PilotError(409,"active_intent")
+            return self.view(row)
+    def _adopt(self,user_id,account,ident,receipt):
+        with self.store.transaction() as s:
+            row=self._owned(s,user_id,account,ident)
+            if row.credits!=receipt["credits"] or row.job_id and row.job_id!=receipt["job_id"]:raise PilotError()
+            if row.state in ("done","failed"):
+                if row.state!=receipt["status"]:raise PilotError()
+                return self.view(row)
+            if row.state not in ("admitting","unknown","processing"):raise PilotError()
+            values={"state":receipt["status"],"job_id":receipt["job_id"],"recovery_required":receipt["recovery_required"],"error_code":None,"updated_at":now()}
+            if receipt["status"]=="done" and row.delivery=="none":values["delivery"]="pending"
+            s.execute(update(Intent).where(Intent.id==ident,Intent.state.in_(("admitting","unknown","processing"))).values(**values))
+            s.refresh(row);return self.view(row)
+    def admit(self,user_id,actor,ident):
+        account=self._who(user_id,actor)
+        with self.store.transaction() as s:
+            row=self._owned(s,user_id,account,ident)
+            if row.state=="quoted" and utc(row.expires_at)<=now():
+                s.execute(update(Intent).where(Intent.id==ident,Intent.state=="quoted").values(state="expired",updated_at=now()));s.refresh(row);return self.view(row)
+            claimed=s.scalar(update(Intent).where(Intent.id==ident,Intent.state=="quoted").values(state="admitting",recovery_required=True,updated_at=now()).returning(Intent.id))
+            q,key=row.quote_id,row.request_key
+        if not claimed:return self.status(user_id,actor,ident)
+        try:
+            # Only this once-claimed explicit confirmation can submit. If
+            # identity changed or transmission fails, hold; never re-POST.
+            if self._who(user_id,actor)!=account:raise PilotError(409,"account_conflict")
+            receipt=self.client.photo_admit(actor,q,key)
+            return self._adopt(user_id,account,ident,receipt)
+        except CanonicalError as exc:
+            with self.store.transaction() as s:
+                row=self._owned(s,user_id,account,ident)
+                if row.state=="admitting":
+                    definite=isinstance(exc,PilotError) and exc.definite
+                    s.execute(update(Intent).where(Intent.id==ident,Intent.state=="admitting").values(
+                        state="rejected" if definite else "unknown",error_code=exc.code if definite else None,
+                        recovery_required=not definite,updated_at=now()))
+                    s.refresh(row)
+                return self.view(row)
+    def status(self,user_id,actor,ident):
+        account=self._who(user_id,actor)
+        with self.store.transaction() as s:
+            row=self._owned(s,user_id,account,ident)
+            if row.state not in ("admitting","unknown","processing"):return self.view(row)
+            key,job=row.request_key,row.job_id
+        try:
+            # Never submit here; a missing lookup is not evidence that a
+            # previously attempted request was not accepted.
+            receipt=self.client.photo_status(actor,job_id=job,request_key=key)
+            return self._adopt(user_id,account,ident,receipt)
+        except CanonicalError:
+            with self.store.transaction() as s:
+                row=self._owned(s,user_id,account,ident)
+                return self.view(row)
+    def media(self,user_id,actor,ident):
+        account=self._who(user_id,actor)
+        with self.store.transaction() as s:
+            row=self._owned(s,user_id,account,ident)
+            if row.state!="done" or not row.job_id:raise PilotError(404,"not_found")
+            job=row.job_id
+        data,mime=self.client.photo_media(actor,job)
+        if self._who(user_id,actor)!=account:raise PilotError(403,"unavailable")
+        return data,mime
+    def draft(self,user_id,awaiting=None):
+        with self.store.transaction() as s:
+            row=s.get(Draft,user_id)
+            if awaiting is not None:
+                s.execute(self.store.insert(Draft).values(user_id=user_id,awaiting_prompt=awaiting,updated_at=now()).on_conflict_do_update(index_elements=[Draft.user_id],set_={"awaiting_prompt":awaiting,"updated_at":now()}))
+                return awaiting
+            return bool(row and row.awaiting_prompt and utc(row.updated_at)>now()-timedelta(minutes=30))
+    def poll_once(self):
+        with self.store.transaction() as s:
+            row=s.execute(select(Intent.id,Intent.user_id,User.max_user_id).join(User,User.id==Intent.user_id).where(
+                Intent.state.in_(("admitting","unknown","processing")),User.max_user_id==self.owner,
+                User.is_blocked.is_(False)).order_by(Intent.updated_at).limit(1)).first()
+        if row is None:return "idle"
+        try:
+            r=self.status(row.user_id,row.max_user_id,row.id)
+            return r["status"]
+        except CanonicalError:return "held"
+    def deliver_once(self,transport):
+        # Owner linkage checked before claim and again after upload. Any
+        # uncertain upload or send is held forever; Mini App remains usable.
+        with self.store.transaction() as s:
+            row=s.execute(select(Intent.id,Intent.user_id,User.max_user_id).join(User,User.id==Intent.user_id).where(
+                Intent.state=="done",Intent.delivery=="pending",User.max_user_id==self.owner,User.is_blocked.is_(False)).order_by(Intent.created_at).limit(1)).first()
+        if row is None:return "idle"
+        try:account=self._who(row.user_id,row.max_user_id)
+        except CanonicalError:return "held"
+        with self.store.transaction() as s:
+            obj=self._owned(s,row.user_id,account,row.id)
+            claimed=s.scalar(update(Intent).where(Intent.id==obj.id,Intent.state=="done",Intent.delivery=="pending").values(delivery="sending",updated_at=now()).returning(Intent.id))
+        if claimed is None:return "busy"
+        result="unknown";mid=None
+        try:
+            from .media import Output
+            data,mime=self.media(row.user_id,row.max_user_id,row.id)
+            attachment=transport.upload("image",Output(data,"canonical-result."+{"image/jpeg":"jpg","image/png":"png","image/webp":"webp","image/gif":"gif","image/bmp":"bmp"}[mime],mime))
+            if self._who(row.user_id,row.max_user_id)!=account:raise PilotError(403,"unavailable")
+            outcome,mid=transport.deliver(row.max_user_id,"Фото готово. Результат также доступен в приложении.",attachment)
+            result=outcome if outcome in ("sent","rejected") else "unknown"
+        except (CanonicalError,ValueError,TypeError,KeyError,OSError):pass
+        except Exception:pass  # delivery uncertainty, never automatic retry
+        with self.store.transaction() as s:
+            s.execute(update(Intent).where(Intent.id==row.id,Intent.delivery=="sending").values(delivery=result,delivery_mid=mid if result=="sent" else None,updated_at=now()))
+        return result

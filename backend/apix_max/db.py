@@ -109,6 +109,38 @@ class BotFlowState(Base):
     data:Mapped[dict]=mapped_column(JSON,nullable=False)
     updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
+class CanonicalGenerationIntent(Base):
+    """Transport ledger only. Canonical TG owns all funds, jobs and media."""
+    __tablename__="max_canonical_generation_intents"
+    __table_args__=(UniqueConstraint("user_id","request_key",name="uq_max_canonical_request"),
+        UniqueConstraint("user_id","quote_id",name="uq_max_canonical_quote"),
+        Index("ix_max_canonical_one_active","user_id",unique=True,
+            sqlite_where=text("state IN ('quoted','admitting','unknown','processing')"),
+            postgresql_where=text("state IN ('quoted','admitting','unknown','processing')")))
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    quote_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    credits:Mapped[str]=mapped_column(String(64),nullable=False)
+    expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    state:Mapped[str]=mapped_column(String(24),nullable=False)
+    job_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    recovery_required:Mapped[bool]=mapped_column(Boolean,nullable=False,default=False)
+    error_code:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    delivery:Mapped[str]=mapped_column(String(24),nullable=False,default="none")
+    delivery_mid:Mapped[str|None]=mapped_column(String(256),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalPhotoDraft(Base):
+    __tablename__="max_canonical_photo_drafts"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    awaiting_prompt:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
 class BotDispatchGate(Base):
     __tablename__="max_bot_dispatch_gates"
     max_user_id:Mapped[int]=mapped_column(BigInteger,primary_key=True)

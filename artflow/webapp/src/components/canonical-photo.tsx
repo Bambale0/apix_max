@@ -1,0 +1,76 @@
+import {useEffect,useRef,useState} from "react";
+import type {MiniAppApi} from "@/lib/api";
+import {readMaxInitData} from "@/lib/max";
+
+type Intent={id:string;status:"quoted"|"admitting"|"unknown"|"processing"|"done"|"failed"|"rejected"|"expired"|"cancelled";job_id:string|null;credits:string;expires_at:string;recovery_required:boolean;delivery:string;media_available:boolean;error_code:string|null};
+const activeState=(v:Intent|null)=>!!v&&["quoted","admitting","unknown","processing"].includes(v.status);
+const labels:Record<Intent["status"],string>={quoted:"Подтвердите стоимость",admitting:"Проверяем запуск",unknown:"Статус запуска уточняется. Не запускайте повторно.",processing:"Фото готовится",done:"Фото готово",failed:"Генерация не выполнена",rejected:"Запуск отклонён",expired:"Расчёт просрочен",cancelled:"Черновик закрыт"};
+function PhotoResult({id}:{id:string}){
+  const [src,setSrc]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(false);
+  const object=useRef(""),controller=useRef<AbortController|null>(null);
+  useEffect(()=>()=>{controller.current?.abort();if(object.current)URL.revokeObjectURL(object.current);},[id]);
+  const load=async()=>{
+    if(busy||src)return;const raw=readMaxInitData();if(!raw)return;
+    const c=new AbortController();controller.current=c;setBusy(true);setError(false);
+    try{
+      const answer=await fetch("/api/v1/canonical/generations/"+encodeURIComponent(id)+"/media",{headers:{"X-Max-Init-Data":raw},signal:c.signal,redirect:"error",cache:"no-store"});
+      if(!answer.ok)throw Error();
+      const blob=await answer.blob();if(!blob.type.startsWith("image/"))throw Error();
+      if(c.signal.aborted||readMaxInitData()!==raw)return;
+      object.current=URL.createObjectURL(blob);setSrc(object.current);
+    }catch{if(!c.signal.aborted)setError(true);}finally{if(!c.signal.aborted)setBusy(false);}
+  };
+  return src?<img src={src} className="w-full rounded-lg" alt="Готовое фото Nano Banana 2"/>:<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":error?"Повторить просмотр фото":"Открыть готовое фото"}</button>;
+}
+export function CanonicalPhoto({api}:{api:MiniAppApi}){
+  const [prompt,setPrompt]=useState(""),[current,setCurrent]=useState<Intent|null>(null),[history,setHistory]=useState<Intent[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[ready,setReady]=useState(false);
+  const currentRef=useRef<Intent|null>(null),lock=useRef(false),alive=useRef(false),controller=useRef<AbortController|null>(null),auth=useRef("");
+  const safe=()=>alive.current&&!!auth.current&&readMaxInitData()===auth.current;
+  const adopt=(v:Intent|null)=>{if(safe()){currentRef.current=v;setCurrent(v);}};
+  const request=<T,>(path:string,signal:AbortSignal,body?:unknown)=>api.request<T>("/canonical/generations"+path,{method:body===undefined?"GET":"POST",cache:"no-store",redirect:"error",...(body===undefined?{}:{body:JSON.stringify(body)})},signal);
+  const run=async(fn:(signal:AbortSignal)=>Promise<void>,quiet=false)=>{
+    if(!safe()||lock.current)return;
+    lock.current=true;const c=new AbortController();controller.current=c;if(!quiet)setBusy(true);setError("");
+    try{await fn(c.signal);}catch{if(safe()&&!c.signal.aborted)setError("Действие недоступно. Проверьте текущий запуск. Новый запрос не отправляется автоматически.");}
+    finally{if(controller.current===c){controller.current=null;lock.current=false;if(safe())setBusy(false);}}
+  };
+  const loadHistory=async(signal:AbortSignal)=>{const list=await request<Intent[]>("/history",signal);if(safe())setHistory(list);};
+  const refresh=async(signal:AbortSignal)=>{
+    const active=await request<Intent|null>("/active",signal);
+    if(active){const info=active.status==="quoted"?active:await request<Intent>("/"+encodeURIComponent(active.id),signal);adopt(info);if(!activeState(info))await loadHistory(signal);}
+    else if(activeState(currentRef.current)){const info=await request<Intent>("/"+encodeURIComponent(currentRef.current!.id),signal);adopt(info);await loadHistory(signal);}
+    else await loadHistory(signal);
+    if(safe())setReady(true);
+  };
+  useEffect(()=>{
+    alive.current=true;auth.current=readMaxInitData();void run(refresh);
+    const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void run(refresh,true);},5000);
+    return()=>{alive.current=false;controller.current?.abort();controller.current=null;lock.current=false;window.clearInterval(timer);};
+  },[api]);
+  const quote=()=>void run(async signal=>{
+    if(activeState(currentRef.current)||!prompt.trim())return;
+    if(new TextEncoder().encode(JSON.stringify({model:"nano-banana-2",prompt,quality:"1K",aspect_ratio:"1:1",count:1})).length>65536){setError("Промпт превышает допустимый объём 64 КиБ.");return;}
+    adopt(await request<Intent>("/quote",signal,{prompt}));
+  });
+  const action=(operation:"admit"|"cancel")=>void run(async signal=>{
+    const v=currentRef.current;if(!v||v.status!=="quoted")return;
+    adopt(await request<Intent>("/"+encodeURIComponent(v.id)+"/"+operation,signal,{}));
+    await loadHistory(signal);
+  });
+  return <section className="rounded-xl border p-4 grid gap-3">
+    <h2 className="text-lg font-semibold">Создать фото · Nano Banana 2</h2>
+    <p className="text-sm">Пилот общего аккаунта: 1K · 1:1 · 1 фото, только текст. Кредиты списывает центральный сервис после явного запуска.</p>
+    {!activeState(current)&&<><label htmlFor="canonical-photo-prompt">Промпт</label><textarea id="canonical-photo-prompt" className="border rounded-lg p-2 min-h-32" value={prompt} maxLength={20000} onChange={event=>setPrompt(event.target.value)} disabled={busy||!ready}/><button className="rounded-lg border p-3" disabled={busy||!ready||!prompt.trim()} onClick={quote}>Рассчитать стоимость</button></>}
+    {current&&<article className="rounded-lg border p-3 grid gap-2" role="status">
+      <h3 className="font-semibold">{labels[current.status]}</h3>
+      {current.status==="quoted"&&<><p>Стоимость: {current.credits} кредитов</p><button className="rounded-lg border p-3" disabled={busy} onClick={()=>action("admit")}>Запустить фото</button><button className="rounded-lg border p-2" disabled={busy} onClick={()=>action("cancel")}>Отменить черновик</button></>}
+      {current.recovery_required&&<p>Запрос сохранён. Проверяем существующую задачу, повторный запуск закрыт.</p>}
+      {current.status==="rejected"&&current.error_code==="insufficient_funds"&&<p>Недостаточно кредитов в общем аккаунте.</p>}
+      {current.status==="done"&&<PhotoResult key={current.id} id={current.id}/>}
+      {current.status==="done"&&<p className="text-xs">Доставка в MAX: {current.delivery==="sent"?"отправлено":current.delivery==="unknown"||current.delivery==="sending"?"проверяется; не отправляем повторно":"ожидает"}. Фото доступно здесь.</p>}
+      {activeState(current)&&current.status!=="quoted"&&<button className="rounded-lg border p-2" disabled={busy} onClick={()=>void run(refresh)}>Проверить статус</button>}
+    </article>}
+    {!activeState(current)&&history.length>0&&<div className="grid gap-2"><h3 className="font-semibold">Недавние задачи пилота</h3>{history.filter(v=>v.status!=="quoted"&&v.status!=="cancelled").map(v=><button type="button" className="rounded-lg border p-2 text-left" key={v.id} disabled={busy} onClick={()=>adopt(v)}>{labels[v.status]} · {v.job_id?.slice(0,8)||v.id.slice(0,8)}</button>)}</div>}
+    {error&&<p role="alert">{error}</p>}
+  </section>;
+}
