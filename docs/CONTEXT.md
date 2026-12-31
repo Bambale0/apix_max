@@ -363,3 +363,13 @@ https://dev.max.ru/docs-api/methods/PATCH/me/commands/
 
 ### Direct payment entry (2026-12-31)
 Native MAX package buttons use the official open_app payload contract (https://dev.max.ru/docs-api/objects/NewMessageBody); the payment selection is a navigation hint only. The signed Mini App fetches current allowed plans, re-quotes the exact provider/key and requires a valid receipt email plus explicit «Оплатить» before issuing an idempotent invoice. Existing active payments take priority over new packages. READY native checkout uses exactly one link button; pending/unknown shows only an open_app continuation, no new invoice, manual check or cancel offer. Mini App background refresh handles settlement, existing safe cancel/reconciliation API stays unchanged. Native continuation may attempt bridge openLink once for its selected existing invoice; documented bridge click requirement means the explicit same-invoice payment link remains the reliable fallback, no claimed silent redirect (https://dev.max.ru/docs/webapps/bridge). Tests mock the real native /balance entry and explicit bridge click. The accepted NEW payment lacking URL was already unknown_payment at Init; GetState/CheckOrder have no checkout URL to recover. Log sanitized Init missing-link reason, never URLs, payment/order IDs or provider bodies. No broadening URL trust or repeated Init.
+
+### MAX command registration optional BotInfo field (31 Dec 2026)
+The deployed test bot returned a valid HTTP200 BotInfo with expected username,
+is_bot=true, positive user_id, first_name, and no commands key. Official BotInfo
+declares commands nullable/optional. Accept this documented unconfigured form
+along with null/empty lists, only after validating required identity fields;
+preserve refusal for malformed/different existing lists or mismatched identities.
+The initial deployed CLI correctly made no PATCH when it saw the omitted field.
+Regression covers absent, null, empty, malformed and differing profiles.
+https://dev.max.ru/docs-api/objects/BotInfo/

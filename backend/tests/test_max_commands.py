@@ -9,9 +9,9 @@ from test_generation import env
 from test_bot_flow import message, send
 
 
-@pytest.mark.parametrize('existing', (None, []))
+@pytest.mark.parametrize('existing', (None, [], 'omitted'))
 def test_checked_empty_profile_registration_and_exact_readback(existing):
-    state = {'commands': existing}
+    state = {} if existing == 'omitted' else {'commands': existing}
     methods = []
     def handler(request):
         methods.append(request.method)
@@ -20,7 +20,7 @@ def test_checked_empty_profile_registration_and_exact_readback(existing):
         assert not request.url.query
         if request.method == 'GET':
             assert request.url.path == '/me'
-            return httpx.Response(200, json={'username':'test_max_bot','is_bot':True,**state})
+            return httpx.Response(200, json={'username':'test_max_bot','is_bot':True,'user_id':123,'first_name':'Test',**state})
         assert request.url.path == '/me/commands'
         import json
         state.update(json.loads(request.content))
@@ -35,11 +35,13 @@ def test_checked_empty_profile_registration_and_exact_readback(existing):
 
 
 @pytest.mark.parametrize('profile', [
-    {'username':'other_bot','is_bot':True,'commands':None},
-    {'username':'test_max_bot','is_bot':False,'commands':None},
-    {'username':'test_max_bot','is_bot':True,'commands':[{'name':'custom','description':'Existing'}]},
-    {'username':'test_max_bot','is_bot':True,'commands':{}},
+    {'username':'other_bot','is_bot':True,'user_id':123,'first_name':'Test','commands':None},
+    {'username':'test_max_bot','is_bot':False,'user_id':123,'first_name':'Test','commands':None},
+    {'username':'test_max_bot','is_bot':True,'user_id':123,'first_name':'Test','commands':[{'name':'custom','description':'Existing'}]},
+    {'username':'test_max_bot','is_bot':True,'user_id':123,'first_name':'Test','commands':{}},
     {'username':'test_max_bot','is_bot':True},
+    {'username':'test_max_bot','is_bot':True,'user_id':True,'first_name':'Test'},
+    {'username':'test_max_bot','is_bot':True,'user_id':123,'first_name':''},
 ])
 def test_unexpected_identity_or_existing_configuration_never_mutates(profile):
     def handler(request):
@@ -57,7 +59,7 @@ def test_refused_or_unknown_patch_never_retries(status,body):
         methods.append(request.method)
         if request.method == 'PATCH':
             return httpx.Response(status, json=body)
-        return httpx.Response(200,json={'username':'test_max_bot','is_bot':True,'commands':None})
+        return httpx.Response(200,json={'username':'test_max_bot','is_bot':True,'user_id':123,'first_name':'Test','commands':None})
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(CommandSyncError):
             ensure_commands(client, token=TOKEN, username='test_max_bot', apply=True)
