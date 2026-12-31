@@ -10,6 +10,7 @@ import httpx
 from .canonical_client import CanonicalClient,CanonicalError,DECIMAL,MAX_RESPONSE
 
 MODEL="nano-banana-2"
+EDIT_REVISION="canonical-nb2-private-edit-1k-1to1-v1"
 MUSE_MODEL="muse-image-2"
 SEEDREAM_MODEL="seedream/5-pro-text-to-image"
 PHOTO_MODELS=frozenset((MODEL,"nano-banana-2.1","nano-banana-3","nano-banana-pro",MUSE_MODEL,SEEDREAM_MODEL))
@@ -72,6 +73,22 @@ class CanonicalPilotClient(CanonicalClient):
         v=self._pilot_call(actor,"POST","/internal/v1/generations/quote",body)
         if not valid_uuid(v.get("quote_id")) or v.get("model")!=model:raise PilotError()
         return {"quote_id":v["quote_id"],"credits":price(v.get("credits")),"expires_at":parse_time(v.get("expires_at"))}
+    def photo_edit_quote(self,actor,prompt,media_ids):
+        from .canonical_photo_media_client import uuid
+        if not isinstance(prompt,str) or not prompt.strip() or len(prompt)>4000 or not isinstance(media_ids,list) or not 1<=len(media_ids)<=3:raise PilotError(422,"invalid_body")
+        try:
+            if len(prompt.encode("utf-8"))>16000:raise PilotError(413,"body_too_large")
+            for ident in media_ids:uuid(ident)
+        except UnicodeError:raise PilotError(422,"invalid_body") from None
+        body={"model":MODEL,"mode":"image","prompt":prompt,"quality":"1K","aspect_ratio":"1:1","count":1,"media_ids":media_ids}
+        v=self._pilot_call(actor,"POST","/internal/v1/generations/photo-edit/quote",body)
+        if not valid_uuid(v.get("quote_id")) or v.get("model")!=MODEL:raise PilotError()
+        return {"quote_id":v["quote_id"],"credits":price(v.get("credits")),"expires_at":parse_time(v.get("expires_at"))}
+
+    def photo_edit_admit(self,actor,quote_id,request_key):
+        if not valid_uuid(quote_id) or not isinstance(request_key,str) or not REQUEST.fullmatch(request_key):raise PilotError(422,"invalid_body")
+        return self._receipt(self._pilot_call(actor,"POST","/internal/v1/generations/photo-edit/admit",{"quote_id":quote_id,"request_key":request_key}),MODEL)
+
     def video_quote(self,actor,prompt,*,prepared,model=VIDEO_MODEL):
         if model not in VIDEO_MODELS or not isinstance(prompt,str) or not prompt.strip() or len(prompt)>(20000 if model==VIDEO_MODEL else 40000) or prepared is None:raise PilotError(422,"invalid_body")
         body={"model":model,"prompt":prompt,"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}
