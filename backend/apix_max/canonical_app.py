@@ -18,6 +18,8 @@ from .db import User,BotReply
 from .canonical_client import CanonicalError,UUID
 from .canonical_feed import FeedInteractions,flags
 from .canonical_trends import TrendReader,enabled as trends_enabled
+from .canonical_photo_refs import CanonicalPhotoRefs,enabled as photo_refs_enabled
+from .canonical_photo_media_client import PhotoMediaError
 
 class MediaRead(BaseModel):
     handle:str=Field(min_length=1,max_length=4096)
@@ -28,6 +30,13 @@ class PhotoQuote(BaseModel):
     catalog_revision:str|None=Field(default=None,max_length=64)
     variant_id:str|None=Field(default=None,max_length=64)
     model_key:str=Field(default="nano-banana-2",max_length=64)
+
+class ReferenceSelect(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    source_id:str=Field(min_length=36,max_length=36)
+
+class EmptyReferenceAction(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
 
 class RepeatQuote(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -61,6 +70,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         if pilot_owner is None:raise ValueError("Canonical catalog requires owner pilot")
         catalog=CanonicalCatalogClient(client,pilot_owner,allow=True,expand=catalog_expanded())
     pilot=CanonicalPilot(store,client,pilot_owner,catalog=catalog,repeat_enabled=os.environ.get("APIX_MAX_CANONICAL_REPEAT_ENABLED")=="1") if pilot_owner is not None else None
+    refs=CanonicalPhotoRefs(store,client,pilot_owner) if pilot is not None and photo_refs_enabled() and store.engine.dialect.name=="sqlite" else None
     from .canonical_checkout import CanonicalCheckout
     from .canonical_payment_client import CheckoutError
     checkout=CanonicalCheckout(store,payment_client,payment_owner) if payment_client is not None else None
@@ -104,7 +114,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     @app.get("/api/v1/canonical/me")
     def me(who=Depends(actor)):
         view=safe_call(client.me,who[1])
-        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and checkout.allowed(who[1]))} if checkout else {})}
+        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"photo_refs_enabled":bool(refs and view.get("linked") and refs.allowed(who[1])),"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and checkout.allowed(who[1]))} if checkout else {})}
     @app.post("/api/v1/canonical/links/challenges")
     def begin(who=Depends(actor)):return safe_call(client.link,who[1])
     @app.get("/api/v1/canonical/links/challenges/{ident}")
@@ -124,8 +134,12 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         async for part in request.stream():
             raw.extend(part)
             if len(raw)>max_bytes:raise HTTPException(413,"Request too large")
-        try:return model.model_validate_json(raw)
-        except (ValueError,TypeError):raise HTTPException(422,"Некорректные данные") from None
+        def pairs(values):
+            result=dict(values)
+            if len(result)!=len(values):raise ValueError("Duplicate")
+            return result
+        try:return model.model_validate(json.loads(raw,object_pairs_hook=pairs))
+        except (ValueError,TypeError,RecursionError):raise HTTPException(422,"Некорректные данные") from None
     if feed_write:
         @app.get("/api/v1/canonical/feed/{work_id}/like")
         def get_like(work_id:str,who=Depends(actor)):
@@ -184,6 +198,37 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         @app.post("/api/v1/canonical/trends/media")
         async def trend_media(request:Request,who=Depends(actor)):
             return await serve_media(request,who,trend=True)
+    if refs:
+        def ref_call(fn,*args):
+            try:return fn(*args)
+            except PhotoMediaError as exc:raise HTTPException(exc.status,{"code":exc.code}) from None
+            except CanonicalError as exc:raise HTTPException(exc.status,{"code":"canonical_media_unavailable"}) from None
+        @app.get("/api/v1/canonical/photo-refs/sources")
+        def ref_sources(who=Depends(actor)):return {"items":ref_call(refs.sources,who[0],who[1])}
+        @app.get("/api/v1/canonical/photo-refs")
+        def ref_selected(who=Depends(actor)):return {"items":ref_call(refs.selected,who[0],who[1])}
+        @app.post("/api/v1/canonical/photo-refs/select")
+        async def ref_select(request:Request,who=Depends(actor)):
+            body=await small_body(request,ReferenceSelect)
+            return await run_in_threadpool(ref_call,refs.select,who[0],who[1],body.source_id)
+        @app.post("/api/v1/canonical/photo-refs/clear")
+        async def ref_clear(request:Request,who=Depends(actor)):
+            await small_body(request,EmptyReferenceAction)
+            return await run_in_threadpool(ref_call,refs.clear,who[0],who[1])
+        @app.post("/api/v1/canonical/photo-refs/{ident}/advance")
+        async def ref_advance(ident:str,request:Request,who=Depends(actor)):
+            await small_body(request,EmptyReferenceAction)
+            return await run_in_threadpool(ref_call,refs.advance,who[0],who[1],ident)
+        @app.get("/api/v1/canonical/photo-refs/{ident}/download")
+        def ref_download(ident:str,who=Depends(actor)):
+            file,mime,size=ref_call(refs.download,who[0],who[1],ident)
+            def chunks():
+                while True:
+                    part=file.read(65536)
+                    if not part:break
+                    yield part
+            return StreamingResponse(chunks(),media_type=mime,background=BackgroundTask(file.close),
+                headers={"Content-Length":str(size),"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"})
     if pilot:
         def pilot_call(fn,*args,**kwargs):
             try:return fn(*args,**kwargs)
@@ -259,6 +304,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         if works_read and private_works:menu[1].append(button("Мои работы","works"))
         if trend_read:menu.append([button("Тренды","trends")])
         if photo:menu.insert(0,[button("Создать фото" if catalog else "Создать фото · Nano Banana 2","photo")])
+        if photo and refs:menu.insert(1,[button("Фото-рефы","ref-list")])
         if payment:menu.insert(0,[button("Пополнить баланс","payment")])
         return {"text":text[:4000],"attachments":[{"type":"inline_keyboard","payload":{"buttons":[*rows,*menu]}}],"_canonical_reply":True,**({"_canonical_pairing":True} if pairing else {})}
     def link_body(v):
@@ -291,12 +337,40 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             rows.append([button("Отменить черновик","photo_cancel:"+ident)])
         elif state in ("admitting","unknown","processing"):rows=[[button("Проверить статус","photo_status:"+ident)]]
         return body(msgs.get(state,"Статус проверяется."),rows,photo=True)
+    def ref_body(v):
+        labels={"pending":"Готово к переносу","active":"Перенос продолжается","held":"Состояние уточняется; продолжите вручную","complete":"Фото перенесено","expired":"Срок загрузки истёк; выберите исходник снова","rejected":"Перенос отклонён"}
+        text=labels[v["state"]]+". Генерация с референсами пока закрыта."
+        if v["chunk_count"] is not None:text+=f'\nПередано частей: {v["received_count"]}/{v["chunk_count"]}.'
+        rows=[]
+        if v["state"] in ("pending","active","held"):rows.append([button("Продолжить перенос","ref-next:"+v["id"])])
+        rows.append([button("Список фото","ref-list"),button("Очистить выбор","ref-clear")])
+        return body(text,rows,photo=True)
     def photo_handle(cmd,who,action):
         if not pilot or not pilot.allowed(who[1]):return None
         user,actor=who[:2]
         if cmd.name in ("/start","/menu"):
             pilot.draft(user,False)
             return None
+        if refs and action=="ref-list":
+            pilot.draft(user,False)
+            values=refs.sources(user,actor,limit=6);selected=refs.selected(user,actor)
+            text="Фото-рефы: выберите ранее загруженное своё фото. Генерация с референсами пока закрыта.\n"
+            rows=[]
+            for item in values:
+                text+=f'\n{item["filename"]} · {item["size_bytes"]//1024} КБ'
+                rows.append([button("Выбрать "+item["filename"][:45],"ref-select:"+item["id"])])
+            for item in selected:
+                if item["state"] in ("pending","active","held"):rows.append([button("Продолжить перенос","ref-next:"+item["id"])])
+            if selected:rows.append([button("Очистить выбор","ref-clear")])
+            return body(text,rows,photo=True)
+        if refs and action.startswith("ref-select:"):
+            value=refs.select(user,actor,action.split(":",1)[1])
+            return ref_body(refs.advance(user,actor,value["id"]) if value["state"] in ("pending","active","held") else value)
+        if refs and action.startswith("ref-next:"):
+            return ref_body(refs.advance(user,actor,action.split(":",1)[1]))
+        if refs and action=="ref-clear":
+            refs.clear(user,actor)
+            return body("Выбор очищен. Исходные и уже перенесённые фото не удалены.",photo=True)
         if pilot.repeat_enabled and action.startswith("repeat-view:"):
             source=action.split(":",1)[1]
             pilot.draft(user,False)
@@ -373,6 +447,8 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             try:
                 result=photo_handle(cmd,who,action)
                 if result is not None:return result
+            except PhotoMediaError:
+                return body("Фото-реф недоступен. Проверьте выбор и продолжите вручную.",photo=True)
             except PilotError as error:
                 message={"unlinked":"Сначала свяжите аккаунт Telegram.","active_intent":"Есть активный запуск. Проверьте его статус.","invalid_body":"Промпт не подходит. Пришлите текст одним сообщением.","body_too_large":"Промпт слишком длинный.","insufficient_funds":"Недостаточно кредитов в общем аккаунте.","feed_revision_conflict":"Исходная работа изменилась или снята с публикации. Проверьте ленту."}.get(error.code,"Запуск или общий сервис недоступен. Проверьте статус.")
                 return body(message,photo=True)

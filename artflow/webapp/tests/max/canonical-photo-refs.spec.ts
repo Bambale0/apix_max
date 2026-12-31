@@ -1,0 +1,45 @@
+import {expect,test} from "@playwright/test";
+const signed="auth_date="+Math.floor(Date.now()/1000)+"&query_id=photo-refs&user=%7B%22id%22%3A123%7D&hash="+"a".repeat(64);
+
+test("explicit prior owned source transfers, holds until manual resume, previews original and clears selection",async({page})=>{
+  const paths:string[]=[];let advances=0,selected=false;
+  const source="00000000-0000-4000-8000-000000000001",id="00000000-0000-4000-8000-000000000002";
+  const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9j0AAAAASUVORK5CYII=","base64");
+  const pending={id,source_id:source,state:"pending",selected:true,size_bytes:png.length,mime:"image/png",received_count:0,chunk_count:1,error_code:null,media:null};
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  const base="/api/v1/canonical/photo-refs";
+  await page.route("**/api/**",async route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;paths.push(path);
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot",canonical_read:true}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(req.headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/canonical/me")return route.fulfill({json:{linked:true,account_id:"fixture",credits:"3",referral_balance_rub:"0",legacy_max_credits_minor:0,legacy_max_debt_minor:0,photo_refs_enabled:true}});
+    if(path==="/api/v1/canonical/feed")return route.fulfill({json:{items:[],next_cursor:null}});
+    if(path===base+"/sources")return route.fulfill({json:{items:[{id:source,filename:"first.png",mime:"image/png",size_bytes:png.length}]}});
+    if(path===base)return route.fulfill({json:{items:selected?[pending]:[]}});
+    if(path===base+"/select"){expect(req.postDataJSON()).toEqual({source_id:source});selected=true;return route.fulfill({json:pending});}
+    if(path===base+"/"+id+"/advance"){expect(req.postDataJSON()).toEqual({});advances++;
+      return route.fulfill({json:advances===1?{...pending,state:"held",error_code:"canonical_media_unavailable"}:
+        {...pending,state:"complete",received_count:1,media:{media_id:"00000000-0000-4000-8000-000000000003",mime:"image/png",size_bytes:png.length,width:1,height:1,sha256:"a".repeat(64)}}});
+    }
+    if(path===base+"/"+id+"/download")return route.fulfill({body:png,contentType:"image/png"});
+    if(path===base+"/clear"){expect(req.postDataJSON()).toEqual({});selected=false;return route.fulfill({json:{selected:[]}});}
+    throw Error("Unexpected route "+path);
+  });
+  await page.goto("/app/");
+  await expect(page.getByText("Новая загрузка и генерация с референсами пока недоступны.",{exact:false})).toBeVisible({timeout:15000});
+  expect(paths.filter(p=>p.startsWith(base))).toEqual([]);
+  await page.getByRole("button",{name:"Показать мои фото-рефы"}).click();
+  await page.getByRole("button",{name:"Выбрать first.png · 1 КБ"}).click();
+  await expect(page.getByText("Перенос нужно продолжить вручную")).toBeVisible();
+  expect(advances).toBe(1);
+  await page.getByRole("button",{name:"Продолжить перенос"}).click();
+  await expect(page.getByText("Фото перенесено")).toBeVisible();
+  expect(advances).toBe(2);
+  await page.getByRole("button",{name:"Открыть перенесённое фото"}).click();
+  await expect(page.getByAltText("Перенесённый фото-референс")).toBeVisible();
+  await page.getByRole("button",{name:"Очистить выбор фото-рефов"}).click();
+  await expect(page.getByAltText("Перенесённый фото-референс")).toHaveCount(0);
+  expect(paths.filter(p=>/generations|payment|repeat/.test(p))).toEqual([]);
+});
