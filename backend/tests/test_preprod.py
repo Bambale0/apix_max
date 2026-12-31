@@ -774,7 +774,7 @@ def test_native_photo_insufficient_balance_opens_payment_without_invoice(env):
             product_name='Synthetic product',offer_name='Synthetic offer',enabled=True))
     with TestClient(create_app(Settings(str(store.engine.url),TOKEN,'test_max_bot',SECRET),store,
             generation_enabled=True,bot_flows_enabled=True,bot_media_enabled=True,preprod_context=ctx,
-            preview_reference_hosts=('i.oneme.ru',),payments_enabled=True,payment_merchant_ref='synthetic')) as pay_client:
+            manual_credit_test_enabled=True,preview_reference_hosts=('i.oneme.ru',),payments_enabled=True,payment_merchant_ref='synthetic')) as pay_client:
         bot=store,uid,pay_client
         _select_native_photo(bot)
         result=send(bot,message('Нейтральное описание'))
