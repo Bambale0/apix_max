@@ -51,6 +51,9 @@ def make(tmp_path,monkeypatch):
             nonces.add(nonce);path=req.url.path;calls.append((req.method,path,req.content))
             if actor!=str(ACTOR):return httpx.Response(404,json={"detail":{"code":"not_found"}})
             if path=="/internal/v1/me":return httpx.Response(200,json={"linked":True,"account_id":state["account"],"credits":"125.0","referral_balance_rub":"0"} if state["linked"] else {"linked":False})
+            if path=="/internal/v1/catalog":
+                from test_canonical_catalog import extra_photo_registry
+                return httpx.Response(200,json=extra_photo_registry())
             account=state["account"]
             if path=="/internal/v1/media/uploads" and req.method=="POST":
                 spec=json.loads(req.content);assert set(spec)=={"request_key","kind","mime","size_bytes","sha256"} and spec["kind"]=="image"
@@ -284,3 +287,35 @@ def test_multipart_and_native_ingress_account_scoped_exact_original(make,monkeyp
             assert s.scalar(select(func.count(BotMediaImport.id)))==0
             assert s.get(User,uid).credits_minor==999
             for cls in (PaymentInvoice,WalletEntry,GenerationJob):assert s.scalar(select(func.count(cls.id)))==0
+
+
+def test_incoming_photo_requires_explicit_arm_and_preserves_seedream_long_draft(make,monkeypatch):
+    from apix_max.max_media import MaxMediaTransport
+    from apix_max.db import CanonicalVideoDraft,BotReply,CanonicalPhotoIngress
+    from test_bot_flow import message
+    monkeypatch.setenv("APIX_MAX_CANONICAL_PHOTO_INGRESS_ENABLED","1")
+    monkeypatch.setenv("APIX_MAX_CANONICAL_CATALOG_ENABLED","1")
+    monkeypatch.setenv("APIX_MAX_CANONICAL_EXTRA_PHOTO_PILOT_ENABLED","1")
+    cdn_calls=[]
+    def cdn(req):cdn_calls.append(req);raise AssertionError("Unarmed photo download")
+    transport=MaxMediaTransport(httpx.Client(transport=httpx.MockTransport(cdn),trust_env=False),TOKEN,download_hosts=("i.oneme.ru",),enabled=True)
+    c,store,uid,ids,state,calls,uploads,objects=make(transport=transport)
+    h={"X-Max-Bot-Api-Secret":SECRET}
+    with c:
+        def send(event):
+            r=c.post("/api/max/webhook",headers=h,json=event);assert r.status_code==200 and r.json()["queued"]
+            with store.transaction() as s:return s.scalars(select(BotReply).order_by(BotReply.id.desc())).first().payload
+        menu=send(message("/photo",uid=ACTOR));action=next(b["payload"] for row in menu["attachments"][0]["payload"]["buttons"] for b in row if b["text"]=="Seedream 5 Pro")
+        send(callback(action,uid=ACTOR));send(message("a"*4000,uid=ACTOR))
+        attachment={"type":"image","payload":{"url":"https://i.oneme.ru/verified-photo"}}
+        reply=send(message("",uid=ACTOR,attachments=[attachment]))
+        assert "вложение не добавлено" in reply["text"] and "4000/5000" in reply["text"]
+        with store.transaction() as s:
+            draft=s.get(CanonicalVideoDraft,uid);assert draft.model_key=="seedream/5-pro-text-to-image" and draft.prompt=="a"*4000
+            assert s.scalar(select(func.count(CanonicalPhotoIngress.source_id)))==0
+        assert not cdn_calls and not uploads
+        assert "Отправьте одно фото" in send(callback("apix:canonical:ref-upload",uid=ACTOR))["text"]
+        with store.transaction() as s:assert s.get(CanonicalVideoDraft,uid) is None
+        send(message("/start",uid=ACTOR))
+        assert "Сначала откройте" in send(message("",uid=ACTOR,attachments=[attachment]))["text"]
+        assert not cdn_calls and not uploads

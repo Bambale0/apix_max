@@ -31,7 +31,7 @@ def env(tmp_path):
     with store.transaction() as s:
         user=store.get_or_create(s,Identity(ACTOR,"Owner","",None,"ru"));uid=user.id
         user.credits_minor=1000
-    calls=[];state={"linked":True,"admit":"lost","status":"processing","account":ACCOUNT,"recover":False,"catalog_available":True,"expanded":False,"video":False,"seedance":False,"actual":"0.645060","model":"nano-banana-2","receipt_model":None}
+    calls=[];state={"linked":True,"admit":"lost","status":"processing","account":ACCOUNT,"recover":False,"catalog_available":True,"expanded":False,"video":False,"seedance":False,"extra_photos":False,"actual":"0.645060","model":"nano-banana-2","receipt_model":None}
     admitted=threading.Event()
     def handler(req):
         actor=req.headers["x-apix-actor"]
@@ -42,12 +42,12 @@ def env(tmp_path):
         if actor!=str(ACTOR):return httpx.Response(404,json={"detail":{"code":"not_found"}})
         if req.url.path=="/internal/v1/me":return httpx.Response(200,json={"linked":True,"account_id":state["account"],"credits":"125.123456","referral_balance_rub":"5.01"} if state["linked"] else {"linked":False})
         if req.url.path=="/internal/v1/catalog":
-            from test_canonical_catalog import registry,expanded_registry,video_registry,seedance_registry
-            return httpx.Response(200,json=(seedance_registry() if state["seedance"] else video_registry() if state["video"] else expanded_registry() if state["expanded"] else registry()) if state["catalog_available"] else registry([]))
+            from test_canonical_catalog import registry,expanded_registry,video_registry,seedance_registry,extra_photo_registry
+            return httpx.Response(200,json=(extra_photo_registry() if state["extra_photos"] else seedance_registry() if state["seedance"] else video_registry() if state["video"] else expanded_registry() if state["expanded"] else registry()) if state["catalog_available"] else registry([]))
         if req.url.path.endswith("/quote"):
             body=json.loads(req.content)
             if body.get("model") in ("happywan","bytedance/seedance-2-5"):assert body=={"model":body["model"],"prompt":body["prompt"],"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}
-            else:assert set(body)=={"model","prompt","quality","aspect_ratio","count"} and body["model"] in ("nano-banana-2","nano-banana-2.1","nano-banana-3","nano-banana-pro") and body["quality"]=="1K" and body["aspect_ratio"]=="1:1" and body["count"]==1
+            else:assert set(body)=={"model","prompt","quality","aspect_ratio","count"} and body["model"] in ("nano-banana-2","nano-banana-2.1","nano-banana-3","nano-banana-pro","muse-image-2","seedream/5-pro-text-to-image") and body["quality"]==("basic" if body["model"]=="seedream/5-pro-text-to-image" else "1K") and body["aspect_ratio"]=="1:1" and body["count"]==1
             state["model"]=body["model"];q=str(uuid4());return httpx.Response(201,json={"quote_id":q,"model":body["model"],"credits":"0.938268" if state["model"]=="happywan" else "16.000000" if state["model"]=="bytedance/seedance-2-5" else "8.50","expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
         receipt={"job_id":JOB,"status":state["status"],"model":state["receipt_model"] or state["model"],"credits":"0.938268" if state["model"]=="happywan" else "16.000000" if state["model"]=="bytedance/seedance-2-5" else "8.50","media_path":"/internal/v1/generations/"+JOB+"/media" if state["status"]=="done" else None,"recovery_required":state["recover"]}
         if state["model"] in ("happywan","bytedance/seedance-2-5"):receipt["actual_credits"]=None if state["status"]=="processing" else state["actual"]
@@ -400,3 +400,69 @@ def test_seedance_native_ten_chunks_exact_selected_model(seedance_env):
     assert [v for _,p,v in calls if p.endswith("/quote")]==[{"model":"bytedance/seedance-2-5","prompt":"".join(parts),"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}]
     assert not any(path.endswith("/admit") for _,path,_ in calls)
     with store.transaction() as s:assert s.get(CanonicalVideoDraft,uid) is None
+
+
+@pytest.fixture
+def extra_photo_env(tmp_path,monkeypatch):
+    monkeypatch.setenv("APIX_MAX_CANONICAL_CATALOG_ENABLED","1")
+    monkeypatch.setenv("APIX_MAX_CANONICAL_EXTRA_PHOTO_PILOT_ENABLED","1")
+    yield from env.__wrapped__(tmp_path)
+
+@pytest.mark.parametrize("model,quality,count",[("muse-image-2","1K",4000),("seedream/5-pro-text-to-image","basic",5000)],ids=["muse4k","seedream5k"])
+def test_extra_photos_exact_quote_and_receipt(extra_photo_env,model,quality,count):
+    store,uid,web,central,state,calls=extra_photo_env;state["extra_photos"]=True;base="/api/v1/canonical/generations"
+    data=web.get("/api/v1/canonical/catalog",headers=auth()).json()
+    assert {x["model_key"] for x in data["items"]}=={"nano-banana-2","muse-image-2","seedream/5-pro-text-to-image"}
+    v=next(x["variants"][0] for x in data["items"] if x["model_key"]==model)
+    body={"model_key":model,"prompt":"😀"*count,"catalog_revision":data["revision"],"variant_id":v["variant_id"]}
+    def quote(value):return web.post(base+"/quote",headers={**auth(),"Content-Type":"application/json"},content=json.dumps(value,ensure_ascii=False,separators=(",",":")).encode())
+    assert quote({**body,"model_key":"seedream-5.0-pro"}).status_code==422
+    assert quote({**body,"prompt":body["prompt"]+"😀"}).status_code==422
+    q=quote(body).json();assert q["status"]=="quoted" and q["model"]==model
+    assert [v for _,p,v in calls if p.endswith("/quote")]==[{"model":model,"prompt":body["prompt"],"quality":quality,"aspect_ratio":"1:1","count":1}]
+    path=base+"/"+q["id"];assert web.post(path+"/admit",headers=auth()).json()["status"]=="unknown"
+    state["catalog_available"]=False;state["status"]="done"
+    assert web.get(path,headers=auth()).json()["status"]=="done"
+    assert web.get(path+"/media",headers=auth()).content==IMAGE
+    assert sum(path.endswith("/admit") for _,path,_ in calls)==1
+    with store.transaction() as s:
+        assert s.get(User,uid).credits_minor==1000
+        assert s.get(Intent,q["id"]).model_key==model
+
+def test_seedream_native_reuses_long_draft_and_preserves_5k(extra_photo_env):
+    from apix_max.db import CanonicalVideoDraft
+    store,uid,web,_,state,calls=extra_photo_env;state["extra_photos"]=True
+    headers={"X-Max-Bot-Api-Secret":SECRET}
+    def send(event):
+        assert web.post("/api/max/webhook",headers=headers,json=event).json()["queued"]
+        with store.transaction() as s:return s.scalars(select(BotReply).order_by(BotReply.id.desc())).first().payload
+    def button(reply,name):return next(b["payload"] for row in reply["attachments"][0]["payload"]["buttons"] for b in row if b["text"]==name)
+    menu=send(message("/photo",uid=ACTOR));assert "Выберите модель" in menu["text"]
+    action=button(menu,"Seedream 5 Pro")
+    assert "Seedream 5 Pro" in send(callback(action,uid=ACTOR))["text"]
+    first="a"*4000;second="b"*1000
+    reply=send(message(first,uid=ACTOR));old=button(reply,"Готово · стоимость")
+    reply=send(message(second,uid=ACTOR));assert "5000/5000" in reply["text"]
+    assert "Черновик изменился" in send(callback(old,uid=ACTOR))["text"]
+    assert not any(path.endswith("/quote") for _,path,_ in calls)
+    quote=send(callback(button(reply,"Готово · стоимость"),uid=ACTOR))
+    assert "Seedream 5 Pro" in quote["text"] and "8.50" in quote["text"]
+    assert [v for _,p,v in calls if p.endswith("/quote")]==[{"model":"seedream/5-pro-text-to-image","prompt":first+second,"quality":"basic","aspect_ratio":"1:1","count":1}]
+    assert not any(path.endswith("/admit") for _,path,_ in calls)
+    with store.transaction() as s:assert s.get(CanonicalVideoDraft,uid) is None
+
+def test_muse_native_single_prompt_and_seedream_start_reset(extra_photo_env):
+    from apix_max.db import CanonicalVideoDraft
+    store,uid,web,_,state,calls=extra_photo_env;state["extra_photos"]=True
+    headers={"X-Max-Bot-Api-Secret":SECRET}
+    def send(event):
+        assert web.post("/api/max/webhook",headers=headers,json=event).json()["queued"]
+        with store.transaction() as s:return s.scalars(select(BotReply).order_by(BotReply.id.desc())).first().payload
+    def button(reply,name):return next(b["payload"] for row in reply["attachments"][0]["payload"]["buttons"] for b in row if b["text"]==name)
+    menu=send(message("/photo",uid=ACTOR));send(callback(button(menu,"Seedream 5 Pro"),uid=ACTOR))
+    send(message("private long draft",uid=ACTOR));send(message("/start",uid=ACTOR))
+    with store.transaction() as s:assert s.get(CanonicalVideoDraft,uid) is None
+    menu=send(message("/photo",uid=ACTOR));assert "Пришлите" in send(callback(button(menu,"Muse Image 2"),uid=ACTOR))["text"]
+    q=send(message("synthetic image",uid=ACTOR));assert "Muse Image 2" in q["text"]
+    assert [v for _,p,v in calls if p.endswith("/quote")]==[{"model":"muse-image-2","prompt":"synthetic image","quality":"1K","aspect_ratio":"1:1","count":1}]
+    assert not any(path.endswith("/admit") for _,path,_ in calls)
