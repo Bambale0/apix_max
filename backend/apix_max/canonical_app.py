@@ -59,7 +59,7 @@ class PaymentAdmitBody(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     receipt_email:str=Field(min_length=3,max_length=64)
 
-def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,payment_client=None,payment_owner=None,registration_owner=None):
+def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,payment_client=None,payment_owner=None,registration_owner=None,account_mode_owner=None):
     app=FastAPI(title="APIX MAX canonical read",docs_url=None,redoc_url=None,openapi_url=None)
     from .canonical_pilot import CanonicalPilot
     from .canonical_pilot_client import PilotError,valid_uuid
@@ -95,12 +95,13 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         try:return fn(*args)
         except CanonicalError as err:raise HTTPException(err.status,"Общий сервис временно недоступен или действие недоступно.") from None
     def registration_for(actor_id):return registration_owner is not None and actor_id==registration_owner
+    def mode_read_for(actor_id):return account_mode_owner is not None and actor_id==account_mode_owner
     def mode_for(actor_id):
-        if not registration_for(actor_id):return None
+        if not mode_read_for(actor_id):return None
         try:return client.account_mode(actor_id)["mode"]
         except CanonicalError:return None
     def payment_allowed(actor_id,mode=None):
-        return bool(checkout and checkout.allowed(actor_id) and (not registration_for(actor_id) or mode=="telegram_linked"))
+        return bool(checkout and checkout.allowed(actor_id) and (not mode_read_for(actor_id) or mode=="telegram_linked"))
     @app.middleware("http")
     async def no_cache(request,call_next):
         result=await call_next(request)
@@ -125,7 +126,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     def me(who=Depends(actor)):
         view=safe_call(client.me,who[1])
         mode=mode_for(who[1])
-        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"photo_refs_enabled":bool(refs and view.get("linked") and refs.allowed(who[1])),"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and payment_allowed(who[1],mode))} if checkout else {}),**({"registration_pilot_enabled":True,"registration_mode":mode} if registration_for(who[1]) else {})}
+        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"photo_refs_enabled":bool(refs and view.get("linked") and refs.allowed(who[1])),"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and payment_allowed(who[1],mode))} if checkout else {}),**({"registration_pilot_enabled":registration_for(who[1]),"account_mode_read_enabled":True,"registration_mode":mode} if mode_read_for(who[1]) else {})}
     @app.post("/api/v1/canonical/links/challenges")
     def begin(who=Depends(actor)):return safe_call(client.link,who[1])
     @app.get("/api/v1/canonical/links/challenges/{ident}")
@@ -151,6 +152,11 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             return result
         try:return model.model_validate({} if allow_empty and not raw else json.loads(raw,object_pairs_hook=pairs))
         except (ValueError,TypeError,RecursionError):raise HTTPException(422,"Некорректные данные") from None
+    if account_mode_owner is not None:
+        @app.get("/api/v1/canonical/accounts/registration/account")
+        def registration_account(who=Depends(actor)):
+            if not mode_read_for(who[1]):raise HTTPException(404,"Недоступно")
+            return safe_call(client.account_mode,who[1])
     if registration_owner is not None:
         def registration_actor(who=Depends(actor)):
             if not registration_for(who[1]):raise HTTPException(404,"Недоступно")
@@ -158,8 +164,6 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         class RegistrationConfirm(BaseModel):
             model_config=ConfigDict(extra="forbid",strict=True)
             confirm:StrictBool
-        @app.get("/api/v1/canonical/accounts/registration/account")
-        def registration_account(who=Depends(registration_actor)):return safe_call(client.account_mode,who[1])
         @app.post("/api/v1/canonical/accounts/registration/challenges")
         async def registration_begin(request:Request,who=Depends(registration_actor)):
             await small_body(request,EmptyReferenceAction,allow_empty=True)
@@ -310,7 +314,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             return Response(raw,media_type=mime,headers=headers)
     if checkout:
         def payment_call(fn,*args):
-            if registration_for(args[1]) and not payment_allowed(args[1],mode_for(args[1])):raise HTTPException(403,{"code":"payment_not_eligible"})
+            if mode_read_for(args[1]) and not payment_allowed(args[1],mode_for(args[1])):raise HTTPException(403,{"code":"payment_not_eligible"})
             try:return fn(*args)
             except CheckoutError as exc:raise HTTPException(exc.status,{"code":exc.code}) from None
             except CanonicalError as exc:raise HTTPException(exc.status,{"code":"unavailable"}) from None
@@ -342,9 +346,9 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         @app.get("/api/v1/canonical/payments/{ident}")
         def payment_status(ident:str,who=Depends(actor)):return payment_call(checkout.status,who[0],who[1],ident)
     def button(label,payload):return {"type":"callback","text":label,"payload":"apix:canonical:"+payload}
-    def body(text,rows=(),pairing=False,photo=False,private_works=False,payment=False,registration_mode=None):
+    def body(text,rows=(),pairing=False,photo=False,private_works=False,payment=False,registration_mode=None,registration_enabled=False):
         menu=[[button("Связать аккаунт","link"),button("Баланс","me")],[button("Лента","feed")],[{"type":"open_app","text":"Открыть приложение","web_app":settings.bot_username}]]
-        if registration_mode=="none":menu[0]=[button("Создать аккаунт APIX","register"),button("Связать Telegram","link")]
+        if registration_mode=="none" and registration_enabled:menu[0]=[button("Создать аккаунт APIX","register"),button("Связать Telegram","link")]
         if registration_mode=="max_only":menu[0]=[button("Баланс","me")]
         if works_read and private_works:menu[1].append(button("Мои работы","works"))
         if trend_read:menu.append([button("Тренды","trends")])
@@ -552,7 +556,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 if not current.get("linked") or current.get("account_id")!=v["account_id"] or client.account_mode(actor_id)["mode"]!="max_only":raise CanonicalError()
                 return body(f'Аккаунт APIX подключён. Общий баланс: {current["credits"]} кредитов.',registration_mode="max_only")
             if v["state"]=="pending":
-                return body("Создать отдельный аккаунт APIX с нулевым балансом? Старый MAX баланс и Telegram аккаунт не переносятся. Если у вас есть APIX в Telegram, отмените и выберите привязку.",[[button("Подтвердить создание","register-confirm:"+ident)],[button("Проверить статус","register-status:"+ident),button("Отменить","register-cancel:"+ident)]],registration_mode="none")
+                return body("Создать отдельный аккаунт APIX с нулевым балансом? Старый MAX баланс и Telegram аккаунт не переносятся. Если у вас есть APIX в Telegram, отмените и выберите привязку.",[[button("Подтвердить создание","register-confirm:"+ident)],[button("Проверить статус","register-status:"+ident),button("Отменить","register-cancel:"+ident)]],registration_mode="none",registration_enabled=True)
             return body("Запрос создания отменён или истёк.",registration_mode=registration_mode)
 
         if payment_available and (name=="/topup" or action=="payment"):
@@ -570,11 +574,11 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 return body(message,photo=True)
         if name in ("/start","/menu","/help"):
             available=bool(pilot and pilot.allowed(actor_id))
-            return body("APIX · общий аккаунт. Привязка, баланс и общая лента. "+(("Пилот фото доступен после привязки и проверки каталога." if catalog else "Пилот Nano Banana 2 доступен после привязки.") if available else "Генерация закрыта.")+(" Тестовое пополнение доступно." if payment_available else " Покупки закрыты.")+" Старые MAX работы и баланс не перенесены.",photo=available,private_works=works_read and client.me(actor_id).get("linked") is True,payment=payment_available,registration_mode=registration_mode)
+            return body("APIX · общий аккаунт. Привязка, баланс и общая лента. "+(("Пилот фото доступен после привязки и проверки каталога." if catalog else "Пилот Nano Banana 2 доступен после привязки.") if available else "Генерация закрыта.")+(" Тестовое пополнение доступно." if payment_available else " Покупки закрыты.")+" Старые MAX работы и баланс не перенесены.",photo=available,private_works=works_read and client.me(actor_id).get("linked") is True,payment=payment_available,registration_mode=registration_mode,registration_enabled=registration_for(actor_id))
         if name=="/balance" or action=="me":
             v=client.me(actor_id)
             text="Общий аккаунт не связан." if not v["linked"] else f'Общий баланс: {v["credits"]} кредитов.\nРеферальный баланс: {v["referral_balance_rub"]} ₽.'
-            return body(text+f"\nСтарый баланс MAX (отдельно, не перенесён): {who[2]//100}.{who[2]%100:02d} кредитов. Только просмотр.",private_works=v["linked"],payment=payment_available,registration_mode=registration_mode)
+            return body(text+f"\nСтарый баланс MAX (отдельно, не перенесён): {who[2]//100}.{who[2]%100:02d} кредитов. Только просмотр.",private_works=v["linked"],payment=payment_available,registration_mode=registration_mode,registration_enabled=registration_for(actor_id))
         if name=="/linkmax" or action=="link":return link_body(client.link(actor_id))
         if action and ":" in action:
             method,ident=action.split(":",1)

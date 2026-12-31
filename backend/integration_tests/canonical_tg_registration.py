@@ -70,6 +70,24 @@ async def test_max_native_and_miniapp_registration_actual_tg(pg,monkeypatch,tmp_
             assert web.get('/api/v1/canonical/payments/plans',headers=h).status_code==403
             assert not any('/payments/' in p for _,p,_ in transport.calls)
             assert sum(p.endswith('/confirm') for _,p,_ in transport.calls)==1
+        # Freeze creation in both services, keep independently authorized read.
+        monkeypatch.setattr(settings,'APIX_CANONICAL_REGISTRATION_ENABLED',False)
+        monkeypatch.setattr(settings,'APIX_CANONICAL_ACCOUNT_MODE_ENABLED',True)
+        monkeypatch.setattr(settings,'APIX_CANONICAL_ACCOUNT_MODE_MAX_SUBJECTS',[1001])
+        monkeypatch.setenv('APIX_MAX_CANONICAL_REGISTRATION_ENABLED','0')
+        monkeypatch.setenv('APIX_MAX_CANONICAL_ACCOUNT_MODE_ENABLED','1')
+        monkeypatch.setenv('APIX_MAX_CANONICAL_ACCOUNT_MODE_OWNER_MAX_ID','1001')
+        next_client=CanonicalClient(Config(ORIGIN,'fixture',CENTRAL_SECRET),httpx.Client(transport=transport))
+        next_payment=CanonicalPaymentClient(Config(ORIGIN,'fixture',CENTRAL_SECRET),httpx.Client(transport=transport),checkout_hosts={'checkout.example.test'})
+        with TestClient(create_app(config,store,canonical_client=next_client,canonical_payment_client=next_payment,canonical_payment_owner=1001)) as web:
+            view=web.get('/api/v1/canonical/me',headers=h).json()
+            assert view['registration_pilot_enabled'] is False and view['registration_mode']=='max_only' and not view['payment_pilot_enabled']
+            assert web.post(prefix,headers=h,json={}).status_code==404
+            assert web.get('/api/v1/canonical/payments/plans',headers=h).status_code==403
+            monkeypatch.setattr(settings,'APIX_CANONICAL_ACCOUNT_MODE_ENABLED',False)
+            assert web.get('/api/v1/canonical/me',headers=h).json()['registration_mode'] is None
+            assert web.get('/api/v1/canonical/payments/plans',headers=h).status_code==403
+            assert not any('/payments/' in p for _,p,_ in transport.calls)
         with store.transaction() as s:
             assert s.scalar(select(User).where(User.max_user_id==1001)).credits_minor==0
             for model in (GenerationJob,WalletEntry,PaymentInvoice,CanonicalPaymentIntent):assert s.scalar(select(func.count(model.id)))==0

@@ -8,7 +8,7 @@ import {readMaxInitData} from "@/lib/max";
 import {CanonicalLike,CanonicalPublication,type Work,type WorksPage} from "./canonical-feed-actions";
 import {CanonicalTrends} from "./canonical-trends";
 
-type Account={linked:boolean;account_id?:string;registration_pilot_enabled?:boolean;registration_mode?:"none"|"telegram_linked"|"max_only"|null;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean;payment_pilot_enabled?:boolean;catalog_read_enabled?:boolean;repeat_pilot_enabled?:boolean;photo_refs_enabled?:boolean};
+type Account={linked:boolean;account_id?:string;registration_pilot_enabled?:boolean;account_mode_read_enabled?:boolean;registration_mode?:"none"|"telegram_linked"|"max_only"|null;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean;payment_pilot_enabled?:boolean;catalog_read_enabled?:boolean;repeat_pilot_enabled?:boolean;photo_refs_enabled?:boolean};
 type Registration={challenge_id:string;state:"pending"|"confirmed"|"expired"|"cancelled";expires_at:string;account_id?:string};
 type Challenge={challenge_id:string;state:"pending_tg"|"pending_max"|"linked"|"expired"|"cancelled";expires_at:string;code?:string};
 type Item={id:string;kind:"image"|"video";model:string;likes:number;shares:number;repeat_count:number;can_repeat:false;media:{handle:string;type:"image"|"video"}[]};
@@ -102,11 +102,11 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
     <p className="text-sm">{account?.feed_write_enabled?"Общая лента: реакции доступны для связанного тестового аккаунта.":"Режим просмотра."} {account?.payment_pilot_enabled?"Пополнение доступно в тестовом контуре.":"Покупки пока недоступны."} {account?.repeat_pilot_enabled?"Доступен повтор подходящих работ.":"Повторы закрыты."} Админка пока недоступна. {account?.photo_pilot_enabled?(account.catalog_read_enabled?"Доступность моделей проверяется в общем каталоге.":"Открыт пилот фото Nano Banana 2."):"Генерации закрыты."} Старые MAX работы и баланс не перенесены.</p>
     <section className="rounded-xl border p-4 grid gap-2">
       <h2 className="font-semibold">Общий баланс</h2>
-      {account?account.linked?<><p>{account.credits} кредитов</p><p>Реферальный баланс: {account.referral_balance_rub} ₽</p></>:<p>{account.registration_pilot_enabled?"Аккаунт APIX не подключён.":"Аккаунт Telegram не связан."}</p>:<p>Баланс пока недоступен.</p>}
+      {account?account.linked?<><p>{account.credits} кредитов</p><p>Реферальный баланс: {account.referral_balance_rub} ₽</p></>:<p>{account.account_mode_read_enabled?"Аккаунт APIX не подключён.":"Аккаунт Telegram не связан."}</p>:<p>Баланс пока недоступен.</p>}
       {account&&<p className="text-xs">Старый баланс MAX (отдельно, не перенесён): {legacy(account.legacy_max_credits_minor)} кредитов. Только просмотр.{account.legacy_max_debt_minor>0?" Есть локальный долг: "+legacy(account.legacy_max_debt_minor)+".":""}</p>}
-      {account?.registration_pilot_enabled&&account.registration_mode==="max_only"&&<p>Аккаунт APIX подключён.</p>}
-      {account?.registration_pilot_enabled&&account.registration_mode===null&&<p role="status">Тип аккаунта пока не подтверждён. Обновите данные.</p>}
-      {!account?.linked&&!pending&&!registrationPending&&(!account?.registration_pilot_enabled||account.registration_mode==="none")&&<button className="rounded-lg border p-3" disabled={busy} onClick={()=>link("create")}>{account?.registration_pilot_enabled?"Связать Telegram":"Связать аккаунт"}</button>}
+      {account?.account_mode_read_enabled&&account.registration_mode==="max_only"&&<p>Аккаунт APIX подключён.</p>}
+      {account?.account_mode_read_enabled&&account.registration_mode===null&&<p role="status">Тип аккаунта пока не подтверждён. Обновите данные.</p>}
+      {!account?.linked&&!pending&&!registrationPending&&(!account?.account_mode_read_enabled||account.registration_mode==="none")&&<button className="rounded-lg border p-3" disabled={busy} onClick={()=>link("create")}>{account?.registration_pilot_enabled?"Связать Telegram":"Связать аккаунт"}</button>}
       {account?.registration_pilot_enabled&&account.registration_mode==="none"&&!pending&&!registrationPending&&<button className="rounded-lg border p-3" disabled={busy} onClick={()=>register("create")}>Создать аккаунт APIX</button>}
       {account?.registration_pilot_enabled&&registration&&<section className="grid gap-2" aria-label="Создание аккаунта APIX">
        {registrationPending?<><p>Создать отдельный аккаунт APIX с нулевым балансом? Старый MAX баланс и Telegram аккаунт не переносятся. Если у вас есть APIX в Telegram, отмените запрос и выберите привязку.</p>
