@@ -206,6 +206,44 @@ class CanonicalPhotoReferenceTransfer(Base):
     updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
+class CanonicalAVReferenceTransfer(Base):
+    """Owner/account-bound original AV transfer receipt, not provider state."""
+    __tablename__="max_canonical_av_reference_transfers"
+    __table_args__=(
+        UniqueConstraint("user_id","account_id","source_id","sha256",name="uq_max_canonical_av_ref_source"),
+        UniqueConstraint("user_id","account_id","request_key",name="uq_max_canonical_av_ref_request"),
+        Index("ix_max_canonical_av_ref_active","user_id","account_id","kind",unique=True,
+            sqlite_where=text("selected = 1 AND state IN ('pending','active','held')"),
+            postgresql_where=text("selected IS TRUE AND state IN ('pending','active','held')")),
+    )
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    source_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    kind:Mapped[str]=mapped_column(String(8),nullable=False)
+    mime:Mapped[str]=mapped_column(String(128),nullable=False)
+    size_bytes:Mapped[int]=mapped_column(Integer,nullable=False)
+    request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    upload_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    media_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    media_mime:Mapped[str|None]=mapped_column(String(128),nullable=True)
+    width:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    height:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    duration_ms:Mapped[int|None]=mapped_column(BigInteger,nullable=True)
+    metadata_version:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    chunk_bytes:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    received_count:Mapped[int]=mapped_column(Integer,nullable=False,default=0)
+    expires_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    state:Mapped[str]=mapped_column(String(16),nullable=False)
+    selected:Mapped[bool]=mapped_column(Boolean,nullable=False,default=True)
+    claim_token:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    claimed_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    error_code:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
 class CanonicalPhotoEditDraft(Base):
     """Explicit ordered local selected transfer slots; holds no raw prompt."""
     __tablename__="max_canonical_photo_edit_drafts"
@@ -226,6 +264,30 @@ class CanonicalPhotoIngress(Base):
     sha256:Mapped[str]=mapped_column(String(64),nullable=False)
     size_bytes:Mapped[int]=mapped_column(Integer,nullable=False)
     created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalAVIngress(Base):
+    __tablename__="max_canonical_av_ingress"
+    __table_args__=(UniqueConstraint("user_id","account_id","kind","sha256",name="uq_max_canonical_av_ingress_digest"),)
+    source_id:Mapped[str]=mapped_column(ForeignKey("max_media_objects.id"),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    kind:Mapped[str]=mapped_column(String(8),nullable=False)
+    sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    size_bytes:Mapped[int]=mapped_column(Integer,nullable=False)
+    duration_ms:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    width:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    height:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalAVIngressDraft(Base):
+    __tablename__="max_canonical_av_ingress_drafts"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    kind:Mapped[str]=mapped_column(String(8),nullable=False)
+    expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    active:Mapped[bool]=mapped_column(Boolean,nullable=False)
 
 
 class CanonicalPhotoIngressDraft(Base):

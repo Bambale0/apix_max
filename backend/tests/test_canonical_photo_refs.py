@@ -26,7 +26,7 @@ def sha(value):return hashlib.sha256(value).hexdigest()
 
 @pytest.fixture
 def make(tmp_path,monkeypatch):
-    def make(enabled=True,transport=None):
+    def make(enabled=True,transport=None,av_transport=None):
         monkeypatch.setenv("APIX_MAX_CANONICAL_PHOTO_REFS_ENABLED","1" if enabled else "0")
         store=Store("sqlite:///"+str(tmp_path/"refs.db"));store.initialize_local_schema()
         with store.transaction() as s:
@@ -41,7 +41,7 @@ def make(tmp_path,monkeypatch):
         def receipt(u):
             if u["media_id"]:
                 return {"upload_id":u["id"],"state":"complete","media":objects[u["media_id"]]["meta"]}
-            return {"upload_id":u["id"],"state":"active","chunk_bytes":8,"size_bytes":u["spec"]["size_bytes"],"expires_at":u["expires"],
+            return {"upload_id":u["id"],"state":"active","chunk_bytes":u["step"],"size_bytes":u["spec"]["size_bytes"],"expires_at":u["expires"],
                     "received":[{"index":i,"sha256":"0"*64 if state["bad_received"] else sha(data)} for i,data in sorted(u["parts"].items())]}
         def remote(req):
             actor=req.headers["x-apix-actor"];nonce=req.headers["x-apix-nonce"];stamp=req.headers["x-apix-timestamp"]
@@ -56,13 +56,13 @@ def make(tmp_path,monkeypatch):
                 return httpx.Response(200,json=extra_photo_registry())
             account=state["account"]
             if path=="/internal/v1/media/uploads" and req.method=="POST":
-                spec=json.loads(req.content);assert set(spec)=={"request_key","kind","mime","size_bytes","sha256"} and spec["kind"]=="image"
+                spec=json.loads(req.content);assert set(spec)=={"request_key","kind","mime","size_bytes","sha256"} and spec["kind"] in ("image","video","audio")
                 key=(account,spec["request_key"]);ident=keys.get(key)
                 if ident:
                     u=uploads[ident];assert u["spec"]==spec
                 else:
                     ident=str(uuid4());keys[key]=ident
-                    u={"id":ident,"account":account,"spec":spec,"parts":{},"media_id":None,"expires":(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()};uploads[ident]=u
+                    u={"id":ident,"account":account,"spec":spec,"parts":{},"step":8 if spec["kind"]=="image" else 8192,"media_id":None,"expires":(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat()};uploads[ident]=u
                 if state["lose_start"]:state["lose_start"]=False;raise httpx.ReadTimeout("synthetic start loss")
                 return httpx.Response(201,json=receipt(u))
             prefix="/internal/v1/media/uploads/"
@@ -74,7 +74,7 @@ def make(tmp_path,monkeypatch):
                     index=int(rest[1]);part=req.content
                     assert req.method=="PUT" and req.headers["x-apix-body-sha256"]==sha(part) and req.headers["content-length"]==str(len(part))
                     assert req.headers.get("transfer-encoding") is None and req.headers.get("content-encoding") is None
-                    assert len(part)==min(8,u["spec"]["size_bytes"]-index*8)
+                    assert len(part)==min(u["step"],u["spec"]["size_bytes"]-index*u["step"])
                     assert index not in u["parts"] or u["parts"][index]==part
                     u["parts"][index]=part
                     if state["lose_chunk"]:state["lose_chunk"]=False;raise httpx.ReadTimeout("synthetic chunk loss")
@@ -85,7 +85,10 @@ def make(tmp_path,monkeypatch):
                     assert len(data)==u["spec"]["size_bytes"] and sha(data)==u["spec"]["sha256"]
                     if not u["media_id"]:
                         media_id=str(uuid4());u["media_id"]=media_id
-                        objects[media_id]={"account":account,"data":data,"meta":{"media_id":media_id,"kind":"image","mime":"image/png","size_bytes":len(data),"sha256":sha(data),"width":20,"height":10}}
+                        kind=u["spec"]["kind"]
+                        meta={"media_id":media_id,"kind":kind,"mime":"image/png" if kind=="image" else u["spec"]["mime"],"size_bytes":len(data),"sha256":sha(data),"width":20 if kind=="image" else 64 if kind=="video" else None,"height":10 if kind=="image" else 48 if kind=="video" else None}
+                        if kind!="image":meta.update(duration_ms=1000,metadata_version=2)
+                        objects[media_id]={"account":account,"data":data,"meta":meta}
                     if state["lose_commit"]:state["lose_commit"]=False;raise httpx.ReadTimeout("synthetic commit loss")
                     return httpx.Response(200,json=receipt(u))
             if path.startswith("/internal/v1/media/"):
@@ -93,7 +96,7 @@ def make(tmp_path,monkeypatch):
                 if not obj or obj["account"]!=account:return httpx.Response(404,json={"detail":{"code":"not_found"}})
                 if not rest:return httpx.Response(200,json={**obj["meta"],**({"sha256":"f"*64} if state["bad_metadata"] else {})})
                 data=obj["data"] if not state["bad_download"] else b"x"*len(obj["data"])
-                return httpx.Response(200,headers={"Content-Type":"image/png","Content-Length":str(len(data))},content=data)
+                return httpx.Response(200,headers={"Content-Type":obj["meta"]["mime"],"Content-Length":str(len(data))},content=data)
             if path=="/internal/v1/generations/photo-edit/quote":
                 body=json.loads(req.content)
                 assert set(body)=={"model","mode","prompt","quality","aspect_ratio","count","media_ids"}
@@ -112,9 +115,9 @@ def make(tmp_path,monkeypatch):
             raise AssertionError("Unexpected remote path")
         central=CanonicalPilotClient(Config(ORIGIN,"media-test",KEY),httpx.Client(transport=httpx.MockTransport(remote)))
         settings=Settings(str(store.engine.url),TOKEN,"test_max_bot",SECRET)
-        if transport is not None:
+        if transport is not None or av_transport is not None:
             from apix_max.canonical_app import create_read_app
-            app=create_read_app(settings,store,central,pilot_owner=ACTOR,photo_ingress_transport=transport)
+            app=create_read_app(settings,store,central,pilot_owner=ACTOR,photo_ingress_transport=transport,av_ingress_transport=av_transport)
         else:app=create_app(settings,store,canonical_client=central,canonical_pilot_owner=ACTOR)
         return TestClient(app),store,owner_id,ids,state,calls,uploads,objects
     return make
@@ -310,12 +313,13 @@ def test_incoming_photo_requires_explicit_arm_and_preserves_seedream_long_draft(
     from test_bot_flow import message
     monkeypatch.setenv("APIX_MAX_CANONICAL_PHOTO_INGRESS_ENABLED","1")
     monkeypatch.setenv("APIX_MAX_CANONICAL_NB2_EDIT_ENABLED","1")
+    monkeypatch.setenv("APIX_MAX_CANONICAL_VIDEO_REFS_ENABLED","1")
     monkeypatch.setenv("APIX_MAX_CANONICAL_CATALOG_ENABLED","1")
     monkeypatch.setenv("APIX_MAX_CANONICAL_EXTRA_PHOTO_PILOT_ENABLED","1")
     cdn_calls=[]
     def cdn(req):cdn_calls.append(req);raise AssertionError("Unarmed photo download")
     transport=MaxMediaTransport(httpx.Client(transport=httpx.MockTransport(cdn),trust_env=False),TOKEN,download_hosts=("i.oneme.ru",),enabled=True)
-    c,store,uid,ids,state,calls,uploads,objects=make(transport=transport)
+    c,store,uid,ids,state,calls,uploads,objects=make(transport=transport,av_transport=transport)
     h={"X-Max-Bot-Api-Secret":SECRET}
     with c:
         def send(event):
@@ -329,6 +333,8 @@ def test_incoming_photo_requires_explicit_arm_and_preserves_seedream_long_draft(
         with store.transaction() as s:
             draft=s.get(CanonicalVideoDraft,uid);assert draft.model_key=="seedream/5-pro-text-to-image" and draft.prompt=="a"*4000
             assert s.scalar(select(func.count(CanonicalPhotoIngress.source_id)))==0
+        av_reply=send(message("",uid=ACTOR,attachments=[{"type":"video","payload":{"url":"https://i.oneme.ru/verified-clip"}}]))
+        assert "вложение не добавлено" in av_reply["text"] and "4000/5000" in av_reply["text"]
         assert not cdn_calls and not uploads
         assert "Отправьте одно фото" in send(callback("apix:canonical:ref-upload",uid=ACTOR))["text"]
         with store.transaction() as s:assert s.get(CanonicalVideoDraft,uid) is None
