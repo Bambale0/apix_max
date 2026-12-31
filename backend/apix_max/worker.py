@@ -19,11 +19,14 @@ class ExpiredReply(RuntimeError):pass
 class CancelledReply(RuntimeError):pass
 
 
-def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool = False, preview_transport=None) -> str:
+def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool = False, preview_transport=None, canonical_only=False) -> str:
     if not enabled:
         return "disabled"
     with store.transaction() as session:
-        candidate = session.scalar(select(BotReply).where(BotReply.status == "pending")
+        query=select(BotReply).where(BotReply.status == "pending")
+        if canonical_only:query=query.where(BotReply.payload["_canonical_reply"].as_boolean().is_(True))
+        else:query=query.where(BotReply.payload["_canonical_reply"].as_boolean().is_not(True))
+        candidate = session.scalar(query
                                    .order_by(BotReply.id).limit(1))
         if candidate is None:
             return "idle"
@@ -45,7 +48,11 @@ def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool 
         ).values(status=state).returning(BotReply.id))
         if result is None:
             return "busy"
-        reply_id, uid, payload, callback_id = candidate.id, candidate.max_user_id, candidate.payload, candidate.callback_id
+        reply_id, uid, payload, callback_id = candidate.id, candidate.max_user_id, dict(candidate.payload), candidate.callback_id
+        # A visible short-lived link code is scrubbed from durable storage at claim,
+        # even if the send is subsequently ambiguous or expires.
+        pairing=payload.pop("_canonical_pairing",False);payload.pop("_canonical_reply",None)
+        if pairing:session.execute(update(BotReply).where(BotReply.id==reply_id).values(payload={"redacted":True,"_canonical_reply":True}))
     if state != "sending":
         return state
     # The claim commits before the network call. Crash/timeout = sending/unknown,
@@ -126,7 +133,8 @@ def main():
     settings = Settings.from_env()
     store = Store(settings.database_url)
     with httpx.Client(timeout=httpx.Timeout(10.0, connect=3.0), follow_redirects=False) as client:
-        print(drain_once(store, client, token=settings.bot_token, enabled=True))
+        from .canonical_client import enabled
+        print(drain_once(store, client, token=settings.bot_token, enabled=True,canonical_only=enabled()))
 
 
 if __name__ == "__main__":

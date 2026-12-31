@@ -94,18 +94,19 @@ def bounded_json(client, method, url, *, limit, **kwargs):
 class TestPoller:
     __test__ = False
 
-    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False, reference_worker=None, preprod_results=False):
+    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False, reference_worker=None, preprod_results=False,canonical_only=False):
         if local_api not in (LOCAL_API, 'http://127.0.0.1:8000'):
             raise ValueError('Local webhook must use the dedicated service or loopback')
         self.settings, self.store, self.client, self.cursor = settings, store, client, cursor
         self.local_api = local_api
         self.auth = {'Authorization': settings.bot_token}
         self.marker = read_marker(cursor)
-        self.reference_worker=reference_worker
+        self.canonical_only=canonical_only
+        self.reference_worker=None if canonical_only else reference_worker
         self.reference_future=None
-        self.preprod_results=preprod_results
+        self.preprod_results=preprod_results and not canonical_only
         self.result_future=None
-        self.card_preview_transport = MaxResultTransport(client,settings.bot_token,upload_hosts=UPLOAD_HOSTS,enabled=True) if card_previews else None
+        self.card_preview_transport = MaxResultTransport(client,settings.bot_token,upload_hosts=UPLOAD_HOSTS,enabled=True) if card_previews and not canonical_only else None
 
     def import_reference(self):
         with httpx.Client(timeout=httpx.Timeout(20,connect=5),trust_env=False,follow_redirects=False,verify=os.environ.get('SSL_CERT_FILE') or True) as client:
@@ -137,7 +138,7 @@ class TestPoller:
         if health.get('status') != 'ok':
             raise PollHeld('Local API is not ready')
         config = bounded_json(self.client, 'GET', self.local_api+'/api/v1/auth/config', limit=4096)
-        if config.get('platform') != 'max' or config.get('bot_username') != self.settings.bot_username:
+        if config.get('platform') != 'max' or config.get('bot_username') != self.settings.bot_username or bool(config.get('canonical_read'))!=self.canonical_only:
             raise PollHeld('Local MAX API identity mismatch')
 
     def poll_once(self):
@@ -160,7 +161,7 @@ class TestPoller:
                 continue
             if update.get('update_type') == 'bot_started' and update.get('chat_type', 'dialog') != 'dialog':
                 continue
-            if parse_command(update, native=True) is None:
+            if parse_command(update, native=True,canonical=self.canonical_only) is None:
                 continue
             if len(json.dumps(update, ensure_ascii=False).encode()) > MAX_UPDATE:
                 raise PollHeld('Oversized update')
@@ -171,7 +172,7 @@ class TestPoller:
         persist_marker(self.cursor, next_marker)
         self.marker = next_marker
         for _ in range(40):
-            state = drain_once(self.store, self.client, token=self.settings.bot_token, enabled=True,preview_transport=self.card_preview_transport)
+            state = drain_once(self.store, self.client, token=self.settings.bot_token, enabled=True,preview_transport=self.card_preview_transport,canonical_only=self.canonical_only)
             if state == 'idle':
                 break
             if state in ('rate_limited', 'busy'):
@@ -209,8 +210,9 @@ def main():
     with exclusive_cursor(cursor), ThreadPoolExecutor(max_workers=2) as reference_worker, httpx.Client(timeout=httpx.Timeout(40, connect=5), follow_redirects=False, trust_env=False, verify=os.environ.get('SSL_CERT_FILE') or True) as client:
         from .model_policy import NeironychOnly
         store=Store(settings.database_url);store.model_policy=NeironychOnly()
+        from .canonical_client import enabled
         poller = TestPoller(settings, store, client, cursor,
-                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True,reference_worker=reference_worker,preprod_results=os.environ.get("MAX_DEDICATED_PREPROD")=="1")
+                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True,reference_worker=reference_worker,preprod_results=os.environ.get("MAX_DEDICATED_PREPROD")=="1",canonical_only=enabled())
         last_check = None
         while True:
             try:
