@@ -1,5 +1,6 @@
 """Isolated canonical read mode: no legacy mutation routes are mounted."""
 import hmac
+import re
 import json
 from datetime import datetime,timezone
 from pathlib import Path
@@ -9,11 +10,12 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select,update
-from pydantic import BaseModel,Field,ConfigDict
+from pydantic import BaseModel,Field,ConfigDict,StrictBool,StrictInt
 from .auth import verify_launch,InvalidLaunch
 from .bot import parse_command
 from .db import User,BotReply
 from .canonical_client import CanonicalError,UUID
+from .canonical_feed import FeedInteractions,flags
 
 class MediaRead(BaseModel):
     handle:str=Field(min_length=1,max_length=4096)
@@ -22,11 +24,22 @@ class PhotoQuote(BaseModel):
     model_config=ConfigDict(extra='forbid')
     prompt:str=Field(min_length=1,max_length=20000)
 
+class LikeIntent(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    liked:StrictBool
+
+class PublicationIntent(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    published:StrictBool
+    expected_revision:StrictInt=Field(ge=0,lt=2**63)
+
 def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
     app=FastAPI(title="APIX MAX canonical read",docs_url=None,redoc_url=None,openapi_url=None)
     from .canonical_pilot import CanonicalPilot
     from .canonical_pilot_client import PilotError,valid_uuid
     pilot=CanonicalPilot(store,client,pilot_owner) if pilot_owner is not None else None
+    feed_write,works_read=flags(owner_max_id)
+    interactions=FeedInteractions(client,feed_write,works_read)
     def authorize(identity):
         if owner_max_id is not None and identity.max_user_id!=owner_max_id:raise HTTPException(403,"Доступ ограничен")
         with store.transaction() as s:
@@ -61,7 +74,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
     @app.get("/api/v1/canonical/me")
     def me(who=Depends(actor)):
         view=safe_call(client.me,who[1])
-        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]))} if pilot else {})}
+        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]))} if pilot else {})}
     @app.post("/api/v1/canonical/links/challenges")
     def begin(who=Depends(actor)):return safe_call(client.link,who[1])
     @app.get("/api/v1/canonical/links/challenges/{ident}")
@@ -73,21 +86,58 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
     @app.get("/api/v1/canonical/feed")
     def feed(limit:int=Query(default=20,ge=1,le=50),cursor:str|None=Query(default=None,max_length=2048),who=Depends(actor)):
         return safe_call(client.feed,who[1],limit,cursor)
-    @app.post("/api/v1/canonical/media")
-    async def media(request:Request,who=Depends(actor)):
+    async def small_body(request,model,max_bytes=1024):
+        raw=bytearray()
+        async for part in request.stream():
+            raw.extend(part)
+            if len(raw)>max_bytes:raise HTTPException(413,"Request too large")
+        try:return model.model_validate_json(raw)
+        except (ValueError,TypeError):raise HTTPException(422,"Некорректные данные") from None
+    if feed_write:
+        @app.get("/api/v1/canonical/feed/{work_id}/like")
+        def get_like(work_id:str,who=Depends(actor)):
+            return safe_call(interactions.like,who[1],work_id)
+        @app.put("/api/v1/canonical/feed/{work_id}/like")
+        async def put_like(work_id:str,request:Request,who=Depends(actor)):
+            body=await small_body(request,LikeIntent)
+            return await run_in_threadpool(safe_call,interactions.like,who[1],work_id,body.liked)
+    if works_read:
+        @app.get("/api/v1/canonical/works")
+        def works(limit:int=Query(default=20,ge=1,le=50),cursor:str|None=Query(default=None,max_length=2048),who=Depends(actor)):
+            return safe_call(interactions.works,who[1],limit,cursor)
+    if feed_write and works_read:
+        @app.get("/api/v1/canonical/feed/{work_id}/publication")
+        def get_publication(work_id:str,who=Depends(actor)):
+            return safe_call(interactions.publication,who[1],work_id)
+        @app.put("/api/v1/canonical/feed/{work_id}/publication")
+        async def put_publication(work_id:str,request:Request,who=Depends(actor)):
+            body=await small_body(request,PublicationIntent)
+            return await run_in_threadpool(safe_call,interactions.publication,who[1],work_id,body.published,body.expected_revision)
+    async def serve_media(request:Request,who,private=False):
         raw=bytearray()
         async for part in request.stream():
             raw.extend(part)
             if len(raw)>8192:raise HTTPException(413,"Request too large")
         try:body=MediaRead.model_validate_json(raw)
         except (ValueError,TypeError):raise HTTPException(400,"Invalid media request") from None
-        file,mime,size=await run_in_threadpool(safe_call,client.media,who[1],body.handle)
+        if private:
+            await run_in_threadpool(safe_call,interactions.linked,who[1],works_read)
+            file,mime,size=await run_in_threadpool(safe_call,client.media,who[1],body.handle,True)
+        else:
+            file,mime,size=await run_in_threadpool(safe_call,client.media,who[1],body.handle)
         def chunks():
             while True:
                 block=file.read(65536)
                 if not block:break
                 yield block
         return StreamingResponse(chunks(),media_type=mime,background=BackgroundTask(file.close),headers={"Content-Length":str(size),"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"})
+    @app.post("/api/v1/canonical/media")
+    async def media(request:Request,who=Depends(actor)):
+        return await serve_media(request,who)
+    if works_read:
+        @app.post("/api/v1/canonical/works/media")
+        async def private_media(request:Request,who=Depends(actor)):
+            return await serve_media(request,who,True)
     if pilot:
         def pilot_call(fn,*args):
             try:return fn(*args)
@@ -118,8 +168,9 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
             raw,mime=pilot_call(pilot.media,who[0],who[1],ident)
             return Response(raw,media_type=mime,headers={"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"})
     def button(label,payload):return {"type":"callback","text":label,"payload":"apix:canonical:"+payload}
-    def body(text,rows=(),pairing=False,photo=False):
+    def body(text,rows=(),pairing=False,photo=False,private_works=False):
         menu=[[button("Связать аккаунт","link"),button("Баланс","me")],[button("Лента","feed")],[{"type":"open_app","text":"Открыть приложение","web_app":settings.bot_username}]]
+        if works_read and private_works:menu[1].append(button("Мои работы","works"))
         if photo:menu.insert(0,[button("Создать фото · Nano Banana 2","photo")])
         return {"text":text[:4000],"attachments":[{"type":"inline_keyboard","payload":{"buttons":[*rows,*menu]}}],"_canonical_reply":True,**({"_canonical_pairing":True} if pairing else {})}
     def link_body(v):
@@ -133,7 +184,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
             rows.append([button("Статус","status:"+ident)])
             if state=="pending_max":rows.append([button("Подтвердить привязку","confirm:"+ident)])
             rows.append([button("Отменить привязку","cancel:"+ident)])
-        return body(text,rows,pairing=bool(code))
+        return body(text,rows,pairing=bool(code),private_works=state=="linked")
     def photo_body(v):
         state=v["status"];ident=v["id"]
         msgs={"quoted":"Nano Banana 2 · 1K · 1:1 · 1 фото. Кредиты по расчёту: "+v["credits"]+".",
@@ -185,20 +236,58 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
                 return body(message,photo=True)
         if name in ("/start","/menu","/help"):
             available=bool(pilot and pilot.allowed(actor_id))
-            return body("APIX · общий аккаунт. Привязка, баланс и просмотр общей ленты. "+("Пилот Nano Banana 2 доступен после привязки." if available else "Покупки и генерация закрыты.")+" Старые MAX работы и баланс не перенесены.",photo=available)
+            return body("APIX · общий аккаунт. Привязка, баланс и общая лента. "+("Пилот Nano Banana 2 доступен после привязки." if available else "Покупки и генерация закрыты.")+" Старые MAX работы и баланс не перенесены.",photo=available,private_works=works_read and client.me(actor_id).get("linked") is True)
         if name=="/balance" or action=="me":
             v=client.me(actor_id)
             text="Общий аккаунт не связан." if not v["linked"] else f'Общий баланс: {v["credits"]} кредитов.\nРеферальный баланс: {v["referral_balance_rub"]} ₽.'
-            return body(text+f"\nСтарый баланс MAX (отдельно, не перенесён): {who[2]//100}.{who[2]%100:02d} кредитов. Только просмотр.")
+            return body(text+f"\nСтарый баланс MAX (отдельно, не перенесён): {who[2]//100}.{who[2]%100:02d} кредитов. Только просмотр.",private_works=v["linked"])
         if name=="/linkmax" or action=="link":return link_body(client.link(actor_id))
         if action and ":" in action:
             method,ident=action.split(":",1)
             if method in ("status","confirm","cancel") and UUID.fullmatch(ident):return link_body(client.link(actor_id,method,ident))
+        if feed_write and action.startswith("like-view:"):
+            work_id=action.split(":",1)[1]
+            v=interactions.like(actor_id,work_id)
+            return body(f'Работа #{work_id} · ♥ {v["likes_count"]}',[[button("Убрать лайк" if v["liked"] else "Поставить лайк",f'like-set:{work_id}:{0 if v["liked"] else 1}')]])
+        if feed_write and action.startswith("like-set:"):
+            match=re.fullmatch(r"like-set:([1-9][0-9]{0,18}):([01])",action)
+            if match:
+                work_id,desired=match.groups()
+                v=interactions.like(actor_id,work_id,desired=="1")
+                return body(f'Работа #{work_id} · ♥ {v["likes_count"]}',[[button("Убрать лайк" if v["liked"] else "Поставить лайк",f'like-set:{work_id}:{0 if v["liked"] else 1}')]])
+        if works_read and (name=="/works" or action=="works"):
+            values=interactions.works(actor_id,6)
+            text="Мои работы в общем аккаунте.\n";rows=[]
+            for item in values["items"]:
+                work_id=item["work_id"]
+                text+=f'\n#{work_id} · {item["model"]} · '+{"pending":"В очереди","processing":"В работе","done":"Готово","failed":"Ошибка"}[item["status"]]
+                if feed_write and (item["can_publish"] or item["is_public"]):
+                    rows.append([button("Публикация #"+work_id,"pub-view:"+work_id)])
+            return body(text+"\nМедиа и следующие страницы доступны в приложении.",rows,private_works=True)
+        if feed_write and works_read and action.startswith("pub-view:"):
+            work_id=action.split(":",1)[1]
+            owned=next((x for x in interactions.works(actor_id,6)["items"] if x["work_id"]==work_id),None)
+            if owned is None:return body("Откройте свежий список своих работ или приложение.",private_works=True)
+            v=interactions.publication(actor_id,work_id)
+            text=f'Работа #{work_id} '+("опубликована." if v["published"] else "не опубликована.")
+            if not (v["published"] or owned["can_publish"]):return body(text+" Публикация недоступна.",private_works=True)
+            return body(text,[[button("Убрать из ленты" if v["published"] else "Опубликовать",f'pub-set:{work_id}:{0 if v["published"] else 1}:{v["revision"]}')]])
+        if feed_write and works_read and action.startswith("pub-set:"):
+            match=re.fullmatch(r"pub-set:([1-9][0-9]{0,18}):([01]):([0-9]{1,19})",action)
+            if match:
+                work_id,desired,revision=match.groups()
+                v=interactions.publication(actor_id,work_id,desired=="1",int(revision))
+                return body(f'Работа #{work_id} '+("опубликована." if v["published"] else "убрана из ленты."),private_works=True)
         if name=="/feed" or action=="feed":
             values=client.feed(actor_id,10)
-            text="Общая лента — только просмотр.\n"
-            for item in values["items"]:text+=f'\n#{item["id"]} · {item["model"]} · {"Фото" if item["kind"]=="image" else "Видео"} · ♡ {item["likes"]}'
-            return body(text+"\nМедиа и следующие страницы доступны в приложении.")
+            text="Общая лента.\n" if feed_write else "Общая лента — только просмотр.\n"
+            linked=(feed_write or works_read) and client.me(actor_id).get("linked") is True
+            can_like=feed_write and linked
+            rows=[]
+            for item in values["items"]:
+                text+=f'\n#{item["id"]} · {item["model"]} · {"Фото" if item["kind"]=="image" else "Видео"} · ♡ {item["likes"]}'
+                if can_like and len(rows)<6:rows.append([button("Реакция #"+item["id"],"like-view:"+item["id"])])
+            return body(text+"\nМедиа и следующие страницы доступны в приложении.",rows,private_works=linked)
         return body("Действие недоступно в режиме просмотра. Покупки, генерации, публикации, реакции, повторы и админка закрыты.")
     @app.post("/api/max/webhook")
     async def webhook(request:Request,x_max_bot_api_secret:str=Header(default="",alias="X-Max-Bot-Api-Secret")):
