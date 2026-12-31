@@ -7,7 +7,7 @@ type CatalogChoice={modelKey:string;catalogRevision:string;variantId:string;maxC
 type Intent={id:string;model?:string;status:"quoted"|"admitting"|"unknown"|"processing"|"done"|"failed"|"rejected"|"expired"|"cancelled";job_id:string|null;credits:string;expires_at:string;recovery_required:boolean;delivery:string;media_available:boolean;error_code:string|null};
 const activeState=(v:Intent|null)=>!!v&&["quoted","admitting","unknown","processing"].includes(v.status);
 const labels:Record<Intent["status"],string>={quoted:"Подтвердите стоимость",admitting:"Проверяем запуск",unknown:"Статус запуска уточняется. Не запускайте повторно.",processing:"Фото готовится",done:"Фото готово",failed:"Генерация не выполнена",rejected:"Запуск отклонён",expired:"Расчёт просрочен",cancelled:"Черновик закрыт"};
-function PhotoResult({id}:{id:string}){
+function PhotoResult({id,model}:{id:string;model:string}){
   const [src,setSrc]=useState(""),[busy,setBusy]=useState(false),[error,setError]=useState(false);
   const object=useRef(""),controller=useRef<AbortController|null>(null);
   useEffect(()=>()=>{controller.current?.abort();if(object.current)URL.revokeObjectURL(object.current);},[id]);
@@ -22,7 +22,7 @@ function PhotoResult({id}:{id:string}){
       object.current=URL.createObjectURL(blob);setSrc(object.current);
     }catch{if(!c.signal.aborted)setError(true);}finally{if(!c.signal.aborted)setBusy(false);}
   };
-  return src?<img src={src} className="w-full rounded-lg" alt="Готовое фото"/>:<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":error?"Повторить просмотр фото":"Открыть готовое фото"}</button>;
+  return src?<img src={src} className="w-full rounded-lg" alt={"Готовое фото "+(names[model]??"")}/>:<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":error?"Повторить просмотр фото":"Открыть готовое фото"}</button>;
 }
 export function CanonicalPhoto({api,catalogMode=false}:{api:MiniAppApi;catalogMode?:boolean}){
   const [prompt,setPrompt]=useState(""),[current,setCurrent]=useState<Intent|null>(null),[history,setHistory]=useState<Intent[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[ready,setReady]=useState(false),[choices,setChoices]=useState<CatalogChoice[]>([]),[selected,setSelected]=useState(""),[catalogReady,setCatalogReady]=useState(!catalogMode);
@@ -88,7 +88,7 @@ export function CanonicalPhoto({api,catalogMode=false}:{api:MiniAppApi;catalogMo
       {current.status==="quoted"&&<><p>{names[current.model??"nano-banana-2"]} · 1K · 1:1 · 1 фото</p><p>Стоимость: {current.credits} кредитов</p><button className="rounded-lg border p-3" disabled={busy} onClick={()=>action("admit")}>Запустить фото</button><button className="rounded-lg border p-2" disabled={busy} onClick={()=>action("cancel")}>Отменить черновик</button></>}
       {current.recovery_required&&<p>Запрос сохранён. Проверяем существующую задачу, повторный запуск закрыт.</p>}
       {current.status==="rejected"&&current.error_code==="insufficient_funds"&&<p>Недостаточно кредитов в общем аккаунте.</p>}
-      {current.status==="done"&&<PhotoResult key={current.id} id={current.id}/>}
+      {current.status==="done"&&<PhotoResult key={current.id} id={current.id} model={current.model??"nano-banana-2"}/>}
       {current.status==="done"&&<p className="text-xs">Доставка в MAX: {current.delivery==="sent"?"отправлено":current.delivery==="unknown"||current.delivery==="sending"?"проверяется; не отправляем повторно":"ожидает"}. Фото доступно здесь.</p>}
       {activeState(current)&&current.status!=="quoted"&&<button className="rounded-lg border p-2" disabled={busy} onClick={()=>void run(refresh)}>Проверить статус</button>}
     </article>}
