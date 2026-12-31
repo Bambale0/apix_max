@@ -65,7 +65,7 @@ class PaymentAdmitBody(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     receipt_email:str=Field(min_length=3,max_length=64)
 
-def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,payment_client=None,payment_owner=None,photo_ingress_transport=None,registration_owner=None,account_mode_owner=None,av_ingress_transport=None):
+def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,payment_client=None,payment_owner=None,photo_ingress_transport=None,registration_owner=None,account_mode_owner=None,av_ingress_transport=None,payment_demo=False):
     app=FastAPI(title="APIX MAX canonical read",docs_url=None,redoc_url=None,openapi_url=None)
     from .canonical_pilot import CanonicalPilot
     from .canonical_pilot_client import PilotError,valid_uuid,GPT_MODELS,gpt_image_limit
@@ -113,7 +113,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         avingress=AVIngress(avrefs,av_ingress_transport)
     from .canonical_checkout import CanonicalCheckout
     from .canonical_payment_client import CheckoutError
-    checkout=CanonicalCheckout(store,payment_client,payment_owner) if payment_client is not None else None
+    checkout=CanonicalCheckout(store,payment_client,payment_owner,require_account_mode=payment_demo) if payment_client is not None else None
     feed_write,works_read=flags(owner_max_id)
     interactions=FeedInteractions(client,feed_write,works_read)
     trend_read=trends_enabled()
@@ -709,6 +709,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             return photo_body(fn(user,actor,ident))
         return None
     def payment_native(who):
+        if payment_demo:checkout.purchase_guard(who[0],who[1])
         active=checkout.active(who[0],who[1])
         if active:
             if active["checkout_url"]:
@@ -740,10 +741,11 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 return body("Создать отдельный аккаунт APIX с нулевым балансом? Старый MAX баланс и Telegram аккаунт не переносятся. Если у вас есть APIX в Telegram, отмените и выберите привязку.",[[button("Подтвердить создание","register-confirm:"+ident)],[button("Проверить статус","register-status:"+ident),button("Отменить","register-cancel:"+ident)]],registration_mode="none",registration_enabled=True)
             return body("Запрос создания отменён или истёк.",registration_mode=registration_mode)
 
-        if payment_available and (name=="/topup" or action=="payment"):
+        if (name=="/topup" or action=="payment") and checkout:
+            if not payment_available:return body("Пополнение недоступно для этого аккаунта. Новый счёт не создаётся.")
             try:return payment_native(who)
-            except CheckoutError as error:
-                return body("Пополнение недоступно. "+("Старый счёт MAX ещё не сверён." if error.code=="legacy_invoice_unresolved" else "Новый счёт не создаётся."),payment=True)
+            except CanonicalError as error:
+                return body("Пополнение недоступно. "+("Старый счёт MAX ещё не сверён." if getattr(error,"code",None)=="legacy_invoice_unresolved" else "Новый счёт не создаётся."),payment=True)
         if pilot and pilot.allowed(actor_id):
             try:
                 result=photo_handle(cmd,who,action)
@@ -755,7 +757,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 return body(message,photo=True)
         if name in ("/start","/menu","/help"):
             available=bool(pilot and pilot.allowed(actor_id))
-            return body("APIX · общий аккаунт. Привязка, баланс и общая лента. "+(("Пилот фото доступен после привязки и проверки каталога." if catalog else "Пилот Nano Banana 2 доступен после привязки.") if available else "Генерация закрыта.")+(" Тестовое пополнение доступно." if payment_available else " Покупки закрыты.")+" Старые MAX работы и баланс не перенесены.",photo=available,private_works=works_read and client.me(actor_id).get("linked") is True,payment=payment_available,registration_mode=registration_mode,registration_enabled=registration_for(actor_id))
+            return body("APIX · общий аккаунт. Привязка, баланс и общая лента. "+(("Пилот фото доступен после привязки и проверки каталога." if catalog else "Пилот Nano Banana 2 доступен после привязки.") if available else "Генерация закрыта.")+(" Тестовое пополнение: проверить доступность." if payment_available else " Покупки закрыты.")+" Старые MAX работы и баланс не перенесены.",photo=available,private_works=works_read and client.me(actor_id).get("linked") is True,payment=payment_available,registration_mode=registration_mode,registration_enabled=registration_for(actor_id))
         if name=="/balance" or action=="me":
             v=client.me(actor_id)
             text="Общий аккаунт не связан." if not v["linked"] else f'Общий баланс: {v["credits"]} кредитов.\nРеферальный баланс: {v["referral_balance_rub"]} ₽.'

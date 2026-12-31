@@ -3,7 +3,7 @@ import time
 from datetime import datetime,timezone
 from decimal import Decimal
 from uuid import uuid4
-from sqlalchemy import select,update
+from sqlalchemy import select,update,or_
 from sqlalchemy.exc import IntegrityError
 from .db import User,PaymentInvoice,CanonicalPaymentIntent as Intent
 from .canonical_client import CanonicalError
@@ -17,8 +17,8 @@ CANONICAL_PAYMENT_LIVE_VERIFIED=False
 def now():return datetime.now(timezone.utc)
 
 class CanonicalCheckout:
-    def __init__(self,store,client,owner_max_id):
-        self.store=store;self.client=client;self.owner=owner_max_id
+    def __init__(self,store,client,owner_max_id,*,require_account_mode=False):
+        self.store=store;self.client=client;self.owner=owner_max_id;self.require_account_mode=require_account_mode
     def allowed(self,actor):return type(actor) is int and actor==self.owner
     def _who(self,user_id,actor,purchase=False):
         if not self.allowed(actor):raise CheckoutError(403,"unavailable")
@@ -26,11 +26,22 @@ class CanonicalCheckout:
             user=s.get(User,user_id)
             if user is None or user.max_user_id!=actor or user.is_blocked:raise CheckoutError(403,"unavailable")
             # No replacement while a separate legacy MAX invoice is unresolved.
-            if purchase and s.scalar(select(PaymentInvoice.id).where(PaymentInvoice.user_id==user_id,PaymentInvoice.active.is_(True)).limit(1)) is not None:
+            if purchase and self._legacy_unresolved(s,user_id):
                 raise CheckoutError(409,"legacy_invoice_unresolved")
+        if self.require_account_mode:
+            mode=self.client.account_mode(actor)
+            if mode != {"mode":"telegram_linked","payment_eligible":True}:raise CheckoutError(403,"payment_not_eligible")
         account=self.client.me(actor)
         if account.get("linked") is not True:raise CheckoutError(403,"unlinked")
         return account["account_id"]
+    @staticmethod
+    def _legacy_unresolved(s,user_id):
+        return s.scalar(select(PaymentInvoice.id).where(
+            PaymentInvoice.user_id==user_id,or_(PaymentInvoice.active.is_(True),
+            PaymentInvoice.status.not_in(("paid","failed","cancelled","expired")),
+            PaymentInvoice.refund_review.is_not(None))).limit(1)) is not None
+    def purchase_guard(self,user_id,actor):
+        self._who(user_id,actor,True)
     @staticmethod
     def view(row,url=None):
         return {"id":row.id,"invoice_id":row.invoice_id,"state":row.state,"plan_key":row.plan_key,
@@ -51,6 +62,7 @@ class CanonicalCheckout:
             row=s.scalar(select(Intent).where(Intent.user_id==user_id,Intent.state.in_(ACTIVE)))
             if row is None:return None
             if row.account_id!=account:raise CheckoutError(409,"account_conflict")
+            if self.require_account_mode and self._legacy_unresolved(s,user_id):return self.view(row)
             if row.state=="quoted":
                 if row.expires_at_unix<=int(time.time()):
                     s.execute(update(Intent).where(Intent.id==row.id,Intent.state=="quoted").values(state="expired",quote_token=None,updated_at=now()))
@@ -87,6 +99,7 @@ class CanonicalCheckout:
         try:
             with self.store.transaction() as s:
                 row=self._owned(s,user_id,account,ident)
+                if self.require_account_mode and self._legacy_unresolved(s,user_id):return self.view(row)
                 if (row.invoice_id and row.invoice_id!=receipt["invoice_id"] or row.plan_key!=receipt["plan_key"] or
                     row.price_rub_minor!=receipt["price_rub_minor"] or Decimal(row.credits)!=Decimal(receipt["credits"])):raise CheckoutError()
                 if receipt["refunded_rub_minor"]<row.refunded_rub_minor:return self.view(row)
@@ -128,6 +141,7 @@ class CanonicalCheckout:
         account=self._who(user_id,actor)
         with self.store.transaction() as s:
             row=self._owned(s,user_id,account,ident)
+            if self.require_account_mode and self._legacy_unresolved(s,user_id):return self.view(row)
             if row.state not in ("admitting","unknown",*REMOTE):return self.view(row)
             key,invoice=row.request_key,row.invoice_id
         try:
