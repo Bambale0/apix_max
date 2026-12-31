@@ -70,7 +70,13 @@ async def test_real_max_original_export_and_tg_resumable_media(pg,monkeypatch,tm
             await conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
         migration=importlib.import_module("db.migrations.versions.071_canonical_private_media")
         def migrate(sync):
-            with Operations.context(MigrationContext.configure(sync)):migration.upgrade()
+            # Fixture deliberately rebuilds actual media schema from 071. A TG
+            # checkout with versioned AV metadata must also apply its 073 DDL,
+            # not test the current ORM against a stale private-image schema.
+            with Operations.context(MigrationContext.configure(sync)):
+                migration.upgrade()
+                if "duration_ms" in CanonicalMediaObject.__table__.c:
+                    importlib.import_module("db.migrations.versions.073_canonical_private_av").upgrade()
         await conn.run_sync(migrate)
         owner=await s.scalar(select(User).where(User.tg_id==1));other=await s.scalar(select(User).where(User.tg_id==2))
         owner_id,other_id=owner.id,other.id

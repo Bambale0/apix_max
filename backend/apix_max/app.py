@@ -79,6 +79,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     if canonical_payment_client is not None and canonical_client is None:raise ValueError('Synthetic payment requires canonical read test client')
     pilot_requested=os.environ.get('APIX_MAX_CANONICAL_NB2_PILOT_ENABLED')=='1' or canonical_pilot_owner is not None
     if pilot_requested and canonical_client is None and not canonical_enabled():raise ValueError('Canonical pilot requires canonical read mode')
+    registration_requested=os.environ.get('APIX_MAX_CANONICAL_REGISTRATION_ENABLED')=='1'
+    mode_requested=os.environ.get('APIX_MAX_CANONICAL_ACCOUNT_MODE_ENABLED')=='1'
+    if (registration_requested or mode_requested) and canonical_client is None and not canonical_enabled():raise ValueError('Canonical registration/account mode requires canonical read mode')
     if canonical_client is not None or canonical_enabled():
         from .canonical_app import create_read_app
         settings = settings or Settings.from_env()
@@ -89,6 +92,19 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             if not re.fullmatch(r'[1-9][0-9]{0,18}',value) or not 1<=int(value)<2**63:raise ValueError('Explicit tester identity required')
             if owner is not None and owner!=int(value):raise ValueError('Conflicting owner scope')
             owner=int(value)
+        registration_owner=None
+        if registration_requested:
+            value=os.environ.get('APIX_MAX_CANONICAL_REGISTRATION_OWNER_MAX_ID','')
+            if not re.fullmatch(r'[1-9][0-9]{0,18}',value) or not 1<=int(value)<2**63:raise ValueError('Explicit registration pilot owner required')
+            registration_owner=int(value)
+            if owner is not None and owner!=registration_owner:raise ValueError('Conflicting registration owner scope')
+        account_mode_owner=registration_owner
+        if mode_requested:
+            value=os.environ.get('APIX_MAX_CANONICAL_ACCOUNT_MODE_OWNER_MAX_ID','')
+            if not re.fullmatch(r'[1-9][0-9]{0,18}',value) or not 1<=int(value)<2**63:raise ValueError('Explicit account-mode owner required')
+            account_mode_owner=int(value)
+            if owner is not None and owner!=account_mode_owner:raise ValueError('Conflicting account-mode owner scope')
+            if registration_owner is not None and registration_owner!=account_mode_owner:raise ValueError('Conflicting registration/account-mode owner scope')
         if canonical_payment_client is not None:
             if store.engine.dialect.name!='sqlite' or type(canonical_payment_owner) is not int or not 1<=canonical_payment_owner<2**63:raise ValueError('Synthetic payment requires isolated SQLite owner')
             if owner is not None and owner!=canonical_payment_owner:raise ValueError('Conflicting payment owner scope')
@@ -98,8 +114,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             if not re.fullmatch(r'[1-9][0-9]{0,18}',str(value)) or not 1<=int(value)<2**63:raise ValueError('Explicit NB2 pilot owner required')
             pilot_owner=int(value)
             if owner is not None and owner!=pilot_owner:raise ValueError('Conflicting pilot owner scope')
-            return create_read_app(settings,store,canonical_client or CanonicalPilotClient(Config.from_env(os.environ)),owner,pilot_owner,canonical_payment_client,canonical_payment_owner)
-        return create_read_app(settings,store,canonical_client or CanonicalClient(Config.from_env(os.environ)),owner,None,canonical_payment_client,canonical_payment_owner)
+            return create_read_app(settings,store,canonical_client or CanonicalPilotClient(Config.from_env(os.environ)),owner,pilot_owner,canonical_payment_client,canonical_payment_owner,registration_owner=registration_owner,account_mode_owner=account_mode_owner)
+        return create_read_app(settings,store,canonical_client or CanonicalClient(Config.from_env(os.environ)),owner,None,canonical_payment_client,canonical_payment_owner,registration_owner=registration_owner,account_mode_owner=account_mode_owner)
     if channel_share_enabled and (not synthetic_model_catalog or not publication_enabled or not bot_flows_enabled or settings is None or store is None or store.engine.dialect.name!="sqlite"):
         raise ValueError("Channel posting is verified only in explicit synthetic local tests")
     if native_card_previews_enabled and (not bot_flows_enabled or settings is None or store is None or store.engine.dialect.name!="sqlite"):
