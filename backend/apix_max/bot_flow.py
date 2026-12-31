@@ -237,6 +237,8 @@ class BotFlow:
         return button(label,f"apix:{d['nonce']}:{action}")
     def _cancel_row(self,d):
         return [self._control(d,'cancel','← К задаче фото' if d.get('return_photo') else 'Отменить черновик')]
+    def _back_row(self,d):
+        return [self._control(d,'back','← Назад')]
     def _options(self,d,field):
         mode=d.get('input_mode');choices=d['options'].get(field,[])
         if mode=='edit' and field in ('duration','aspect_ratio'):return []
@@ -288,14 +290,14 @@ class BotFlow:
             pages=[]
             if d.get('page',0)>0:pages.append(self._control(d,'page:'+str(d['page']-1),'Назад'))
             if d.get('more'):pages.append(self._control(d,'page:'+str(d['page']+1),'Далее'))
-            return body(prefix+'Выберите модель. Будут показаны подтверждённые режимы.',rows+([pages] if pages else [])+[self._cancel_row(d)],self.username)
+            return body(prefix+'Выберите модель. Будут показаны подтверждённые режимы.',rows+([pages] if pages else [])+[self._back_row(d),self._cancel_row(d)],self.username)
         if step=='mode':
-            return body(prefix+f"{d['label']} · выберите режим",[[self._control(d,'mode:'+m,MODES[m])] for m in d['modes']]+[self._cancel_row(d)],self.username)
+            return body(prefix+f"{d['label']} · выберите режим",[[self._control(d,'mode:'+m,MODES[m])] for m in d['modes']]+[self._back_row(d),self._cancel_row(d)],self.username)
         if step=='option':
             field=d['field'];choices=self._options(d,field)
             buttons=[self._control(d,'option:'+str(i),('Со звуком' if x else 'Без звука') if field=='generate_audio' else f'{x} с' if field=='duration' else str(x)) for i,x in enumerate(choices)]
             rows=[buttons[i:i+4] for i in range(0,len(buttons),4)]
-            return body(prefix+f"{d['label']} · {FIELDS[field]}"+(" (для нескольких фото; одно сохраняет свой формат)" if field=="aspect_ratio" and d.get("aspect_ratio_min_refs") else ""),rows+[self._cancel_row(d)],self.username)
+            return body(prefix+f"{d['label']} · {FIELDS[field]}"+(" (для нескольких фото; одно сохраняет свой формат)" if field=="aspect_ratio" and d.get("aspect_ratio_min_refs") else ""),rows+[self._back_row(d),self._cancel_row(d)],self.username)
         if step=='prompt':
             count=len(d.get('prompt',''))
             media_rows=[]
@@ -307,11 +309,11 @@ class BotFlow:
                     info="\nПришлите референсы в этот чат. "+d.get('media_summary','Пока нет референсов.')
                     media_rows=self._media_controls(d)
             return body(prefix+f"{d['label']}\nОтправьте описание. Можно несколькими сообщениями.\nПромпт: {count}/{d['max_prompt']} символов."+info,
-                [[self._control(d,'quote','Проверить настройки' if d.get('preview') else 'Проверить цену')],[self._control(d,'clear','Очистить промпт')]]+media_rows+[self._cancel_row(d)],self.username)
+                [[self._control(d,'quote','Проверить настройки' if d.get('preview') else 'Проверить цену')],[self._control(d,'clear','Очистить промпт')]]+media_rows+[self._back_row(d),self._cancel_row(d)],self.username)
         if step=='confirm' and d.get('preview'):
             summary='\n'.join(f"{FIELDS[k]}: {v}" for k,v in d['params'].items())
             return body(prefix+f"{d['label']}\nРежим: {MODES[d['input_mode']]}\n{summary}\nПромпт: {len(d['prompt'])} символов\nНастройки сохранены. Задача не создана.",
-                [[self._control(d,'edit','Изменить промпт')],[self._control(d,'change_model','Выбрать другую модель')],self._cancel_row(d)],self.username)
+                [[self._control(d,'edit','Изменить промпт')],[self._control(d,'change_model','Выбрать другую модель')],self._back_row(d),self._cancel_row(d)],self.username)
         if step=='confirm':
             q=d['quote']
             billable=f"\n{'Максимальный резерв (остаток вернётся)' if q.get('input',{}).get('mode')=='edit' else 'К оплате'}: {q['billable_us']/1000000:g} сек." if q.get('billable_us') is not None else ''
@@ -320,7 +322,7 @@ class BotFlow:
             rows=[[self._control(d,'confirm','Зарезервировать и запустить' if q.get('input',{}).get('mode')=='edit' else 'Запустить')]] if q['can_run'] else [[button('Пополнить баланс','apix:menu:balance')]]
             media_info='\n'+d.get('media_summary','Пока нет референсов.') if d.get('input_mode','text')!='text' else ''
             return body(prefix+f"{d['label']}\n{summary}\nПромпт: {len(d['prompt'])} символов{media_info}\nСтоимость: {money(q['minor'])}{billable}\nБаланс: {balance(credits)}\nПроверьте параметры. Без подтверждения задача не уйдёт.",
-                rows+[[self._control(d,'edit','Изменить промпт')],[self._control(d,'quote','Обновить цену')]]+self._media_controls(d)+[self._cancel_row(d)],self.username)
+                rows+[[self._control(d,'edit','Изменить промпт')],[self._control(d,'quote','Обновить цену')]]+self._media_controls(d)+[self._back_row(d),self._cancel_row(d)],self.username)
         return menu(self.username,credits,'Черновик недоступен. Используйте /cancel.',native_sections=self.native_sections)
     def _catalog(self,s,kind=None):
         from .catalog import Catalog
@@ -477,7 +479,7 @@ class BotFlow:
         notice=' Результат будет отправлен в этот диалог.' if self.delivery_enabled else ''
         next_d=self._rotate(d['return_photo']) if d.get('return_photo') else {}
         return next_d,body(f"Задача #{job['id']} принята.\nСтатус можно проверить кнопкой ниже.{notice}",
-            [[button('Проверить статус','apix:status:'+str(job['id']))],[button('Меню','apix:menu:home')]],self.username)
+            [[button('Проверить статус','apix:status:'+str(job['id']))],[button('← Назад','apix:menu:create'),button('Меню','apix:menu:home')]],self.username)
     def _works(self,s,user,direction=None,cursor=None):
         # Seek by immutable owned job id: no offset drift when new work arrives.
         owned=select(GenerationJob).where(GenerationJob.user_id==user.id)
@@ -914,6 +916,29 @@ class BotFlow:
             return d,self._status(s,user,raw)
         if not d or parts[1]!=d.get('nonce'):return d,self._render(d,credits,'Кнопка устарела. Используйте актуальное меню.')
         action=parts[2]
+        if action=='back' and len(parts)==3:
+            step=d.get('step')
+            if step=='confirm':
+                editor='photo_edit' if d.get('photo_editor') else 'video_edit' if d.get('video_editor') else 'prompt'
+                restored=self._rotate(d,step=editor,quote=None)
+                return restored,self._render(restored,credits)
+            if step=='model':
+                if d.get('return_photo'):
+                    restored=self._rotate(d['return_photo'])
+                    return restored,self._render(restored,credits)
+                return {},create_hub(self.username,user.language)
+            if step in ('prompt','option'):
+                fields=list(FIELDS)
+                if step=='option':fields=fields[:fields.index(d['field'])]
+                previous=next((f for f in reversed(fields) if len(self._options(d,f))>1),None)
+                if previous:
+                    restored=self._rotate(d,step='option',field=previous,quote=None)
+                    return restored,self._render(restored,credits)
+                # Retain exact input, including reference imports, while leaving
+                # the task. Resume restores the same model and configuration.
+            if step in ('prompt','option','mode'):
+                return self._rotate(d,quote=None),create_hub(self.username,user.language)
+            return d,self._render(d,credits,'Выберите актуальную кнопку.')
         if action=='change_model' and d.get('preview') and d.get('step')=='confirm':
             new,reply=self._start(s,d['kind'],{},credits,analysis_mode=d.get('analysis_mode'))
             if new and d.get('return_photo'):
