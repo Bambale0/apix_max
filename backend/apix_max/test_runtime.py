@@ -14,6 +14,8 @@ def app():
     if not settings.database_url.startswith('sqlite:////'):
         raise ValueError('Dedicated MAX testing requires a separate absolute SQLite path')
     store = Store(settings.database_url)
+    from .canonical_client import enabled
+    if enabled():return create_app(settings,store)
     if os.environ.get("MAX_DEDICATED_PREPROD")=="1":
         from .preprod_runtime import configuration
         ctx=configuration(store,os.environ)

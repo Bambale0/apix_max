@@ -37,6 +37,10 @@ def run_once(store,config,adapter):
 
 
 def main():
+    from .canonical_client import enabled
+    if enabled():
+        print('Legacy worker disabled in canonical-read mode',flush=True)
+        return
     config=PaymentRuntime.from_env(os.environ)
     if not config.worker_enabled:
         if os.environ.get("MAX_PAYMENT_SCRUB_ENABLED")=="1":
