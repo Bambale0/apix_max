@@ -57,6 +57,15 @@ class PublicationIntent(BaseModel):
     published:StrictBool
     expected_revision:StrictInt=Field(ge=0,lt=2**63)
 
+class VideoRefPrepare(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    model:str=Field(min_length=1,max_length=64)
+    transfer_id:str=Field(min_length=36,max_length=36)
+
+class VideoRefQuote(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    prompt:str=Field(min_length=1,max_length=40000)
+
 class PaymentQuoteBody(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     plan_key:str=Field(min_length=1,max_length=64)
@@ -86,6 +95,13 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     if edit_enabled():
         if refs is None:raise ValueError("Canonical NB2 edit requires photo reference transfer")
         pilot.refs=refs;pilot.edit_enabled=True;edit_drafts=EditDrafts(pilot)
+    from .canonical_video_refs import VideoRefs,enabled as video_ref_enabled
+    video_refs=None
+    if video_ref_enabled():
+        value=os.environ.get("APIX_MAX_CANONICAL_VIDEO_REF_OWNER_MAX_ID","")
+        if not refs or not catalog or not catalog.any_video or not re.fullmatch(r"[1-9][0-9]{0,18}",value) or int(value)!=pilot_owner or owner_max_id is not None and owner_max_id!=pilot_owner:
+            raise ValueError("Video photo-reference pilot requires explicit owner, original photo transfer and approved video catalog")
+        video_refs=VideoRefs(pilot,refs);pilot.video_refs=video_refs
     from .canonical_photo_ingress import PhotoIngress,enabled as ingress_enabled,multipart
     ingress=None;ingress_http=None
     if ingress_enabled():
@@ -165,7 +181,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     def me(who=Depends(actor)):
         view=safe_call(client.me,who[1])
         mode=mode_for(who[1])
-        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"photo_refs_enabled":bool(refs and view.get("linked") and refs.allowed(who[1])),"photo_ingress_enabled":bool(ingress and view.get("linked") and refs.allowed(who[1])),"photo_edit_enabled":bool(edit_drafts and view.get("linked") and refs.allowed(who[1])),"av_ref_kinds":sorted(avkinds) if avrefs and view.get("linked") and avrefs.allowed(who[1]) else [],"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and payment_allowed(who[1],mode))} if checkout else {}),**({"registration_pilot_enabled":registration_for(who[1]),"account_mode_read_enabled":True,"registration_mode":mode} if mode_read_for(who[1]) else {})}
+        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"photo_refs_enabled":bool(refs and view.get("linked") and refs.allowed(who[1])),"photo_ingress_enabled":bool(ingress and view.get("linked") and refs.allowed(who[1])),"photo_edit_enabled":bool(edit_drafts and view.get("linked") and refs.allowed(who[1])),"video_ref_enabled":bool(video_refs and view.get("linked") and refs.allowed(who[1])),"av_ref_kinds":sorted(avkinds) if avrefs and view.get("linked") and avrefs.allowed(who[1]) else [],"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and payment_allowed(who[1],mode))} if checkout else {}),**({"registration_pilot_enabled":registration_for(who[1]),"account_mode_read_enabled":True,"registration_mode":mode} if mode_read_for(who[1]) else {})}
     @app.post("/api/v1/canonical/links/challenges")
     def begin(who=Depends(actor)):return safe_call(client.link,who[1])
     @app.get("/api/v1/canonical/links/challenges/{ident}")
@@ -356,6 +372,23 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             except PilotError as exc:
                 raise HTTPException(exc.status,{"code":exc.code}) from None
             except CanonicalError as exc:raise HTTPException(exc.status,{"code":"unavailable"}) from None
+        if video_refs:
+            @app.get("/api/v1/canonical/video-ref/active")
+            def video_ref_active(who=Depends(actor)):return pilot_call(video_refs.active,who[0],who[1])
+            @app.post("/api/v1/canonical/video-ref/preparations",status_code=202)
+            async def video_ref_start(request:Request,who=Depends(actor)):
+                q=await small_body(request,VideoRefPrepare)
+                return await run_in_threadpool(pilot_call,video_refs.start,who[0],who[1],q.model,q.transfer_id)
+            @app.get("/api/v1/canonical/video-ref/preparations/{ident}")
+            def video_ref_status(ident:str,who=Depends(actor)):return pilot_call(video_refs.status,who[0],who[1],ident)
+            @app.post("/api/v1/canonical/video-ref/preparations/{ident}/cancel")
+            async def video_ref_cancel(ident:str,request:Request,who=Depends(actor)):
+                await small_body(request,EmptyReferenceAction)
+                return await run_in_threadpool(pilot_call,video_refs.cancel,who[0],who[1],ident)
+            @app.post("/api/v1/canonical/video-ref/preparations/{ident}/quote",status_code=201)
+            async def video_ref_quote(ident:str,request:Request,who=Depends(actor)):
+                q=await small_body(request,VideoRefQuote,max_bytes=65536)
+                return await run_in_threadpool(pilot_call,pilot.video_ref_quote,who[0],who[1],ident,q.prompt)
         if pilot.edit_enabled:
             @app.post("/api/v1/canonical/generations/photo-edit/quote",status_code=201)
             async def photo_edit_quote(request:Request,who=Depends(actor)):
@@ -443,6 +476,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             menu.insert(0,[button("Создать фото" if catalog else "Создать фото · Nano Banana 2","photo")])
             if catalog and catalog.any_video:menu[0].append(button("Создать видео","video"))
         if photo and refs:menu.insert(1,[button("Фото-рефы","ref-list")])
+        if photo and video_refs:menu.insert(1,[button("Видео по фото","video-ref-list")])
         if photo and avrefs:menu.insert(1,[button("Видео/аудио-рефы","av-list")])
         if payment:menu.insert(0,[button("Пополнить баланс","payment")])
         return {"text":text[:4000],"attachments":[{"type":"inline_keyboard","payload":{"buttons":[*rows,*menu]}}],"_canonical_reply":True,**({"_canonical_pairing":True} if pairing else {})}
@@ -474,6 +508,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         if state=="quoted":
             if v.get("source_id"):
                 msgs["quoted"]=f'Повтор работы #{v["source_id"]} · Nano Banana 2. Стоимость: {v["credits"]} кредитов.'
+            if v.get("video_ref"):msgs["quoted"]+=" Одно исходное фото @Image 1."
             if v.get("edit"):msgs["quoted"]=f'Редактирование Nano Banana 2 · референсов: {v["edit_ref_count"]}. Стоимость: {v["credits"]} кредитов.'
             if v.get("admission_enabled",True):rows.append([button("Подтвердить запуск","photo_admit:"+ident)])
             else:msgs["quoted"]+=" Режим временно недоступен."
@@ -482,11 +517,12 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         return body(msgs.get(state,"Статус проверяется."),rows,photo=True)
     def ref_body(v):
         labels={"pending":"Готово к переносу","active":"Перенос продолжается","held":"Состояние уточняется; продолжите вручную","complete":"Фото перенесено","expired":"Срок загрузки истёк; выберите исходник снова","rejected":"Перенос отклонён"}
-        text=labels[v["state"]]+(". Можно добавить фото в слоты редактирования." if edit_drafts and v["state"]=="complete" else ". Генерация с референсами пока закрыта." if not edit_drafts else ".")
+        text=labels[v["state"]]+(". Можно добавить фото в слоты редактирования." if edit_drafts and v["state"]=="complete" else ". Можно выбрать для видео @Image 1." if video_refs and v["state"]=="complete" else ". Генерация с референсами пока закрыта." if not edit_drafts and not video_refs else ".")
         if v["chunk_count"] is not None:text+=f'\nПередано частей: {v["received_count"]}/{v["chunk_count"]}.'
         rows=[]
         if v["state"] in ("pending","active","held"):rows.append([button("Продолжить перенос","ref-next:"+v["id"])])
         if edit_drafts and v["state"]=="complete":rows.append([button("Добавить в слот редактирования","edit-add:"+v["id"])])
+        if video_refs and v["state"]=="complete":rows.append([button("Создать видео по фото","video-ref-models:"+v["id"])])
         rows.append([button("Список фото","ref-list"),button("Очистить выбор","ref-clear")])
         return body(text,rows,photo=True)
     def photo_handle(cmd,who,action):
@@ -495,13 +531,59 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         def video_draft_body(v,warning=""):
             video=v["model_key"] in video_names
             details=(video_names[v["model_key"]]+" · 480p · 4 сек · 9:16 · без звука.") if video else (photo_names[v["model_key"]]+" · 1K · 1:1 · 1 фото.")
-            text=details+"\nПромпт: "+str(v["chars"])+"/"+str(v["max_prompt_chars"])+" символов, максимум "+str(v["max_prompt_bytes"])+" байт UTF-8. Отправляйте части текста по порядку, без вложений; части соединяются без изменений. Дождитесь подтверждения приёма каждой части."
+            text=details+("\nОдно исходное фото. Укажите точный ярлык @Image 1; другие фото/видео/аудио-слоты недоступны." if v.get("video_ref_preparation_id") else "")+"\nПромпт: "+str(v["chars"])+"/"+str(v["max_prompt_chars"])+" символов, максимум "+str(v["max_prompt_bytes"])+" байт UTF-8. Отправляйте части текста по порядку, без вложений; части соединяются без изменений. Дождитесь подтверждения приёма каждой части."
             rows=[]
             if v["chars"] and not v["overflow"] and v["state"]=="collecting":rows.append([button("Готово · стоимость",f'video_done:{v["draft_id"]}:{v["revision"]}')])
             rows.append([button("Очистить промпт","video_reset:"+v["draft_id"]),button("Отмена","video_cancel:"+v["draft_id"])])
             if video and catalog and catalog.video and catalog.seedance:rows.append([button("Сменить модель","video_choose")])
             return body(text+("\n"+warning if warning else ""),rows,photo=True)
 
+        def preparation_body(v):
+            labels={"unknown":"Подготовка не подтверждена. Проверяйте существующий запрос, повторная отправка закрыта.",
+                "pending":"Подготовка фото в очереди.","preparing":"Фото готовится.","held":"Состояние подготовки уточняется.",
+                "prepared":"Фото подготовлено для @Image 1." if v["ready"] else "Готовность фото не подтверждена.",
+                "failed":"Подготовка не удалась.","expired":"Срок подготовки истёк.","cancelled":"Подготовка отменена.","consumed":"Фото уже использовано в запуске."}
+            rows=[]
+            if v["ready"]:rows.append([button("Ввести промпт @Image 1","video-ref-prompt:"+v["id"])])
+            if v["state"] not in ("failed","expired","cancelled","consumed"):rows.append([button("Проверить подготовку","video-ref-status:"+v["id"])])
+            if v["can_cancel"]:rows.append([button("Отменить подготовку","video-ref-cancel:"+v["id"])])
+            return body(video_names[v["model"]]+". "+labels[v["state"]]+" Фото сохранено; списания при подготовке нет.",rows,photo=True)
+        if video_refs and action.startswith("video-ref-"):
+            if ingress:ingress.clear_arm(user)
+            if avingress:avingress.clear_arm(user)
+            if action=="video-ref-list":
+                existing=video_refs.active(user,actor)
+                if existing and existing["state"] not in ("failed","expired","cancelled","consumed"):return preparation_body(existing)
+                names={x["id"]:x["filename"] for x in refs.sources(user,actor)}
+                rows=[[button("Выбрать "+names.get(v["source_id"],v["source_id"][:8])[:45],"video-ref-models:"+v["id"])] for v in refs.selected(user,actor) if v["state"]=="complete"]
+                return body("Выберите одно ранее перенесённое оригинальное фото.",rows,photo=True)
+            if action.startswith("video-ref-models:"):
+                transfer=action.split(":",1)[1]
+                if not valid_uuid(transfer) or not any(v["id"]==transfer and v["state"]=="complete" for v in refs.selected(user,actor)):raise PilotError(404,"not_found")
+                choices=[v for v in pilot.catalog_choices(actor).variants if v.local.kind=="video"]
+                return body("Выберите модель видео по одному фото.",[[button(video_names[v.local.canonical_model],"video-ref-start:"+transfer+":"+v.local.canonical_model)] for v in choices],photo=True)
+            if action.startswith("video-ref-start:"):
+                fields=action.split(":",2)
+                if len(fields)!=3:raise PilotError(422,"invalid_body")
+                pilot.draft(user,False);video_drafts.clear(user)
+                if edit_drafts:edit_drafts.clear(user)
+                return preparation_body(video_refs.start(user,actor,fields[2],fields[1]))
+            if action.startswith("video-ref-status:"):return preparation_body(video_refs.status(user,actor,action.split(":",1)[1]))
+            if action.startswith("video-ref-cancel:"):
+                v=video_refs.cancel(user,actor,action.split(":",1)[1]);current=video_drafts.current(user,actor)
+                if current and current.get("video_ref_preparation_id")==v["id"]:video_drafts.clear(user,current["draft_id"])
+                return preparation_body(v)
+            if action.startswith("video-ref-prompt:"):
+                ident=action.split(":",1)[1]
+                info=video_refs.status(user,actor,ident)
+                if not info["ready"]:return preparation_body(info)
+                active=pilot.active(user,actor)
+                if active:return photo_body(active)
+                current=video_drafts.current(user,actor)
+                if current and current.get("video_ref_preparation_id")==ident:return video_draft_body(current)
+                pilot.draft(user,False)
+                if edit_drafts:edit_drafts.clear(user)
+                return video_draft_body(video_drafts.begin(user,actor,cmd.timestamp,info["model"],ident))
         def av_body(v):
             labels={"pending":"Готово к переносу","active":"Перенос продолжается","held":"Продолжите перенос вручную","complete":"Оригинал перенесён","expired":"Срок загрузки истёк; выберите файл снова","rejected":"Файл или настройки не подтверждены"}
             text=labels[v["state"]]+". Генерация с видео/аудио-референсами пока недоступна."
@@ -590,7 +672,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             video_drafts.clear(user)
             pilot.draft(user,False)
             values=refs.sources(user,actor,limit=6);selected=refs.selected(user,actor)
-            text="Фото-рефы: выберите ранее загруженное своё фото. Генерация с референсами пока закрыта.\n" if not edit_drafts else "Фото-рефы: выберите оригинал и добавьте готовый перенос в слоты редактирования.\n"
+            text="Фото-рефы: выберите ранее загруженное своё фото. "+("Готовый перенос можно выбрать для видео @Image 1.\n" if video_refs else "Генерация с референсами пока закрыта.\n") if not edit_drafts else "Фото-рефы: выберите оригинал и добавьте готовый перенос в слоты редактирования.\n"
             rows=[[button("Загрузить фото","ref-upload")]] if ingress else []
             for item in values:
                 text+=f'\n{item["filename"]} · {item["size_bytes"]//1024} КБ'
@@ -599,6 +681,8 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 if item["state"] in ("pending","active","held"):rows.append([button("Продолжить перенос","ref-next:"+item["id"])])
                 if edit_drafts and item["state"]=="complete":
                     rows.append([button("Добавить в слот "+item["id"][:8],"edit-add:"+item["id"])])
+            if video_refs:
+                rows.extend([[button("Видео по фото "+item["id"][:8],"video-ref-models:"+item["id"])] for item in selected if item["state"]=="complete"])
             if edit_drafts:rows.append([button("Слоты редактирования","edit-slots")])
             if selected:rows.append([button("Очистить выбор","ref-clear")])
             return body(text,rows,photo=True)
@@ -647,7 +731,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             if model=="seedream/5-pro-text-to-image":
                 pilot.draft(user,False)
                 current=video_drafts.current(user,actor)
-                if current and current["model_key"]==model:return video_draft_body(current)
+                if current and current["model_key"]==model and not current.get("video_ref_preparation_id"):return video_draft_body(current)
                 return video_draft_body(video_drafts.begin(user,actor,cmd.timestamp,model))
             video_drafts.clear(user)
             snapshot,v=pilot.catalog_variant(actor,model)
@@ -678,22 +762,22 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 if active:return photo_body(active)
                 pilot.draft(user,False)
                 current=video_drafts.current(user,actor)
-                if current and current["model_key"]==model:return video_draft_body(current)
+                if current and current["model_key"]==model and not current.get("video_ref_preparation_id"):return video_draft_body(current)
                 return video_draft_body(video_drafts.begin(user,actor,cmd.timestamp,model))
             if action.startswith(("video_cancel:","video_reset:")):
                 current=video_drafts.current(user,actor)
                 if current is None or action.split(":",1)[1]!=current["draft_id"]:raise PilotError(409,"draft_conflict")
                 if not video_drafts.clear(user,current["draft_id"]):raise PilotError(409,"draft_conflict")
-                if action.startswith("video_reset:"):return video_draft_body(video_drafts.begin(user,actor,cmd.timestamp,current["model_key"]))
+                if action.startswith("video_reset:"):return video_draft_body(video_drafts.begin(user,actor,cmd.timestamp,current["model_key"],current.get("video_ref_preparation_id")))
                 return body("Видео-черновик закрыт." if current["model_key"] in video_names else "Черновик фото закрыт.",photo=True)
             if action.startswith("video_done:"):
                 fields=action.split(":")
                 if len(fields)!=3 or not re.fullmatch(r"[0-9]{1,10}",fields[2]):raise PilotError(422,"invalid_body")
                 return photo_body(video_drafts.finish(user,actor,fields[1],int(fields[2])))
-            current=video_drafts.current(user,actor) if cmd.name in ("text","attachment") else None
+            current,binding=video_drafts.current(user,actor,with_account=True) if cmd.name in ("text","attachment") else (None,None)
             if current:
                 if cmd.name=="attachment":return video_draft_body(current,"В этом режиме доступны только текстовые промпты, вложение не добавлено.")
-                v,warning=video_drafts.append(user,actor,cmd)
+                v,warning=video_drafts.append(user,actor,cmd,verified_account=binding)
                 return video_draft_body(v,warning)
         if cmd.name=="text" and pilot.draft(user):
             selected=pilot.draft_selection(user)
@@ -753,7 +837,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             except PhotoMediaError as error:
                 return body("Сначала откройте «Фото-рефы» → «Загрузить фото»." if error.code=="upload_not_armed" else "Фото-реф недоступен. Проверьте выбор и продолжите вручную.",photo=True)
             except PilotError as error:
-                message={"unlinked":"Сначала свяжите аккаунт Telegram.","active_intent":"Есть активный запуск. Проверьте его статус.","invalid_body":"Промпт или настройки не подходят. Проверьте черновик.","body_too_large":"Промпт слишком длинный.","insufficient_funds":"Недостаточно кредитов в общем аккаунте.","feed_revision_conflict":"Исходная работа изменилась или снята с публикации. Проверьте ленту.","draft_conflict":"Черновик изменился. Откройте свежий черновик или сбросьте промпт."}.get(error.code,"Запуск или общий сервис недоступен. Проверьте статус.")
+                message={"unlinked":"Сначала свяжите аккаунт Telegram.","active_intent":"Есть активный запуск. Проверьте его статус.","invalid_body":"Промпт или настройки не подходят. Проверьте черновик и точный @Image 1 для режима видео по фото." if video_refs else "Промпт или настройки не подходят. Проверьте черновик.","body_too_large":"Промпт слишком длинный.","insufficient_funds":"Недостаточно кредитов в общем аккаунте.","feed_revision_conflict":"Исходная работа изменилась или снята с публикации. Проверьте ленту.","draft_conflict":"Черновик изменился. Откройте свежий черновик или сбросьте промпт.","rate_limited":"Слишком много запросов. Подождите минуту и проверьте существующий статус; повторный запуск не отправляется автоматически."}.get(error.code,"Запуск или общий сервис недоступен. Проверьте статус.")
                 return body(message,photo=True)
         if name in ("/start","/menu","/help"):
             available=bool(pilot and pilot.allowed(actor_id))
@@ -846,7 +930,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 claimed=s.scalar(store.insert(BotReply).values(event_key=cmd.event_key,max_user_id=who[1],payload={"_canonical_reply":True},status="canonical_claim",callback_id=cmd.callback_id,created_at=datetime.now(timezone.utc)).on_conflict_do_nothing(index_elements=[BotReply.event_key]).returning(BotReply.id))
             if claimed is None:return {"ok":True,"queued":False}
             try:payload=handle(cmd,who)
-            except CanonicalError:payload=body("Общий сервис временно недоступен. Проверьте статус или повторите действие вручную.")
+            except CanonicalError as error:payload=body("Слишком много запросов. Подождите минуту и проверьте существующий статус." if error.status==429 else "Общий сервис временно недоступен. Проверьте статус или повторите действие вручную.")
             with store.transaction() as s:
                 blocked=s.scalar(select(User.is_blocked).where(User.id==who[0]))
                 s.execute(update(BotReply).where(BotReply.id==claimed,BotReply.status=="canonical_claim").values(payload=payload if blocked is False else {},status="pending" if blocked is False else "cancelled"))

@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import {CanonicalPhoto,type CanonicalPhotoIntent} from "@/components/canonical-photo";
 import {CanonicalRepeat} from "./canonical-repeat";
 import {CanonicalPhotoRefs} from "./canonical-photo-refs";
+import {CanonicalVideoRef} from "./canonical-video-ref";
 import {CanonicalAVRefs} from "./canonical-av-refs";
 import {CanonicalPayment} from "@/components/canonical-payment";
 import type {MiniAppApi} from "@/lib/api";
@@ -9,7 +10,7 @@ import {readMaxInitData} from "@/lib/max";
 import {CanonicalLike,CanonicalPublication,type Work,type WorksPage} from "./canonical-feed-actions";
 import {CanonicalTrends} from "./canonical-trends";
 
-type Account={linked:boolean;account_id?:string;registration_pilot_enabled?:boolean;account_mode_read_enabled?:boolean;registration_mode?:"none"|"telegram_linked"|"max_only"|null;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean;payment_pilot_enabled?:boolean;catalog_read_enabled?:boolean;repeat_pilot_enabled?:boolean;photo_refs_enabled?:boolean;photo_ingress_enabled?:boolean;photo_edit_enabled?:boolean;av_ref_kinds?:("video"|"audio")[]};
+type Account={linked:boolean;account_id?:string;registration_pilot_enabled?:boolean;account_mode_read_enabled?:boolean;registration_mode?:"none"|"telegram_linked"|"max_only"|null;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean;payment_pilot_enabled?:boolean;catalog_read_enabled?:boolean;repeat_pilot_enabled?:boolean;photo_refs_enabled?:boolean;photo_ingress_enabled?:boolean;photo_edit_enabled?:boolean;video_ref_enabled?:boolean;av_ref_kinds?:("video"|"audio")[]};
 type Registration={challenge_id:string;state:"pending"|"confirmed"|"expired"|"cancelled";expires_at:string;account_id?:string};
 type Challenge={challenge_id:string;state:"pending_tg"|"pending_max"|"linked"|"expired"|"cancelled";expires_at:string;code?:string};
 type Item={id:string;kind:"image"|"video";model:string;likes:number;shares:number;repeat_count:number;can_repeat:false;media:{handle:string;type:"image"|"video"}[]};
@@ -125,8 +126,9 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
       </section>}
     </section>
     {account?.linked&&account.payment_pilot_enabled&&<CanonicalPayment api={api} onPaid={()=>void run(loadAccount)}/>}
-    {account?.linked&&account.photo_refs_enabled&&<CanonicalPhotoRefs api={api} ingress={account.photo_ingress_enabled===true} edit={account.photo_edit_enabled===true} onQuote={v=>{if(safe())setRepeatIntent(v);}}/>}
+    {account?.linked&&account.photo_refs_enabled&&<CanonicalPhotoRefs api={api} ingress={account.photo_ingress_enabled===true} edit={account.photo_edit_enabled===true} videoRef={account.video_ref_enabled===true} onQuote={v=>{if(safe())setRepeatIntent(v);}}/>}
     {account?.linked&&account.av_ref_kinds&&account.av_ref_kinds.length>0&&<CanonicalAVRefs api={api} kinds={account.av_ref_kinds.filter(kind=>kind==="video"||kind==="audio")}/>}
+    {account?.linked&&account.video_ref_enabled&&<CanonicalVideoRef api={api} onQuote={v=>{if(safe())setRepeatIntent(v);}}/>}
     {account?.linked&&account.photo_pilot_enabled&&<CanonicalPhoto api={api} catalogMode={account.catalog_read_enabled===true} externalIntent={repeatIntent}/>}
     {account?.linked&&account.works_read_enabled&&<section className="grid gap-3">
       <h2 className="font-semibold">Мои работы</h2>

@@ -71,7 +71,7 @@ class CanonicalPilotClient(CanonicalClient):
             if status not in (200,201,202):
                 detail=v.get("detail")
                 code=detail.get("code") if isinstance(detail,dict) and set(detail)=={"code"} else None
-                if status in (401,403,402,404,409,413,422,429) and isinstance(code,str) and re.fullmatch(r"[a-z0-9_]{1,64}",code):raise PilotError(status,code)
+                if status in (401,403,402,404,409,410,413,422,429) and isinstance(code,str) and re.fullmatch(r"[a-z0-9_]{1,64}",code):raise PilotError(status,code)
                 raise PilotError()
             return v
         except (httpx.HTTPError,ValueError,TypeError):raise PilotError() from None
