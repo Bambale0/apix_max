@@ -12,5 +12,7 @@ def upgrade():
     op.add_column("max_canonical_generation_intents",sa.Column("source_revision",sa.BigInteger(),nullable=True))
 
 def downgrade():
+    if op.get_bind().scalar(sa.text("SELECT COUNT(*) FROM max_canonical_generation_intents WHERE source_id IS NOT NULL OR source_revision IS NOT NULL")):
+        raise RuntimeError("Canonical repeat receipts must be preserved")
     op.drop_column("max_canonical_generation_intents","source_revision")
     op.drop_column("max_canonical_generation_intents","source_id")

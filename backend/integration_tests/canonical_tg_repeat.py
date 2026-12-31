@@ -23,12 +23,12 @@ from api.neironych_nano2 import SNAPSHOT_KEY,build_payload
 from db.canonical_generation import settle_feed_payout_in
 from db.canonical_generation_models import CanonicalAdmission,CanonicalSubmissionOutbox
 from db.canonical_generation_worker import Outcome,run_once
-from db.models import FeedRemixPayout,Generation,GenerationStatus,GenerationType,ImageSession,User
+from db.models import FeedRemixPayout,Generation,GenerationStatus,GenerationType,ImageSession,ModelCost,ProviderRoutingSetting,User
 from db.session import get_session
 
 from apix_max.auth import Identity
 from apix_max.canonical_client import Config
-from apix_max.canonical_pilot_client import CanonicalPilotClient
+from apix_max.canonical_pilot_client import CanonicalPilotClient,PilotError
 from apix_max.canonical_pilot import CanonicalPilot
 from apix_max.canonical_feed import FeedInteractions
 from apix_max.canonical_catalog import CanonicalCatalogClient
@@ -69,7 +69,9 @@ async def test_real_max_repeat_lost_receipt_revocation_and_fixed_reward(pg,monke
     monkeypatch.setattr(settings,"APIX_CANONICAL_GENERATION_ENABLED",True)
     monkeypatch.setattr(settings,"APIX_CANONICAL_GENERATION_WORKER_ENABLED",True)
     monkeypatch.setattr(settings,"APIX_CANONICAL_GENERATION_MAX_SUBJECTS",[101,102,999])
-    monkeypatch.setattr(settings,"APIX_CANONICAL_GENERATION_MODEL_KEYS",["nano-banana-2"])
+    models=["nano-banana-2","nano-banana-2.1","nano-banana-3","nano-banana-pro"]
+    monkeypatch.setattr(settings,"APIX_CANONICAL_GENERATION_MODEL_KEYS",models)
+    monkeypatch.setattr(settings,"APIX_CANONICAL_GENERATION_MODEL_SUBJECTS",{model:[101,102] for model in models})
     monkeypatch.setattr(settings,"APIX_CANONICAL_CATALOG_ENABLED",True)
     monkeypatch.setattr(settings,"APIX_CANONICAL_CATALOG_MAX_SUBJECTS",[101,102,999])
     monkeypatch.setattr(settings,"APIX_CANONICAL_WORKS_ENABLED",True)
@@ -94,6 +96,9 @@ async def test_real_max_repeat_lost_receipt_revocation_and_fixed_reward(pg,monke
         def migrate(sync):
             with Operations.context(MigrationContext.configure(sync)):migration.upgrade()
         await conn.run_sync(migrate)
+        for model in models[1:]:
+            s.add(ModelCost(model_key=model,display_name=model,gen_type=GenerationType.image,credits=1.5,is_active=True))
+            s.add(ProviderRoutingSetting(model_key=model,primary_provider="neironych"))
         owner=await s.scalar(select(User).where(User.tg_id==1));reader=await s.scalar(select(User).where(User.tg_id==2))
         source=Generation(user_id=owner.id,model="nano-banana-2",gen_type=GenerationType.image,prompt=prompt,status=GenerationStatus.done,result_url=source_url,is_public_feed=True,task_id=encode_task_id(request_id),input_params=json.dumps({SNAPSHOT_KEY:saved,"reference_images":[]}))
         s.add(source);await s.flush()
@@ -108,9 +113,18 @@ async def test_real_max_repeat_lost_receipt_revocation_and_fixed_reward(pg,monke
     store=Store("sqlite:///"+str(tmp_path/"max-local.db"));store.initialize_local_schema()
     with store.transaction() as s:
         local=store.get_or_create(s,Identity(102,"Reader","",None,"ru"));uid=local.id;local.credits_minor=999
-    catalog=CanonicalCatalogClient(client,102,allow=True)
+    catalog=CanonicalCatalogClient(client,102,allow=True,expand=True)
     pilot=CanonicalPilot(store,client,102,catalog=catalog,repeat_enabled=True)
     async def sync(fn,*args):return await asyncio.to_thread(fn,*args)
+    snapshot=await sync(catalog.read,102)
+    assert {v.local.canonical_model for v in snapshot.variants}==set(models)
+    nb3=next(v for v in snapshot.variants if v.local.canonical_model=="nano-banana-3")
+    ordinary=await asyncio.to_thread(lambda:pilot.quote(uid,102,"Synthetic ordinary NB3",snapshot.revision,nb3.id,model_key="nano-banana-3"))
+    assert ordinary["model"]=="nano-banana-3" and ordinary["source_id"] is None
+    with pytest.raises(PilotError) as conflict:
+        await sync(pilot.repeat_quote,uid,102,source_id,0)
+    assert conflict.value.code=="active_intent"
+    assert (await sync(pilot.cancel,uid,102,ordinary["id"]))["status"]=="cancelled"
     assert await sync(pilot.repeat_availability,uid,102,source_id)=={"can_repeat":True,"source_revision":0}
     stale=await sync(pilot.repeat_quote,uid,102,source_id,0)
     assert stale["source_id"]==source_id and stale["credits"]=="2.000" and "PRIVATE" not in repr(stale)

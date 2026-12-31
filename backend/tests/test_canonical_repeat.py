@@ -33,7 +33,7 @@ def make(tmp_path,monkeypatch):
         store=Store("sqlite:///"+str(tmp_path/"repeat.db"));store.initialize_local_schema()
         with store.transaction() as s:
             owner=store.get_or_create(s,Identity(ACTOR,"Owner","",None,"ru"));uid=owner.id;owner.credits_minor=999
-        calls=[];state={"available":True,"revision":3,"admit":"lost","accepted":False,"status":"processing","linked":True,"bad":False,"catalog":True}
+        calls=[];state={"available":True,"revision":3,"admit":"lost","accepted":False,"status":"processing","linked":True,"bad":False,"catalog":True,"expanded":False,"receipt_model":"nano-banana-2"}
         def handler(req):
             actor=req.headers["x-apix-actor"]
             wire="\n".join(("apix-internal-v1",req.method,req.url.raw_path.decode(),"repeat-test",actor,req.headers["x-apix-timestamp"],req.headers["x-apix-nonce"],hashlib.sha256(req.content).hexdigest())).encode()
@@ -44,8 +44,8 @@ def make(tmp_path,monkeypatch):
             if actor!=str(ACTOR):return httpx.Response(404,json={"detail":{"code":"not_found"}})
             if req.url.path=="/internal/v1/me":return httpx.Response(200,json={"linked":True,"account_id":ACCOUNT,"credits":"125.123456","referral_balance_rub":"0"} if state["linked"] else {"linked":False})
             if req.url.path=="/internal/v1/catalog":
-                from test_canonical_catalog import registry
-                return httpx.Response(200,json=registry() if state["catalog"] else registry([]))
+                from test_canonical_catalog import registry,expanded_registry
+                return httpx.Response(200,json=(expanded_registry() if state["expanded"] else registry()) if state["catalog"] else registry([]))
             if req.url.path=="/internal/v1/feed":
                 return httpx.Response(200,json={"items":[{"id":"1234","kind":"image","model":"nano-banana-2","created_at":"2026-12-30T00:00:00Z","media":[{"url":ORIGIN+"/internal/v1/feed/1234/media/0","type":"image"}],"likes":1,"shares":0,"repeat_count":0,"can_repeat":False}],"next_cursor":None})
             if req.url.path.endswith("/repeat/availability"):
@@ -53,7 +53,7 @@ def make(tmp_path,monkeypatch):
             if req.url.path.endswith("/repeat/quote"):
                 assert body=={"expected_revision":state["revision"]}
                 return httpx.Response(201,json={"quote_id":str(uuid4()),"model":"nano-banana-2","credits":"8.50","expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat(),"source_id":9999 if state["bad"] else 1234,"source_revision":state["revision"]})
-            receipt={"job_id":JOB,"work_id":None,"status":state["status"],"model":"nano-banana-2","credits":"8.50","media_path":None,"recovery_required":False}
+            receipt={"job_id":JOB,"work_id":None,"status":state["status"],"model":state["receipt_model"],"credits":"8.50","media_path":None,"recovery_required":False}
             if req.url.path.endswith("/repeat/admit"):
                 assert set(body)=={"quote_id","request_key"}
                 with store.transaction() as s:
@@ -64,7 +64,7 @@ def make(tmp_path,monkeypatch):
                 return httpx.Response(202,json=receipt)
             if "/by-request/" in req.url.path or req.url.path.endswith(JOB):
                 return httpx.Response(200,json=receipt) if state["accepted"] else httpx.Response(404,json={"detail":{"code":"not_found"}})
-            if req.url.path.endswith("/generations/quote"):return httpx.Response(201,json={"quote_id":str(uuid4()),"model":"nano-banana-2","credits":"8.50","expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
+            if req.url.path.endswith("/generations/quote"):return httpx.Response(201,json={"quote_id":str(uuid4()),"model":body["model"],"credits":"8.50","expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
             raise AssertionError("Unexpected remote route: "+req.url.path)
         central=CanonicalPilotClient(Config(ORIGIN,"repeat-test",KEY),httpx.Client(transport=httpx.MockTransport(handler)))
         settings=Settings(str(store.engine.url),TOKEN,"test_max_bot",SECRET)
@@ -170,3 +170,37 @@ def test_repeat_respects_integrated_catalog_gate(make,monkeypatch):
         assert c.post(GEN+"/"+q["id"]+"/cancel",headers=auth()).json()["status"]=="cancelled"
         assert c.get(ROOT+"/availability",headers=auth()).status_code==404
         assert c.post(ROOT+"/quote",headers=auth(),json={"expected_revision":3}).status_code==404
+
+def test_expanded_model_and_repeat_share_one_active_slot_and_exact_receipt_model(make,monkeypatch):
+    monkeypatch.setenv("APIX_MAX_CANONICAL_CATALOG_ENABLED","1")
+    monkeypatch.setenv("APIX_MAX_CANONICAL_PHOTO_EXPANSION_ENABLED","1")
+    c,store,uid,central,state,calls=make()
+    with c:
+        state["expanded"]=True
+        catalog=c.get("/api/v1/canonical/catalog",headers=auth()).json()
+        nb3=next(x for x in catalog["items"] if x["model_key"]=="nano-banana-3")["variants"][0]
+        nb2=next(x for x in catalog["items"] if x["model_key"]=="nano-banana-2")["variants"][0]
+        body={"prompt":"synthetic NB3","model_key":"nano-banana-3","catalog_revision":catalog["revision"],"variant_id":nb3["variant_id"]}
+        ordinary=c.post(GEN+"/quote",headers=auth(),json=body).json()
+        assert ordinary["model"]=="nano-banana-3" and ordinary["source_id"] is None
+        assert c.post(ROOT+"/quote",headers=auth(),json={"expected_revision":3}).status_code==409
+        assert c.post(GEN+"/"+ordinary["id"]+"/cancel",headers=auth()).json()["status"]=="cancelled"
+        repeat=c.post(ROOT+"/quote",headers=auth(),json={"expected_revision":3}).json()
+        assert repeat["model"]=="nano-banana-2" and repeat["source_id"]=="1234"
+        assert c.post(GEN+"/quote",headers=auth(),json=body).status_code==409
+        with store.transaction() as s:
+            row=s.get(Intent,repeat["id"]);assert row.model_key=="nano-banana-2" and row.variant_id==nb2["variant_id"] and row.source_id==1234 and row.source_revision==3
+        state["admit"]="ok";state["receipt_model"]="nano-banana-3"
+        assert c.post(GEN+"/"+repeat["id"]+"/admit",headers=auth()).json()["status"]=="unknown"
+        assert c.get(GEN+"/"+repeat["id"],headers=auth()).json()["status"]=="unknown"
+        state["receipt_model"]="nano-banana-2"
+        recovered=c.get(GEN+"/"+repeat["id"],headers=auth()).json()
+        assert recovered["status"]=="processing" and recovered["model"]=="nano-banana-2" and recovered["source_id"]=="1234"
+        assert [x[1] for x in calls if x[1].endswith("/admit")]==["/internal/v1/feed/1234/repeat/admit"]
+        with store.engine.begin() as conn:
+            import importlib
+            from alembic.migration import MigrationContext
+            from alembic.operations import Operations
+            module=importlib.import_module("migrations.versions.0037_max_canonical_repeat")
+            with Operations.context(MigrationContext.configure(conn)):
+                with pytest.raises(RuntimeError,match="repeat receipts must be preserved"):module.downgrade()

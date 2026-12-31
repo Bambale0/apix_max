@@ -27,6 +27,7 @@ class PhotoQuote(BaseModel):
     prompt:str=Field(min_length=1,max_length=20000)
     catalog_revision:str|None=Field(default=None,max_length=64)
     variant_id:str|None=Field(default=None,max_length=64)
+    model_key:str=Field(default="nano-banana-2",max_length=64)
 
 class RepeatQuote(BaseModel):
     model_config=ConfigDict(extra="forbid")
@@ -53,11 +54,12 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     app=FastAPI(title="APIX MAX canonical read",docs_url=None,redoc_url=None,openapi_url=None)
     from .canonical_pilot import CanonicalPilot
     from .canonical_pilot_client import PilotError,valid_uuid
-    from .canonical_catalog import CanonicalCatalogClient,enabled as catalog_enabled
+    from .canonical_catalog import CanonicalCatalogClient,enabled as catalog_enabled,expanded as catalog_expanded
     catalog=None
+    if catalog_expanded() and not catalog_enabled():raise ValueError("Canonical photo expansion requires catalog")
     if catalog_enabled():
         if pilot_owner is None:raise ValueError("Canonical catalog requires owner pilot")
-        catalog=CanonicalCatalogClient(client,pilot_owner,allow=True)
+        catalog=CanonicalCatalogClient(client,pilot_owner,allow=True,expand=catalog_expanded())
     pilot=CanonicalPilot(store,client,pilot_owner,catalog=catalog,repeat_enabled=os.environ.get("APIX_MAX_CANONICAL_REPEAT_ENABLED")=="1") if pilot_owner is not None else None
     from .canonical_checkout import CanonicalCheckout
     from .canonical_payment_client import CheckoutError
@@ -183,8 +185,8 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         async def trend_media(request:Request,who=Depends(actor)):
             return await serve_media(request,who,trend=True)
     if pilot:
-        def pilot_call(fn,*args):
-            try:return fn(*args)
+        def pilot_call(fn,*args,**kwargs):
+            try:return fn(*args,**kwargs)
             except PilotError as exc:
                 raise HTTPException(exc.status,{"code":exc.code}) from None
             except CanonicalError as exc:raise HTTPException(exc.status,{"code":"unavailable"}) from None
@@ -208,7 +210,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 if len(raw)>65536:raise HTTPException(413,{"code":"body_too_large"})
             try:q=PhotoQuote.model_validate_json(raw)
             except ValueError:raise HTTPException(422,{"code":"invalid_body"}) from None
-            return await run_in_threadpool(pilot_call,pilot.quote,who[0],who[1],q.prompt,q.catalog_revision,q.variant_id)
+            return await run_in_threadpool(pilot_call,pilot.quote,who[0],who[1],q.prompt,q.catalog_revision,q.variant_id,model_key=q.model_key)
         @app.post("/api/v1/canonical/generations/{ident}/admit",status_code=202)
         def photo_admit(ident:str,who=Depends(actor)):return pilot_call(pilot.admit,who[0],who[1],ident)
         @app.post("/api/v1/canonical/generations/{ident}/cancel")
@@ -271,9 +273,10 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             if state=="pending_max":rows.append([button("Подтвердить привязку","confirm:"+ident)])
             rows.append([button("Отменить привязку","cancel:"+ident)])
         return body(text,rows,pairing=bool(code),private_works=state=="linked")
+    photo_names={"nano-banana-2":"Nano Banana 2","nano-banana-2.1":"Nano Banana 2.1","nano-banana-3":"Nano Banana 3","nano-banana-pro":"Nano Banana Pro"}
     def photo_body(v):
         state=v["status"];ident=v["id"]
-        msgs={"quoted":"Nano Banana 2 · 1K · 1:1 · 1 фото. Кредиты по расчёту: "+v["credits"]+".",
+        msgs={"quoted":photo_names.get(v["model"],"Фото")+" · 1K · 1:1 · 1 фото. Кредиты по расчёту: "+v["credits"]+".",
               "admitting":"Запуск проверяется. Не отправляйте запрос повторно.","unknown":"Статус запуска уточняется. Повторный запуск заблокирован.",
               "processing":"Фото готовится. Статус можно проверить.","done":"Фото готово. Результат доступен в приложении.",
               "failed":"Генерация не выполнена. Статус и баланс сверяются в общем аккаунте.",
@@ -309,9 +312,24 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         if cmd.name=="/photo" or action=="photo":
             active=pilot.active(user,actor)
             if active:return photo_body(active)
-            if catalog:pilot.catalog_variant(actor)
-            pilot.draft(user,True)
+            pilot.draft(user,False)
+            if catalog and catalog.expand:
+                snapshot=pilot.catalog_choices(actor)
+                rows=[[button(photo_names[v.local.canonical_model],"photo_model:"+v.local.canonical_model)] for v in snapshot.variants]
+                return body("Выберите модель фото." if rows else "Модели фото пока недоступны.",rows,photo=True)
+            if catalog:
+                snapshot,v=pilot.catalog_variant(actor)
+                pilot.draft(user,True,variant_id=v.id,catalog_revision=snapshot.revision)
+            else:pilot.draft(user,True)
             return body("Nano Banana 2 · 1K · 1:1 · 1 фото. Пришлите текстовый промпт одним сообщением (до 4000 символов). Сначала покажем цену.",photo=True)
+        if action.startswith("photo_model:"):
+            if not catalog or not catalog.expand:return body("Модель недоступна.",photo=True)
+            model=action.split(":",1)[1]
+            active=pilot.active(user,actor)
+            if active:return photo_body(active)
+            snapshot,v=pilot.catalog_variant(actor,model)
+            pilot.draft(user,True,model_key=model,variant_id=v.id,catalog_revision=snapshot.revision)
+            return body(photo_names[model]+" · 1K · 1:1 · 1 фото. Пришлите текстовый промпт одним сообщением (до "+str(v.max_prompt_chars)+" символов). Сначала покажем цену.",photo=True)
         if cmd.name=="/cancel":
             pilot.draft(user,False)
             active=pilot.active(user,actor)
@@ -319,7 +337,10 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             if active:return photo_body(active)
             return body("Черновик закрыт.",photo=True)
         if cmd.name=="text" and pilot.draft(user):
-            quote=pilot.quote(user,actor,cmd.raw_text or cmd.value,native=True)
+            selected=pilot.draft_selection(user)
+            if selected is None:return body("Выберите модель снова.",photo=True)
+            model,variant,revision=selected
+            quote=pilot.quote(user,actor,cmd.raw_text or cmd.value,revision,variant,native=True,model_key=model)
             pilot.draft(user,False)
             return photo_body(quote)
         if action.startswith(("photo_admit:","photo_status:","photo_cancel:")):
