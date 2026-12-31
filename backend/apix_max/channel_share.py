@@ -104,6 +104,14 @@ class ChannelShare:
             state='discover_queued',revision=1,choices=[],created_at=stamp,updated_at=stamp,expires_at=stamp+TTL)
         s.add(row);s.flush();return self.state_message(row)
 
+    def cancel_drafts_in(self,s,actor_id):
+        # No schema access when the synthetic-only channel feature is disabled.
+        if not self.enabled:return
+        pending=('discover_queued','discovering','choose','preview_queued','previewing','ready')
+        s.execute(update(ChannelShareIntent).where(ChannelShareIntent.actor_id==actor_id,
+            ChannelShareIntent.state.in_(pending)).values(state='cancelled',
+            revision=ChannelShareIntent.revision+1,updated_at=now(),confirm_nonce=None,choices=[]))
+
     def callback(self,s,user,event):
         if not self.enabled:return self.unavailable()
         try:

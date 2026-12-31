@@ -56,6 +56,7 @@ def parse_command(data: dict, *, native=False) -> Command | None:
                 if not command.startswith("/"):command="text"
             raw_text=command_text if command=="text" else None
             value=command_text.strip() if command=="text" else command_text.strip().partition(" ")[2].strip()
+            if native and command=="/start" and re.fullmatch(r"[A-Za-z0-9_-]{1,128}",value):start_param=value
             if native and body.get("attachments"):
                 command="attachment"
                 raw_text=command_text

@@ -214,3 +214,15 @@ def test_real_preprod_factory_starts_with_old_schema_when_channel_off(request,mo
         assert 'APIX' in send((store,uid,client),message('/menu'))['text']
         assert 'недоступ' in send((store,uid,client),callback('apix:chshare:start:1'))['text'].lower()
     assert not {'max_channel_registry','max_channel_share_intents'}&set(inspect(store.engine).get_table_names())
+
+
+def test_start_cancels_only_unaccepted_channel_preview(fixture):
+    from apix_max.db import ChannelShareIntent
+    fake=FakeMax();bot,_,worker,confirm=preview(fixture,fake)
+    store,a,b,c,feed,jid=fixture
+    assert '✨ Создать' in str(send(bot,message('/start',uid=2)))
+    assert 'недоступ' in send(bot,callback(confirm,uid=2))['text'].lower()
+    assert worker.drain_once()=='idle' and not fake.posts
+    with store.transaction() as s:
+        row=s.scalar(select(ChannelShareIntent))
+        assert row.state=='cancelled' and row.confirm_nonce is None

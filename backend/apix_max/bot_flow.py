@@ -5,6 +5,7 @@ Media ingestion/result uploads are separate transport steps; a text run cannot
 silently consume attachments or start a provider before confirmation.
 """
 from datetime import datetime,timezone
+from dataclasses import replace
 import secrets
 import re
 from html import escape
@@ -748,16 +749,62 @@ class BotFlow:
             return d.get('resume',{}),self._cash_result(s,user,row)
         return d,self._cash_view(d,user.credits_minor,'Кнопка устарела.')
 
+    def _reset_drafts(self,s,user,d):
+        # Only abandon active conversational slots, including suspended parent
+        # flows. Preserve media objects and all durable admitted operations.
+        stack=[d];seen=set()
+        while stack:
+            active=stack.pop()
+            if not isinstance(active,dict):continue
+            ident=active.get('draft_id')
+            if isinstance(ident,str) and ident not in seen:
+                self._cancel_media(s,user,active)
+                seen.add(ident)
+            stack.extend(active.get(key) for key in ('resume','return_photo'))
+        share=getattr(self,'channel_share',None)
+        if share and share.enabled:share.cancel_drafts_in(s,user.id)
+
+    def _admin_action(self,s,user,event,context):
+        # Admin confirmations used to be detached from the conversation. Bind
+        # each preview to the actor's current BotFlowState and a fresh nonce.
+        context=context if context is not None else {}
+        parts=event.value.split(':') if event.name=='callback' else []
+        if len(parts)>=4 and parts[:2]==['apix','admin'] and parts[3]=='confirm':
+            pending=context.get('current') or {}
+            if (pending.get('action')!='admin_confirm' or pending.get('payload')!=event.value
+                    or pending.get('expires',0)<int(datetime.now(timezone.utc).timestamp())):
+                return self._unavailable('Кнопка устарела. Данные изменились. Откройте актуальное меню.')
+            event=replace(event,value=event.value.rsplit(':',1)[0])
+            # Manual credit service already has an exact once intent receipt;
+            # keep its informational repeat response until the next reset.
+            if parts[2]=='credit':context['next']=pending
+        reply=self.admin_panel.handle(s,user,event)
+        for attachment in reply.get('attachments',[]):
+            for row in attachment.get('payload',{}).get('buttons',[]):
+                for item in row:
+                    payload=item.get('payload','')
+                    route=payload.split(':') if isinstance(payload,str) else []
+                    if len(route)>=4 and route[:2]==['apix','admin'] and route[3]=='confirm':
+                        token=payload+':'+secrets.token_hex(8)
+                        if len(token)>256:return self._unavailable('Слишком длинная конфигурация для подтверждения.')
+                        item['payload']=token
+                        context['next']={'action':'admin_confirm','payload':token,'expires':int(datetime.now(timezone.utc).timestamp())+300}
+        return reply
+
     def handle(self,s,user,event,d,content_context=None):
+        if event.name=='/start':
+            self._reset_drafts(s,user,d)
+            if content_context is not None:
+                content_context['current']=None;content_context['next']=None
+            target=event.identity.start_param
+            if self.content and target:
+                card=self.content.start_link(s,user,target)
+                if card is not None:return {},card
+            return {},self._home(s,user)
         manager=getattr(self,'native_manager',None)
         if manager and (d.get('step')=='native_admin' or event.name=='callback' and event.value.startswith('apix:manage:')):
             return manager.handle(self,s,user,event,d)
         repeat=getattr(self,'native_repeat',None)
-        if repeat and self.content and event.name=='/start':
-            target=event.identity.start_param
-            if target:
-                card=self.content.start_link(s,user,target)
-                if card is not None:return d,card
         if repeat and event.name=='callback':
             parts=event.value.split(':')
             if len(parts)==4 and parts[:2]==['apix','repeat'] and parts[2] in ('feed','trend') and parts[3].isascii() and parts[3].isdigit() and len(parts[3])<=10:
@@ -811,7 +858,7 @@ class BotFlow:
         name=event.name;value=event.value;credits=user.credits_minor
         if name in ('/admin','/adminprice') or name=='callback' and (value=='apix:menu:admin' or value.startswith('apix:admin:')):
             if not self._admin(s,user) or self.admin_panel is None:return d,self._unavailable('Доступ ограничен.')
-            return d,self.admin_panel.handle(s,user,event)
+            return d,self._admin_action(s,user,event,content_context)
         if d.get('photo_editor') and d.get('step') not in ('confirm','prompt') and (name in ('text','/prompt','/quote','attachment') or name=='callback' and value.startswith(f"apix:{d.get('nonce')}:")):
             from .photo_editor import handle as photo_handle
             return photo_handle(self,s,user,d,event)
