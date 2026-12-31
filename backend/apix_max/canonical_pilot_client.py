@@ -1,5 +1,6 @@
 """Only the explicit canonical Nano Banana 2 pilot contract."""
 import hashlib
+import os
 import tempfile
 from pathlib import Path
 from decimal import Decimal
@@ -13,7 +14,8 @@ MODEL="nano-banana-2"
 EDIT_REVISION="canonical-nb2-private-edit-1k-1to1-v1"
 MUSE_MODEL="muse-image-2"
 SEEDREAM_MODEL="seedream/5-pro-text-to-image"
-PHOTO_MODELS=frozenset((MODEL,"nano-banana-2.1","nano-banana-3","nano-banana-pro",MUSE_MODEL,SEEDREAM_MODEL))
+GPT_MODELS=frozenset(("gpt-image-2-text-to-image","gpt-image-2.5-sunburst"))
+PHOTO_MODELS=frozenset((MODEL,"nano-banana-2.1","nano-banana-3","nano-banana-pro",MUSE_MODEL,SEEDREAM_MODEL))|GPT_MODELS
 VIDEO_MODEL="happywan"
 SEEDANCE_MODEL="bytedance/seedance-2-5"
 VIDEO_MODELS=frozenset((VIDEO_MODEL,SEEDANCE_MODEL))
@@ -38,6 +40,15 @@ def parse_time(value):
 def video_price(value):
     if not isinstance(value,str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,20})\.[0-9]{6}",value):raise PilotError()
     return value
+
+def gpt_image_limit(env=os.environ):
+    # Match the central 32 MiB default. Explicit bounded increases require
+    # an operator-reviewed matching central transport configuration.
+    raw=env.get("APIX_MAX_CANONICAL_GPT_IMAGE_MAX_BYTES",str(32*1024*1024))
+    if not isinstance(raw,str) or not re.fullmatch(r"[1-9][0-9]{0,8}",raw):raise ValueError("Invalid canonical GPT image byte cap")
+    cap=int(raw)
+    if not 32*1024*1024<=cap<=96*1024*1024:raise ValueError("Canonical GPT byte cap must be 32–96 MiB")
+    return cap
 
 def price(value):
     if not isinstance(value,str) or not DECIMAL.fullmatch(value) or value.startswith("-"):raise PilotError()
@@ -66,10 +77,10 @@ class CanonicalPilotClient(CanonicalClient):
         except (httpx.HTTPError,ValueError,TypeError):raise PilotError() from None
     def photo_quote(self,actor,prompt,*,model=MODEL,prepared=None):
         if model not in PHOTO_MODELS or not isinstance(prompt,str) or not prompt.strip() or len(prompt)>20000:raise PilotError(422,"invalid_body")
-        body={"model":model,"prompt":prompt,"quality":"basic" if model==SEEDREAM_MODEL else "1K","aspect_ratio":"1:1","count":1}
+        body={"model":model,"prompt":prompt,"quality":"basic" if model==SEEDREAM_MODEL else "2K" if model in GPT_MODELS else "1K","aspect_ratio":"1:1","count":1}
         if prepared is not None and prepared.exact_quote_body()!=body or model!=MODEL and prepared is None:raise PilotError(422,"invalid_body")
         if model==SEEDREAM_MODEL and (len(prompt)>5000 or len(prompt.encode("utf-8"))>20000):raise PilotError(422,"invalid_body")
-        if model==MUSE_MODEL and (len(prompt)>4000 or len(prompt.encode("utf-8"))>16000):raise PilotError(422,"invalid_body")
+        if model in GPT_MODELS|{MUSE_MODEL} and (len(prompt)>4000 or len(prompt.encode("utf-8"))>16000):raise PilotError(422,"invalid_body")
         v=self._pilot_call(actor,"POST","/internal/v1/generations/quote",body)
         if not valid_uuid(v.get("quote_id")) or v.get("model")!=model:raise PilotError()
         return {"quote_id":v["quote_id"],"credits":price(v.get("credits")),"expires_at":parse_time(v.get("expires_at"))}
@@ -126,7 +137,8 @@ class CanonicalPilotClient(CanonicalClient):
         v=self._receipt(self._pilot_call(actor,"GET","/internal/v1/generations/"+path),model)
         if job_id is not None and v["job_id"]!=job_id:raise PilotError()
         return v
-    def photo_media(self,actor,job_id):
+    def photo_media(self,actor,job_id,*,model=MODEL):
+        if model in GPT_MODELS:return self._gpt_photo_media(actor,job_id)
         if not valid_uuid(job_id):raise PilotError(404,"not_found")
         path="/internal/v1/generations/"+job_id+"/media"
         headers=self._headers(actor,"GET",path,b"");headers["Accept"]="image/*"
@@ -144,6 +156,36 @@ class CanonicalPilotClient(CanonicalClient):
                 if not raw:raise PilotError()
                 return bytes(raw),mime
         except (httpx.HTTPError,ValueError,TypeError):raise PilotError() from None
+
+    def _gpt_photo_media(self,actor,job_id):
+        """Read exact original bytes; larger GPT results spool privately."""
+        if not valid_uuid(job_id):raise PilotError(404,"not_found")
+        path="/internal/v1/generations/"+job_id+"/media"
+        headers=self._headers(actor,"GET",path,b"");headers["Accept"]="image/*"
+        from .media import StreamedOutput
+        cap=gpt_image_limit();tmp=tempfile.TemporaryDirectory(prefix="canonical-max-gpt-")
+        target=Path(tmp.name)/"original";digest=hashlib.sha256();total=0
+        extensions={"image/jpeg":"jpg","image/png":"png","image/webp":"webp","image/gif":"gif","image/bmp":"bmp"}
+        try:
+            with self.client.stream("GET",self.config.origin+path,headers=headers,follow_redirects=False) as response:
+                if response.status_code!=200:raise PilotError(404 if response.status_code==404 else 503,"not_found" if response.status_code==404 else "unavailable")
+                mime=response.headers.get("Content-Type","").split(";",1)[0].lower()
+                if mime not in extensions:raise PilotError()
+                size=response.headers.get("Content-Length")
+                if size is not None and (not size.isdecimal() or int(size)>cap):raise PilotError(413,"body_too_large")
+                with target.open("wb") as file:
+                    for part in response.iter_bytes():
+                        total+=len(part)
+                        if total>cap:raise PilotError(413,"body_too_large")
+                        digest.update(part);file.write(part)
+                if not total or size is not None and int(size)!=total:raise PilotError()
+            if total<=20*1024*1024:
+                data=target.read_bytes();tmp.cleanup();return data,mime
+            return StreamedOutput(target,"canonical-result."+extensions[mime],mime,total,digest.hexdigest(),None,tmp),mime
+        except PilotError:
+            tmp.cleanup();raise
+        except (httpx.HTTPError,ValueError,TypeError,OSError):
+            tmp.cleanup();raise PilotError() from None
 
     def video_media(self,actor,job_id):
         """Read exact owner-signed MP4 to a bounded private temporary file."""
