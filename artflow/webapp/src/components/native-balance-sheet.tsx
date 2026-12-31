@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import {Sheet} from "@/components/ui/sheet";
 import {Button} from "@/components/ui/button";
 import {ApiError,type MiniAppApi} from "@/lib/api";
-import {openExternalUrl,readMaxInitData} from "@/lib/max";
+import {maxBridge,openExternalUrl,readMaxInitData} from "@/lib/max";
 import {revokePaymentAccess} from "@/lib/topup-recovery";
 import {readStudioActor} from "@/lib/studio-balance";
 import {checkoutLink,claimIntent,clearIntent,exactMoney,readIntent,readInvoice,readQuote,type PaymentInvoice,type PaymentQuote} from "@/lib/max-payments";
@@ -14,9 +14,22 @@ export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid,onHistory}
   const [plans,setPlans]=useState<PaymentQuote[]>([]),[invoice,setInvoice]=useState<PaymentInvoice|null>(null);
   const [quote,setQuote]=useState<PaymentQuote|null>(null),[email,setEmail]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
   const alive=useRef(false),lock=useRef(false),controller=useRef<AbortController|null>(null),paid=useRef("");
-  const auth=useRef("");const invoiceRef=useRef<PaymentInvoice|null>(null);
+  const auth=useRef("");const invoiceRef=useRef<PaymentInvoice|null>(null),autoCheckout=useRef("");
   const safe=()=>alive.current&&readStudioActor()===actor&&!!auth.current&&readMaxInitData()===auth.current;
-  const adopt=(value:PaymentInvoice)=>{if(!safe())return;invoiceRef.current=value;setInvoice(value);setQuote(null);setEmail("");if(value.status==="paid"&&paid.current!==value.id){paid.current=value.id;onPaid();}};
+  const adopt=(value:PaymentInvoice)=>{
+    if(!safe())return;invoiceRef.current=value;setInvoice(value);setQuote(null);setEmail("");
+    // Automatic handoff is scoped to the invoice just explicitly confirmed in
+    // this live sheet; never open a historical/recovered/foreign invoice.
+    if(autoCheckout.current===value.id){
+      const verified=checkoutLink(value);
+      if(!value.active)autoCheckout.current="";
+      else if(verified&&document.visibilityState==="visible"&&maxBridge()?.openLink){
+        autoCheckout.current="";
+        try{void Promise.resolve(maxBridge()?.openLink?.(verified)).catch(()=>undefined);}catch{/* The explicit payment button remains available. */}
+      }
+    }
+    if(value.status==="paid"&&paid.current!==value.id){paid.current=value.id;onPaid();}
+  };
   const request=async<T,>(path:string,method="GET",body?:unknown,signal?:AbortSignal)=>{
     if(!safe())throw Error("Сессия MAX изменилась.");
     const result=await api.request<T>(path,{method,redirect:"error",cache:"no-store",...(body===undefined?{}:{body:JSON.stringify(body)})},signal);
@@ -58,7 +71,7 @@ export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid,onHistory}
       setPlans(list.map(readQuote));await refresh(signal);if(safe())setReady(true);
     });
     const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void operation(refresh,true);},5000);
-    return()=>{alive.current=false;controller.current?.abort();controller.current=null;lock.current=false;window.clearInterval(timer);};
+    return()=>{alive.current=false;autoCheckout.current="";controller.current?.abort();controller.current=null;lock.current=false;window.clearInterval(timer);};
   },[open,actor,api]);
   const check=()=>void operation(async signal=>{setError("");await refresh(signal);const list=await request<unknown>("/plans","GET",undefined,signal);if(!Array.isArray(list))throw Error("Пакеты недоступны.");setPlans(list.map(readQuote));setReady(true);});
   const selectPlan=(p:PaymentQuote)=>void operation(async signal=>{
@@ -72,6 +85,7 @@ export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid,onHistory}
     setError("");const storage=window.localStorage,key=claimIntent(storage,actor);
     try{
       const data=readInvoice(await request("/payments/invoices","POST",{plan_key:quote.plan_key,provider:quote.provider,quote:quote.quote,price_rub_minor:quote.price_rub_minor,credits_minor:quote.credits_minor,email:email.trim(),request_key:key},signal));
+      if(safe()&&data.active)autoCheckout.current=data.id;
       adopt(data);if(!data.active)clearIntent(storage,actor,key);
     }catch(e){
       if(safe()){await refresh(signal);if(invoiceRef.current?.active)return;}
@@ -90,8 +104,8 @@ export function NativeBalanceSheet({open,user,api,onOpenChange,onPaid,onHistory}
       {invoice.can_cancel&&<Button variant="outline" disabled={busy} onClick={cancel}>Отменить неотправленный счёт</Button>}
       {invoice.active&&!link&&invoice.status!=="pending_create"&&<p className="text-xs">Новый счёт недоступен до подтверждения текущего.</p>}
       </section>}
-      {(!invoice?.active)&&<><h3 className="font-semibold">Пополнить баланс</h3>{!ready?<p>Проверяем доступность пополнения…</p>:plans.length===0?<p>Пополнение пока недоступно.</p>:<div className="grid gap-2 min-[430px]:grid-cols-2">{plans.map(p=><button type="button" className="rounded-xl border p-3 text-left" key={p.provider+":"+p.plan_key} disabled={busy} onClick={()=>selectPlan(p)}><b>{exactMoney(p.credits_minor)} 💋</b><br/>{exactMoney(p.price_rub_minor)} ₽<br/><span className="text-xs">{p.provider==="tbank"?"Т-Банк":"Lava.TOP"}</span></button>)}</div>}
-      {quote&&<section className="rounded-xl border p-3 grid gap-2"><h3 className="font-semibold">Подтвердите пополнение</h3><p>{exactMoney(quote.credits_minor)} 💋 за {exactMoney(quote.price_rub_minor)} ₽ · {quote.provider==="tbank"?"Т-Банк":"Lava.TOP"} · Карта / СБП</p><label htmlFor="max-payment-email">Email для чека</label><input id="max-payment-email" className="rounded-lg border bg-background p-2 text-base" type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} maxLength={quote.provider==="tbank"?64:254} disabled={busy}/><Button disabled={busy||!ready||!email.trim()} onClick={confirm}>Создать счёт на {exactMoney(quote.price_rub_minor)} ₽</Button><p className="text-xs text-muted-foreground">Оплата откроется только после отдельного нажатия. Баланс изменится после сверки платежа.</p></section>}
+      {(!invoice?.active)&&<><h3 className="font-semibold">Пополнить баланс</h3>{!ready?<p>Проверяем доступность пополнения…</p>:plans.length===0?<p>Пополнение пока недоступно.</p>:<div className="grid gap-2 min-[430px]:grid-cols-2">{plans.map(p=><button type="button" className="rounded-xl border p-3 text-left" key={p.provider+":"+p.plan_key} disabled={busy} onClick={()=>selectPlan(p)}><b>{exactMoney(p.credits_minor)} 💋</b><br/>{exactMoney(p.price_rub_minor)} ₽<br/><span className="text-xs">{new Set(plans.map(row=>row.provider)).size>1?`Карта / СБП · Способ ${p.provider==="lava"?1:2}`:"Карта / СБП"}</span></button>)}</div>}
+      {quote&&<section className="rounded-xl border p-3 grid gap-2"><h3 className="font-semibold">Подтвердите пополнение</h3><p>{exactMoney(quote.credits_minor)} 💋 за {exactMoney(quote.price_rub_minor)} ₽ · Карта / СБП</p><label htmlFor="max-payment-email">Email для чека</label><input id="max-payment-email" className="rounded-lg border bg-background p-2 text-base" type="email" autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} maxLength={quote.provider==="tbank"?64:254} disabled={busy}/><Button disabled={busy||!ready||!email.trim()} onClick={confirm}>Создать счёт на {exactMoney(quote.price_rub_minor)} ₽</Button><p className="text-xs text-muted-foreground">После создания счёта откроем страницу оплаты. Если она не открылась, нажмите «Перейти к оплате». Баланс изменится после сверки платежа.</p></section>}
       </>}
       <Button variant="outline" disabled={busy} onClick={check}>Проверить оплату</Button>
       <Button variant="outline" disabled={busy} onClick={()=>{if(safe())onHistory();}}>{(user.payment_admin||user.tbank_payment_admin)?"История платежей и настройки":"История платежей"}</Button>

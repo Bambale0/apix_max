@@ -566,7 +566,7 @@ class BotFlow:
             return attach_marker(self.store,s,user.id,payload,'own',row.id)
         return payload
     def _pay_amount(self,q):
-        return f"{balance(q['credits_minor'])} · {q['price_rub_minor']//100}.{q['price_rub_minor']%100:02d} ₽"+(" · Т-Банк" if q.get("provider")=="tbank" else " · Lava.TOP")
+        return f"{balance(q['credits_minor'])} · {q['price_rub_minor']//100}.{q['price_rub_minor']%100:02d} ₽"
 
     def _pay_begin(self,s,user,d,notice=''):
         resume=d.get('resume',{}) if d.get('step')=='payment' else d
@@ -592,13 +592,13 @@ class BotFlow:
             if invoice.get('refund_review'):text+='\nВозврат требует сверки.'
             if invoice['checkout_url']:
                 # Only the server-validated, unexpired URL for this owner's invoice.
-                text+='\nОплата: '+invoice['checkout_url']
+                rows.append([{'type':'link','text':'Оплатить','url':invoice['checkout_url']}])
             rows.append([self._control(d,'pay_check','Проверить оплату')])
             if invoice['can_cancel']:rows.append([self._control(d,'pay_cancel','Отменить неотправленный счёт')])
             if not invoice['active']:rows.append([self._control(d,'pay_new','Выбрать пакет')])
         elif step=='plans':
             text='Выберите пакет. Счёт создаётся только после подтверждения.'
-            rows=[[self._control(d,'pay_plan:'+str(i),self._pay_amount(q))] for i,q in enumerate(d['plans'])]
+            rows=[[self._control(d,'pay_plan:'+str(i),self._pay_amount(q)+(f' · Способ {1 if q.get("provider")=="lava" else 2}' if len({x.get('provider') for x in d['plans']})>1 else ''))] for i,q in enumerate(d['plans'])]
         elif step=='email':
             text=self._pay_amount(d['quote'])+'\nПришлите email для чека. Он не будет повторён в сообщении.'
         elif step=='confirm':

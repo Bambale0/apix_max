@@ -1,9 +1,17 @@
 """Conservative one-stage RUB acquiring contract; no merchant secrets in snapshots."""
+from dataclasses import dataclass
 from hashlib import sha256
 import re
 from uuid import UUID
 
 TBANK="tbank"
+
+@dataclass(frozen=True)
+class OrderNotFound:
+    """Authenticated exact CheckOrder absence, not an Init outcome or charge proof."""
+    order_id: str
+    terminal_hash: str
+
 TAXES=frozenset(("none","vat0","vat5","vat7","vat10","vat22","vat105","vat107","vat110","vat122"))
 TAXATION=frozenset(("osn","usn_income","usn_income_outcome","esn","patent"))
 OBJECTS=frozenset(("service","payment","intellectual_activity","another"))

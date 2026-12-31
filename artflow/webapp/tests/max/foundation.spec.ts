@@ -554,13 +554,13 @@ test("MAX payment admin uses revised native package config and owner receipt his
   expect(patches[0]).toMatchObject({expected_plan_revision:1,expected_binding_revision:0,credits_minor:1500,price_rub_minor:15125,enabled:false});
 });
 
-test("MAX chooses T-Bank explicitly when the same package has two payment methods",async({page})=>{
+test("MAX payment method is provider-neutral and confirmed checkout opens once",async({page})=>{
   const lava={plan_key:"credits_15",provider:"lava",label:"15",credits_minor:1500,price_rub_minor:15000,currency:"RUB",quote:"a".repeat(64)};
   const tbank={...lava,provider:"tbank",quote:"c".repeat(64)};
   const posts:any[]=[];const id="00000000-0000-4000-8000-000000000033";
-  const invoice={...tbank,id,status:"pending_create",active:true,can_cancel:true,expires_at:new Date(Date.now()+600000).toISOString(),checkout_url:null};
+  let status="pending_create";const invoice=()=>({...tbank,id,status,active:true,can_cancel:status==="pending_create",expires_at:new Date(Date.now()+600000).toISOString(),checkout_url:status==="awaiting_payment"?"https://checkout.example.test/pay":null});
   await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
-  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}},openLink:(url:string)=>{((window as any).__checkoutCalls??=[]).push(url);}};},signed);
   await page.route("**/api/v1/**",async route=>{
     const path=new URL(route.request().url()).pathname;
     if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
@@ -569,21 +569,29 @@ test("MAX chooses T-Bank explicitly when the same package has two payment method
     if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false}});
     if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
     if(path==="/api/v1/plans")return route.fulfill({json:[lava,tbank]});
-    if(path==="/api/v1/payments/active")return route.fulfill({json:posts.length?invoice:null});
+    if(path==="/api/v1/payments/active")return route.fulfill({json:posts.length?invoice():null});
     if(path==="/api/v1/payments/quote"){expect(route.request().postDataJSON().provider).toBe("tbank");return route.fulfill({json:tbank});}
-    if(path==="/api/v1/payments/invoices"){posts.push(route.request().postDataJSON());return route.fulfill({status:202,json:invoice});}
+    if(path==="/api/v1/payments/invoices"){posts.push(route.request().postDataJSON());return route.fulfill({status:202,json:invoice()});}
     return route.fulfill({json:[]});
   });
   await page.goto("/app/");await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
   await page.getByRole("button",{name:"Баланс — Пополнить"}).click();
-  await expect(page.getByRole("button",{name:/15 💋.*Lava.TOP/})).toBeVisible();
-  await page.getByRole("button",{name:/15 💋.*Т-Банк/}).click();
-  await expect(page.getByText("15 💋 за 150 ₽ · Т-Банк · Карта / СБП")).toBeVisible();
+  await expect(page.getByRole("button",{name:/15 💋.*Способ 1/})).toBeVisible();
+  await page.getByRole("button",{name:/15 💋.*Способ 2/}).click();
+  await expect(page.getByText("15 💋 за 150 ₽ · Карта / СБП")).toBeVisible();
   await page.getByLabel("Email для чека").fill("buyer@example.test");
   await page.getByRole("button",{name:"Создать счёт на 150 ₽"}).click();
   await expect(page.getByText("Счёт в очереди на создание")).toBeVisible();
   expect(posts).toHaveLength(1);
   expect(posts[0]).toMatchObject({plan_key:tbank.plan_key,provider:"tbank",quote:tbank.quote,price_rub_minor:15000});
+  expect(await page.evaluate(()=>(window as any).__checkoutCalls)).toBeUndefined();
+  status="awaiting_payment";
+  await page.getByRole("button",{name:"Проверить оплату"}).click();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__checkoutCalls)).toEqual(["https://checkout.example.test/pay"]);
+  await page.getByRole("button",{name:"Проверить оплату"}).click();
+  await expect(page.getByRole("button",{name:"Перейти к оплате"})).toBeEnabled();
+  expect(await page.evaluate(()=>(window as any).__checkoutCalls)).toEqual(["https://checkout.example.test/pay"]);
+  expect(posts).toHaveLength(1);
 });
 
 test("MAX partner cabinet uses native signed account links and does not promise inactive commission",async({page})=>{
