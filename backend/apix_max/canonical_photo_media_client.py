@@ -50,14 +50,14 @@ def media_meta(value,spec):
         raise PhotoMediaError()
     return dict(value)
 
-def upload_state(value,spec,expected=None):
+def upload_state(value,spec,expected=None,*,parse_meta=media_meta):
     if not isinstance(value,dict):raise PhotoMediaError()
     try:ident=uuid(value.get("upload_id"))
     except PhotoMediaError:raise PhotoMediaError() from None
     if expected is not None and ident!=expected:raise PhotoMediaError()
     if value.get("state")=="complete":
         if set(value)!={"upload_id","state","media"}:raise PhotoMediaError()
-        return {"upload_id":ident,"state":"complete","media":media_meta(value["media"],spec)}
+        return {"upload_id":ident,"state":"complete","media":parse_meta(value["media"],spec)}
     if (value.get("state")!="active" or set(value)!={"upload_id","state","chunk_bytes","size_bytes","expires_at","received"}
         or type(value["size_bytes"]) is not int or value["size_bytes"]!=spec["size_bytes"]
         or type(value["chunk_bytes"]) is not int or not 1<=value["chunk_bytes"]<=MAX_CHUNK
@@ -137,13 +137,14 @@ class CanonicalPhotoMediaClient:
         if value["media_id"]!=ident:raise PhotoMediaError()
         return value
 
+    def download_limit(self,meta):return MAX_MEDIA_BYTES
     def download(self,actor,meta):
         ident=uuid(meta["media_id"]);limit=meta["size_bytes"]
-        if type(limit) is not int or not 1<=limit<=MAX_MEDIA_BYTES:raise PhotoMediaError()
+        if type(limit) is not int or not 1<=limit<=self.download_limit(meta):raise PhotoMediaError()
         file=tempfile.TemporaryFile()
         try:
             ensure_media_space(Path(tempfile.gettempdir()),limit)
-            with closing(self._open(actor,"GET",ROOT+"/"+ident+"/download",b"",accept="image/*")) as response:
+            with closing(self._open(actor,"GET",ROOT+"/"+ident+"/download",b"",accept=meta["kind"]+"/*")) as response:
                 if response.status_code!=200:raise PhotoMediaError(404,"not_found") if response.status_code==404 else PhotoMediaError()
                 if (response.headers.get("Content-Encoding","identity").lower()!="identity"
                     or response.headers.get("Content-Type","").split(";",1)[0].lower()!=meta["mime"]

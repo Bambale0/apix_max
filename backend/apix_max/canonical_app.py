@@ -65,7 +65,7 @@ class PaymentAdmitBody(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     receipt_email:str=Field(min_length=3,max_length=64)
 
-def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,payment_client=None,payment_owner=None,photo_ingress_transport=None):
+def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,payment_client=None,payment_owner=None,photo_ingress_transport=None,av_ingress_transport=None):
     app=FastAPI(title="APIX MAX canonical read",docs_url=None,redoc_url=None,openapi_url=None)
     from .canonical_pilot import CanonicalPilot
     from .canonical_pilot_client import PilotError,valid_uuid
@@ -96,6 +96,20 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             ingress_http=httpx.Client(timeout=httpx.Timeout(30,connect=5),trust_env=False,follow_redirects=False)
             photo_ingress_transport=MaxMediaTransport(ingress_http,settings.bot_token,download_hosts=download_hosts(),enabled=True)
         ingress=PhotoIngress(refs,photo_ingress_transport)
+    from .canonical_av_refs import CanonicalAVRefs,kinds_enabled
+    from .canonical_av_ingress import AVIngress
+    from .canonical_av_media_client import MAX_AV_BYTES
+    avrefs=None;avingress=None;avhttp=None;avkinds=kinds_enabled()
+    if avkinds:
+        if pilot is None or store.engine.dialect.name!="sqlite":raise ValueError("AV references require linked owner SQLite pilot")
+        avrefs=CanonicalAVRefs(store,client,pilot_owner,avkinds)
+        if av_ingress_transport is None:
+            import httpx
+            from .preview_reference import download_hosts
+            from .max_media import MaxMediaTransport
+            avhttp=httpx.Client(timeout=httpx.Timeout(30,connect=5),trust_env=False,follow_redirects=False)
+            av_ingress_transport=MaxMediaTransport(avhttp,settings.bot_token,download_hosts=download_hosts(),enabled=True,av_max_bytes=MAX_AV_BYTES)
+        avingress=AVIngress(avrefs,av_ingress_transport)
     from .canonical_checkout import CanonicalCheckout
     from .canonical_payment_client import CheckoutError
     checkout=CanonicalCheckout(store,payment_client,payment_owner) if payment_client is not None else None
@@ -127,6 +141,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     def shutdown():
         client.close()
         if ingress_http is not None:ingress_http.close()
+        if avhttp is not None:avhttp.close()
         if payment_client is not None and payment_client is not client:payment_client.close()
     @app.get("/health")
     @app.get("/api/v1/health")
@@ -140,7 +155,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     @app.get("/api/v1/canonical/me")
     def me(who=Depends(actor)):
         view=safe_call(client.me,who[1])
-        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"photo_refs_enabled":bool(refs and view.get("linked") and refs.allowed(who[1])),"photo_ingress_enabled":bool(ingress and view.get("linked") and refs.allowed(who[1])),"photo_edit_enabled":bool(edit_drafts and view.get("linked") and refs.allowed(who[1])),"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and checkout.allowed(who[1]))} if checkout else {})}
+        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"photo_refs_enabled":bool(refs and view.get("linked") and refs.allowed(who[1])),"photo_ingress_enabled":bool(ingress and view.get("linked") and refs.allowed(who[1])),"photo_edit_enabled":bool(edit_drafts and view.get("linked") and refs.allowed(who[1])),"av_ref_kinds":sorted(avkinds) if avrefs and view.get("linked") and avrefs.allowed(who[1]) else [],"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and checkout.allowed(who[1]))} if checkout else {})}
     @app.post("/api/v1/canonical/links/challenges")
     def begin(who=Depends(actor)):return safe_call(client.link,who[1])
     @app.get("/api/v1/canonical/links/challenges/{ident}")
@@ -263,6 +278,41 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 return await multipart(request,lambda output:ingress.stage(who[0],who[1],account,output))
             except PhotoMediaError as exc:raise HTTPException(exc.status,{"code":exc.code}) from None
             except CanonicalError as exc:raise HTTPException(exc.status,{"code":"canonical_media_unavailable"}) from None
+    if avrefs:
+        def av_call(fn,*args):
+            try:return fn(*args)
+            except PhotoMediaError as exc:raise HTTPException(exc.status,{"code":exc.code}) from None
+            except CanonicalError as exc:raise HTTPException(exc.status,{"code":"canonical_media_unavailable"}) from None
+        @app.get("/api/v1/canonical/av-refs/sources")
+        def av_sources(who=Depends(actor)):return {"items":av_call(avrefs.sources,who[0],who[1])}
+        @app.get("/api/v1/canonical/av-refs")
+        def av_selected(who=Depends(actor)):return {"items":av_call(avrefs.selected,who[0],who[1])}
+        @app.post("/api/v1/canonical/av-refs/{kind}/upload",status_code=201)
+        async def av_upload(kind:str,request:Request,who=Depends(actor)):
+            if kind not in avkinds:raise HTTPException(404,{"code":"not_found"})
+            account=await run_in_threadpool(av_call,avrefs._who,who[0],who[1])
+            try:return await multipart(request,lambda output:avingress.stage(who[0],who[1],account,kind,output),max_bytes=MAX_AV_BYTES)
+            except PhotoMediaError as exc:raise HTTPException(exc.status,{"code":exc.code}) from None
+            except CanonicalError as exc:raise HTTPException(exc.status,{"code":"canonical_media_unavailable"}) from None
+        @app.post("/api/v1/canonical/av-refs/select")
+        async def av_select(request:Request,who=Depends(actor)):
+            q=await small_body(request,ReferenceSelect)
+            return await run_in_threadpool(av_call,avrefs.select,who[0],who[1],q.source_id)
+        @app.post("/api/v1/canonical/av-refs/clear")
+        async def av_clear(request:Request,who=Depends(actor)):
+            await small_body(request,EmptyReferenceAction)
+            return await run_in_threadpool(av_call,avrefs.clear,who[0],who[1])
+        @app.post("/api/v1/canonical/av-refs/{ident}/advance")
+        async def av_advance(ident:str,request:Request,who=Depends(actor)):
+            await small_body(request,EmptyReferenceAction)
+            return await run_in_threadpool(av_call,avrefs.advance,who[0],who[1],ident)
+        @app.get("/api/v1/canonical/av-refs/{ident}/download")
+        def av_download(ident:str,who=Depends(actor)):
+            file,mime,size=av_call(avrefs.download,who[0],who[1],ident)
+            def chunks():
+                while part:=file.read(65536):yield part
+            return StreamingResponse(chunks(),media_type=mime,background=BackgroundTask(file.close),
+                headers={"Content-Length":str(size),"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"})
     if pilot:
         def pilot_call(fn,*args,**kwargs):
             try:return fn(*args,**kwargs)
@@ -353,6 +403,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             menu.insert(0,[button("Создать фото" if catalog else "Создать фото · Nano Banana 2","photo")])
             if catalog and catalog.any_video:menu[0].append(button("Создать видео","video"))
         if photo and refs:menu.insert(1,[button("Фото-рефы","ref-list")])
+        if photo and avrefs:menu.insert(1,[button("Видео/аудио-рефы","av-list")])
         if payment:menu.insert(0,[button("Пополнить баланс","payment")])
         return {"text":text[:4000],"attachments":[{"type":"inline_keyboard","payload":{"buttons":[*rows,*menu]}}],"_canonical_reply":True,**({"_canonical_pairing":True} if pairing else {})}
     def link_body(v):
@@ -411,6 +462,55 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             if video and catalog and catalog.video and catalog.seedance:rows.append([button("Сменить модель","video_choose")])
             return body(text+("\n"+warning if warning else ""),rows,photo=True)
 
+        def av_body(v):
+            labels={"pending":"Готово к переносу","active":"Перенос продолжается","held":"Продолжите перенос вручную","complete":"Оригинал перенесён","expired":"Срок загрузки истёк; выберите файл снова","rejected":"Файл или настройки не подтверждены"}
+            text=labels[v["state"]]+". Генерация с видео/аудио-референсами пока недоступна."
+            if v["chunk_count"] is not None:text+=f'\nПередано частей: {v["received_count"]}/{v["chunk_count"]}.'
+            rows=[[button("Продолжить перенос","av-next:"+v["id"])]] if v["state"] in ("pending","active","held") else []
+            rows.append([button("Список видео/аудио","av-list"),button("Очистить выбор","av-clear")])
+            return body(text,rows,photo=True)
+        if avingress:
+            if cmd.name!="attachment" and not action.startswith("av-upload:"):avingress.clear_arm(user)
+            if action.startswith("av-"):
+                if ingress:ingress.clear_arm(user)
+                if edit_drafts:edit_drafts.clear(user)
+                pilot.draft(user,False);video_drafts.clear(user)
+                try:
+                    if action=="av-list":
+                        rows=[]
+                        if "video" in avkinds:rows.append([button("Загрузить видео","av-upload:video")])
+                        if "audio" in avkinds:rows.append([button("Загрузить аудио","av-upload:audio")])
+                        for value in avrefs.sources(user,actor,limit=6):rows.append([button("Выбрать "+value["filename"][:45],"av-select:"+value["id"])])
+                        for value in avrefs.selected(user,actor):
+                            if value["state"] in ("pending","active","held"):rows.append([button("Продолжить перенос","av-next:"+value["id"])])
+                        rows.append([button("Очистить выбор","av-clear")])
+                        return body("Загрузите или выберите оригинал видео/аудио (до 96 МиБ, до 120 минут). Только перенос, без генерации.",rows,photo=True)
+                    if action.startswith("av-upload:"):
+                        kind=action.split(":",1)[1];avingress.arm(user,actor,kind)
+                        return body("Отправьте один файл "+("видео" if kind=="video" else "аудио")+". Оригинал сохранится для выбора; генерация не запустится.",photo=True)
+                    if action.startswith("av-select:"):
+                        value=avrefs.select(user,actor,action.split(":",1)[1])
+                        return av_body(avrefs.advance(user,actor,value["id"]) if value["state"] in ("pending","active","held") else value)
+                    if action.startswith("av-next:"):return av_body(avrefs.advance(user,actor,action.split(":",1)[1]))
+                    if action=="av-clear":
+                        avrefs.clear(user,actor);return body("Выбор очищен, оригиналы не удалены.",photo=True)
+                except PhotoMediaError:return body("Видео/аудио-реф недоступен. Проверьте файл и продолжите вручную.",photo=True)
+            if cmd.name=="attachment" and avingress.armed(user):
+                try:
+                    value=avingress.native(user,actor,cmd.attachments)
+                    return body("Оригинал принят. Выберите его для переноса. Генерация не запущена.",[[button("Выбрать файл","av-select:"+value["source_id"])]],photo=True)
+                except PhotoMediaError:return body("Файл видео/аудио не подтверждён. Проверьте формат (MP4/MOV/WebM, WAV/MP3/FLAC/M4A/Ogg-Opus), размер и длительность; откройте загрузку снова.",photo=True)
+            if cmd.name=="attachment":
+                # No implicit attachment import. Preserve any existing long prompt.
+                from .max_media import attachment_source
+                av_attachment=False
+                for item in cmd.attachments:
+                    try:av_attachment=av_attachment or attachment_source(item,av_max_bytes=MAX_AV_BYTES)["kind"] in ("audio","video")
+                    except ValueError:pass
+                if av_attachment:
+                    current=video_drafts.current(user,actor) if catalog and catalog.any_long else None
+                    if current:return video_draft_body(current,"В этом режиме доступны только текстовые промпты, вложение не добавлено.")
+                    return body("Сначала откройте «Видео/аудио-рефы» → загрузить нужный тип файла.",photo=True)
         def edit_body(v):
             slots=v["slots"]
             rows=[[button("Ввести промпт редактирования","edit-prompt")]] if slots else []
