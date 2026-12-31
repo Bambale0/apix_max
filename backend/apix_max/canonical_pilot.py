@@ -5,7 +5,7 @@ from sqlalchemy import select,update,delete
 from sqlalchemy.exc import IntegrityError
 from .db import User,CanonicalGenerationIntent as Intent,CanonicalPhotoDraft as Draft,CanonicalVideoDraft,CanonicalPhotoEditDraft
 from .canonical_client import CanonicalError
-from .canonical_pilot_client import PilotError,MODEL,MODELS,VIDEO_MODELS,valid_uuid,EDIT_REVISION
+from .canonical_pilot_client import PilotError,MODEL,MODELS,VIDEO_MODELS,GPT_MODELS,valid_uuid,EDIT_REVISION
 from . import canonical_repeat_client as repeat
 
 ACTIVE=("quoted","admitting","unknown","processing")
@@ -230,12 +230,12 @@ class CanonicalPilot:
             row=self._owned(s,user_id,account,ident)
             if row.state!="done" or not row.job_id:raise PilotError(404,"not_found")
             job,model=row.job_id,row.model_key
-        data,mime=self.client.video_media(actor,job) if model in VIDEO_MODELS else self.client.photo_media(actor,job)
+        data,mime=self.client.video_media(actor,job) if model in VIDEO_MODELS else self.client.photo_media(actor,job,model=model) if model in GPT_MODELS else self.client.photo_media(actor,job)
         try:
             if self._who(user_id,actor)!=account:raise PilotError(403,"unavailable")
             return data,mime
         except Exception:
-            if model in VIDEO_MODELS:data.close()
+            if hasattr(data,"close"):data.close()
             raise
     def draft(self,user_id,awaiting=None,*,model_key=MODEL,variant_id=None,catalog_revision=None):
         with self.store.transaction() as s:
@@ -274,24 +274,34 @@ class CanonicalPilot:
         try:account=self._who(row.user_id,row.max_user_id)
         except CanonicalError:return "held"
         with self.store.transaction() as s:
-            obj=self._owned(s,row.user_id,account,row.id)
+            obj=self._owned(s,row.user_id,account,row.id);model=obj.model_key
             claimed=s.scalar(update(Intent).where(Intent.id==obj.id,Intent.state=="done",Intent.delivery=="pending").values(delivery="sending",updated_at=now()).returning(Intent.id))
         if claimed is None:return "busy"
         result="unknown";mid=None;stream=None
         try:
             from .media import Output,StreamedOutput,MAX_VIDEO_RESULT_BYTES
+            from .max_results import MAX_NATIVE_IMAGE_BYTES,image_delivery_kind
+            from .image_dimensions import dimensions
             data,mime=self.media(row.user_id,row.max_user_id,row.id)
             if isinstance(data,StreamedOutput):
                 stream=data
-                # Delivery cap is transport-specific; the paid result remains
-                # accessible via the owner-signed Mini App media endpoint.
-                if data.size_bytes>getattr(transport,"video_result_max_bytes",MAX_VIDEO_RESULT_BYTES):
-                    result="app_only"
-                    attachment=None
-                else:attachment=transport.upload("video",data)
-                label="Видео"
+                # Original result remains privately accessible even when
+                # native MAX cannot carry its byte size, format or edge.
+                if mime.startswith("video/"):
+                    kind="video";label="Видео"
+                    allowed=data.size_bytes<=getattr(transport,"video_result_max_bytes",MAX_VIDEO_RESULT_BYTES)
+                else:
+                    kind="image";label="Фото"
+                    with data.path.open("rb") as file:probe=file.read(1024*1024)
+                    allowed=(data.size_bytes<=getattr(transport,"image_result_max_bytes",MAX_NATIVE_IMAGE_BYTES)
+                        and image_delivery_kind(mime,data.size_bytes,dimensions(probe,mime))=="image")
+                if not allowed:result="app_only";attachment=None
+                else:attachment=transport.upload(kind,data)
             else:
-                attachment=transport.upload("image",Output(data,"canonical-result."+{"image/jpeg":"jpg","image/png":"png","image/webp":"webp","image/gif":"gif","image/bmp":"bmp"}[mime],mime));label="Фото"
+                label="Фото"
+                if model in GPT_MODELS and image_delivery_kind(mime,len(data),dimensions(data,mime))!="image":
+                    result="app_only";attachment=None
+                else:attachment=transport.upload("image",Output(data,"canonical-result."+{"image/jpeg":"jpg","image/png":"png","image/webp":"webp","image/gif":"gif","image/bmp":"bmp"}[mime],mime))
             if result!="app_only":
                 if self._who(row.user_id,row.max_user_id)!=account:raise PilotError(403,"unavailable")
                 outcome,mid=transport.deliver(row.max_user_id,label+" готово. Результат также доступен в приложении.",attachment)

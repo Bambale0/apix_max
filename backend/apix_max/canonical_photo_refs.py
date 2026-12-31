@@ -23,6 +23,7 @@ def now():return datetime.now(timezone.utc)
 def utc(v):return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v
 
 class CanonicalPhotoRefs:
+    Row=Transfer
     def __init__(self,store,client,owner_max_id):
         # The existing streaming exporter is deliberately SQLite-only.
         # No fallback to a legacy production database/object-store runtime.
@@ -64,10 +65,14 @@ class CanonicalPhotoRefs:
 
     def _owned(self,s,user,account,ident):
         uuid(ident)
-        row=s.scalar(select(Transfer).where(Transfer.id==ident,Transfer.user_id==user,Transfer.account_id==account))
+        row=s.scalar(select(self.Row).where(self.Row.id==ident,self.Row.user_id==user,self.Row.account_id==account))
         if row is None:raise PhotoMediaError(404,"not_found")
         return row
 
+    def _source_limit(self,spec):return MAX_MEDIA_BYTES
+    def _make_spec(self,source,key):return manifest(key,source.content_type,source.size_bytes,source.sha256)
+    def _row_extra(self,source):return {}
+    def _scope(self,source=None):return True
     @staticmethod
     def _spec(row):
         return manifest(row.request_key,row.mime,row.size_bytes,row.sha256)
@@ -92,7 +97,7 @@ class CanonicalPhotoRefs:
     def selected(self,user,actor):
         account=self._who(user,actor)
         with self.store.transaction() as s:
-            rows=s.scalars(select(Transfer).where(Transfer.user_id==user,Transfer.account_id==account,Transfer.selected.is_(True)).order_by(Transfer.created_at).limit(MAX_SELECTED)).all()
+            rows=s.scalars(select(self.Row).where(self.Row.user_id==user,self.Row.account_id==account,self.Row.selected.is_(True),self._scope()).order_by(self.Row.created_at).limit(MAX_SELECTED)).all()
             return [self.view(row) for row in rows]
 
     def select(self,user,actor,source_id):
@@ -100,13 +105,13 @@ class CanonicalPhotoRefs:
         try:
             with self.store.transaction() as s:
                 source=self._source(s,user,account,source_id)
-                spec=manifest(uuid4().hex,source.content_type,source.size_bytes,source.sha256)
-                row=s.scalar(select(Transfer).where(Transfer.user_id==user,Transfer.account_id==account,Transfer.source_id==source.id,Transfer.sha256==source.sha256))
+                spec=self._make_spec(source,uuid4().hex)
+                row=s.scalar(select(self.Row).where(self.Row.user_id==user,self.Row.account_id==account,self.Row.source_id==source.id,self.Row.sha256==source.sha256))
                 if row and row.selected and row.state!="expired":return self.view(row)
-                active=s.scalar(select(Transfer.id).where(Transfer.user_id==user,Transfer.account_id==account,Transfer.selected.is_(True),Transfer.state.in_(ACTIVE)))
+                active=s.scalar(select(self.Row.id).where(self.Row.user_id==user,self.Row.account_id==account,self.Row.selected.is_(True),self.Row.state.in_(ACTIVE),self._scope(source)))
                 if active and (not row or active!=row.id):raise PhotoMediaError(409,"active_transfer")
                 from sqlalchemy import func
-                selected=s.scalar(select(func.count()).select_from(Transfer).where(Transfer.user_id==user,Transfer.account_id==account,Transfer.selected.is_(True)))
+                selected=s.scalar(select(func.count()).select_from(self.Row).where(self.Row.user_id==user,self.Row.account_id==account,self.Row.selected.is_(True),self._scope(source)))
                 if selected>=MAX_SELECTED and not (row and row.selected):raise PhotoMediaError(429,"storage_quota")
                 if row:
                     if row.mime!=spec["mime"] or row.size_bytes!=spec["size_bytes"]:raise PhotoMediaError(409,"upload_conflict")
@@ -116,9 +121,9 @@ class CanonicalPhotoRefs:
                         row.state="pending";row.error_code=None;row.claim_token=None;row.claimed_at=None
                     row.selected=True;row.updated_at=stamp
                 else:
-                    row=Transfer(id=str(uuid4()),user_id=user,account_id=account,source_id=source.id,sha256=spec["sha256"],
+                    row=self.Row(id=str(uuid4()),user_id=user,account_id=account,source_id=source.id,sha256=spec["sha256"],
                         mime=spec["mime"],size_bytes=spec["size_bytes"],request_key=spec["request_key"],
-                        received_count=0,state="pending",selected=True,created_at=stamp,updated_at=stamp)
+                        received_count=0,state="pending",selected=True,created_at=stamp,updated_at=stamp,**self._row_extra(source))
                     s.add(row)
                 s.flush()
                 return self.view(row)
@@ -127,7 +132,7 @@ class CanonicalPhotoRefs:
     def clear(self,user,actor):
         account=self._who(user,actor)
         with self.store.transaction() as s:
-            s.execute(update(Transfer).where(Transfer.user_id==user,Transfer.account_id==account,Transfer.selected.is_(True)).values(selected=False,updated_at=now()))
+            s.execute(update(self.Row).where(self.Row.user_id==user,self.Row.account_id==account,self.Row.selected.is_(True),self._scope()).values(selected=False,updated_at=now()))
         # No source or canonical media deletion. A selected transfer can be restored.
         return {"selected":[]}
 
@@ -137,8 +142,8 @@ class CanonicalPhotoRefs:
             row=self._owned(s,user,account,ident)
             if not row.selected:raise PhotoMediaError(404,"not_found")
             if row.state not in ACTIVE:return None,self.view(row)
-            result=s.scalar(update(Transfer).where(Transfer.id==row.id,Transfer.selected.is_(True),Transfer.state.in_(ACTIVE),
-                (Transfer.claim_token.is_(None))|(Transfer.claimed_at<=lease)).values(claim_token=claim,claimed_at=stamp,updated_at=stamp).returning(Transfer.id))
+            result=s.scalar(update(self.Row).where(self.Row.id==row.id,self.Row.selected.is_(True),self.Row.state.in_(ACTIVE),
+                (self.Row.claim_token.is_(None))|(self.Row.claimed_at<=lease)).values(claim_token=claim,claimed_at=stamp,updated_at=stamp).returning(self.Row.id))
             if result is None:return None,self.view(row)
             return self._spec(row),None
 
@@ -154,7 +159,7 @@ class CanonicalPhotoRefs:
             if row.claim_token!=claim:return self.view(row)
             updates={**values,"updated_at":now()}
             if release:updates.update(claim_token=None,claimed_at=None)
-            s.execute(update(Transfer).where(Transfer.id==ident,Transfer.claim_token==claim).values(**updates))
+            s.execute(update(self.Row).where(self.Row.id==ident,self.Row.claim_token==claim).values(**updates))
             s.refresh(row);return self.view(row)
 
     @staticmethod
@@ -163,6 +168,7 @@ class CanonicalPhotoRefs:
                 "received_count":len(state["received"]),"expires_at":datetime.fromisoformat(state["expires_at"].replace("Z","+00:00")),
                 "state":"active","error_code":None}
 
+    def _complete_extra(self,user,account,ident,meta):return {}
     def _complete(self,user,actor,account,ident,claim,state,spec):
         self._current(user,actor,account)
         meta=state["media"]
@@ -172,7 +178,7 @@ class CanonicalPhotoRefs:
         self._current(user,actor,account)
         if verified!=meta:raise PhotoMediaError()
         return self._record(user,account,ident,claim,{"upload_id":state["upload_id"],"media_id":meta["media_id"],
-            "media_mime":meta["mime"],"width":meta["width"],"height":meta["height"],"state":"complete","error_code":None},release=True)
+            "media_mime":meta["mime"],"width":meta["width"],"height":meta["height"],"state":"complete","error_code":None,**self._complete_extra(user,account,ident,meta)},release=True)
 
     def advance(self,user,actor,ident):
         account=self._who(user,actor);claim=str(uuid4())
@@ -184,7 +190,7 @@ class CanonicalPhotoRefs:
                 row=self._owned(s,user,account,ident);source=self._source(s,user,account,row.source_id)
                 if (source.sha256,source.size_bytes,source.content_type)!=(spec["sha256"],spec["size_bytes"],spec["mime"]):raise PhotoMediaError(409,"source_changed")
                 upload_id=row.upload_id;previous_chunk=row.chunk_bytes
-                output=self.media.export_streamed_in(s,source,user,"reference",max_bytes=MAX_MEDIA_BYTES)
+                output=self.media.export_streamed_in(s,source,user,"reference",max_bytes=self._source_limit(spec))
             self._assert_selected(user,actor,account,ident,claim)
             state=self.client.status(actor,upload_id,spec) if upload_id else self.client.start(actor,spec)
             self._current(user,actor,account)

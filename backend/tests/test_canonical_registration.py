@@ -22,7 +22,7 @@ def test_registration_pilot_explicit_confirmation_and_payment_fence(tmp_path,mon
     monkeypatch.setenv('APIX_MAX_CANONICAL_ACCOUNT_MODE_ENABLED','1' if mode_only else '0')
     monkeypatch.setenv('APIX_MAX_CANONICAL_ACCOUNT_MODE_OWNER_MAX_ID','123')
     if mode_only:
-        for flag in ('APIX_MAX_CANONICAL_PHOTO_REFS_ENABLED','APIX_MAX_CANONICAL_PHOTO_INGRESS_ENABLED','APIX_MAX_CANONICAL_NB2_EDIT_ENABLED','APIX_MAX_CANONICAL_CATALOG_ENABLED'):
+        for flag in ('APIX_MAX_CANONICAL_PHOTO_REFS_ENABLED','APIX_MAX_CANONICAL_PHOTO_INGRESS_ENABLED','APIX_MAX_CANONICAL_NB2_EDIT_ENABLED','APIX_MAX_CANONICAL_CATALOG_ENABLED','APIX_MAX_CANONICAL_PHOTO_EXPANSION_ENABLED','APIX_MAX_CANONICAL_VIDEO_PILOT_ENABLED','APIX_MAX_CANONICAL_SEEDANCE25_PILOT_ENABLED','APIX_MAX_CANONICAL_EXTRA_PHOTO_PILOT_ENABLED','APIX_MAX_CANONICAL_GPT_PHOTO_PILOT_ENABLED','APIX_MAX_CANONICAL_VIDEO_REFS_ENABLED','APIX_MAX_CANONICAL_AUDIO_REFS_ENABLED'):
             monkeypatch.setenv(flag,'1')
     store=Store('sqlite:///'+str(tmp_path/'registration.db'));store.initialize_local_schema()
     mode='max_only' if mode_only else 'none';state='pending';calls=[];mode_down=False
@@ -49,6 +49,7 @@ def test_registration_pilot_explicit_confirmation_and_payment_fence(tmp_path,mon
         if mode_only:
             assert view['registration_pilot_enabled'] is False and view['account_mode_read_enabled'] is True
             assert all(view.get(flag) is True for flag in ('photo_pilot_enabled','photo_refs_enabled','photo_ingress_enabled','photo_edit_enabled','catalog_read_enabled'))
+            assert view['av_ref_kinds']==['audio','video']
             assert view['registration_mode']=='max_only' and view['credits']=='0.0' and not view['payment_pilot_enabled']
             assert web.post(PATH,headers=auth()).status_code==404
             assert web.post(PATH+'/'+CHALLENGE+'/confirm',headers=auth(),json={'confirm':True}).status_code==404

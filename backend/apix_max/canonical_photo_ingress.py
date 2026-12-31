@@ -108,11 +108,11 @@ class PhotoIngress:
             if isinstance(exc,httpx.HTTPError):raise PhotoMediaError(503,"storage_unavailable") from None
             raise
 
-async def multipart(request,stage):
+async def multipart(request,stage,*,max_bytes=MAX_MEDIA_BYTES):
     # Signed auth has already happened; bound the entire multipart stream, including framing.
     length=request.headers.get("content-length","")
     ctype=request.headers.get("content-type","")
-    if not length.isascii() or not length.isdecimal() or not 1<=int(length)<=MAX_BODY:raise PhotoMediaError(413,"body_too_large")
+    if not length.isascii() or not length.isdecimal() or not 1<=int(length)<=max_bytes+65536:raise PhotoMediaError(413,"body_too_large")
     if not ctype.lower().startswith("multipart/form-data;") or request.headers.get("content-encoding","identity").lower()!="identity":raise PhotoMediaError(422,"invalid_body")
     try:ensure_media_space(Path(tempfile.gettempdir()),2*int(length))
     except MediaTemporaryUnavailable:raise PhotoMediaError(503,"storage_unavailable") from None
@@ -144,7 +144,7 @@ async def multipart(request,stage):
             with path.open("xb") as dest:
                 while part:=await file.read(65536):
                     count+=len(part)
-                    if count>MAX_MEDIA_BYTES:raise PhotoMediaError(413,"body_too_large")
+                    if count>max_bytes:raise PhotoMediaError(413,"body_too_large")
                     digest.update(part);dest.write(part)
             if not count:raise PhotoMediaError(422,"invalid_media")
             from starlette.concurrency import run_in_threadpool
