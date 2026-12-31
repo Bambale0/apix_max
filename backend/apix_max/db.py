@@ -127,6 +127,8 @@ class CanonicalGenerationIntent(Base):
     request_key:Mapped[str]=mapped_column(String(128),nullable=False)
     source_id:Mapped[int|None]=mapped_column(Integer,nullable=True)
     source_revision:Mapped[int|None]=mapped_column(BigInteger,nullable=True)
+    edit_transfer_ids:Mapped[list|None]=mapped_column(JSON(none_as_null=True),nullable=True)
+    edit_media_ids:Mapped[list|None]=mapped_column(JSON(none_as_null=True),nullable=True)
     credits:Mapped[str]=mapped_column(String(64),nullable=False)
     actual_credits:Mapped[str|None]=mapped_column(String(64),nullable=True)
     expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
@@ -201,6 +203,16 @@ class CanonicalPhotoReferenceTransfer(Base):
     claimed_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
     error_code:Mapped[str|None]=mapped_column(String(64),nullable=True)
     created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalPhotoEditDraft(Base):
+    """Explicit ordered local selected transfer slots; holds no raw prompt."""
+    __tablename__="max_canonical_photo_edit_drafts"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    slots:Mapped[list]=mapped_column(JSON,nullable=False)
+    awaiting:Mapped[bool]=mapped_column(Boolean,nullable=False)
     updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 

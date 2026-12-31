@@ -4,7 +4,7 @@ import {readMaxInitData} from "@/lib/max";
 
 const names:Record<string,string>={"nano-banana-2":"Nano Banana 2","nano-banana-2.1":"Nano Banana 2.1","nano-banana-3":"Nano Banana 3","nano-banana-pro":"Nano Banana Pro","happywan":"HappyWan","bytedance/seedance-2-5":"Seedance 2.5"};
 type CatalogChoice={modelKey:string;kind:"image"|"video";catalogRevision:string;variantId:string;maxChars:number;maxBytes:number};
-export type CanonicalPhotoIntent={source_id?:string|null;source_revision?:number|null;admission_enabled?:boolean;model?:string;kind?:"image"|"video";actual_credits?:string|null;id:string;status:"quoted"|"admitting"|"unknown"|"processing"|"done"|"failed"|"rejected"|"expired"|"cancelled";job_id:string|null;credits:string;expires_at:string;recovery_required:boolean;delivery:string;media_available:boolean;error_code:string|null};
+export type CanonicalPhotoIntent={edit?:boolean;edit_ref_count?:number;source_id?:string|null;source_revision?:number|null;admission_enabled?:boolean;model?:string;kind?:"image"|"video";actual_credits?:string|null;id:string;status:"quoted"|"admitting"|"unknown"|"processing"|"done"|"failed"|"rejected"|"expired"|"cancelled";job_id:string|null;credits:string;expires_at:string;recovery_required:boolean;delivery:string;media_available:boolean;error_code:string|null};
 type Intent=CanonicalPhotoIntent;
 const activeState=(v:Intent|null)=>!!v&&["quoted","admitting","unknown","processing"].includes(v.status);
 const labels:Record<Intent["status"],string>={quoted:"Подтвердите стоимость",admitting:"Проверяем запуск",unknown:"Статус запуска уточняется. Не запускайте повторно.",processing:"Фото готовится",done:"Фото готово",failed:"Генерация не выполнена",rejected:"Запуск отклонён",expired:"Расчёт просрочен",cancelled:"Черновик закрыт"};
@@ -100,9 +100,11 @@ export function CanonicalPhoto({api,catalogMode=false,externalIntent}:{api:MiniA
     {current&&<article className="rounded-lg border p-3 grid gap-2" role="status">
       <h3 className="font-semibold">{label(current)}</h3>
       {current.source_id&&<p>Повтор работы #{current.source_id}</p>}
-      {current.status==="quoted"&&<><p>{names[current.model??"nano-banana-2"]} · {isVideo(current.model)?"480p · 4 сек · 9:16 · без звука":"1K · 1:1 · 1 фото"}</p><p>{isVideo(current.model)?"Резерв":"Стоимость"}: {current.credits} кредитов</p>{current.admission_enabled!==false?<button className="rounded-lg border p-3" disabled={busy} onClick={()=>action("admit")}>{current.source_id?"Подтвердить повтор":isVideo(current.model)?"Запустить видео":"Запустить фото"}</button>:<p>Повтор временно недоступен.</p>}<button className="rounded-lg border p-2" disabled={busy} onClick={()=>action("cancel")}>Отменить черновик</button></>}
+      {current.edit&&<p>Редактирование · референсов: {current.edit_ref_count}</p>}
+      {current.status==="quoted"&&<><p>{names[current.model??"nano-banana-2"]} · {isVideo(current.model)?"480p · 4 сек · 9:16 · без звука":"1K · 1:1 · 1 фото"}</p><p>{isVideo(current.model)?"Резерв":"Стоимость"}: {current.credits} кредитов</p>{current.admission_enabled!==false?<button className="rounded-lg border p-3" disabled={busy} onClick={()=>action("admit")}>{current.edit?"Подтвердить редактирование":current.source_id?"Подтвердить повтор":isVideo(current.model)?"Запустить видео":"Запустить фото"}</button>:<p>Режим временно недоступен.</p>}<button className="rounded-lg border p-2" disabled={busy} onClick={()=>action("cancel")}>Отменить черновик</button></>}
       {current.recovery_required&&<p>Запрос сохранён. Проверяем существующую задачу, повторный запуск закрыт.</p>}
       {current.status==="rejected"&&current.error_code==="feed_revision_conflict"&&<p>Исходная работа изменилась или снята с публикации. Повтор не запущен.</p>}
+      {current.status==="rejected"&&current.error_code==="edit_reference_changed"&&<p>Выбранные фото изменились или удалены из выбора. Редактирование не запущено.</p>}
       {current.status==="rejected"&&current.error_code==="insufficient_funds"&&<p>Недостаточно кредитов в общем аккаунте.</p>}
       {isVideo(current.model)&&current.actual_credits!=null&&<p>Итоговое списание: {current.actual_credits} кредитов (резерв {current.credits})</p>}
       {current.status==="done"&&<PhotoResult key={current.id} id={current.id} model={current.model??"nano-banana-2"}/>}
