@@ -1,5 +1,6 @@
 """Isolated canonical read mode: no legacy mutation routes are mounted."""
 import hmac
+import os
 import re
 import json
 from datetime import datetime,timezone
@@ -27,6 +28,10 @@ class PhotoQuote(BaseModel):
     catalog_revision:str|None=Field(default=None,max_length=64)
     variant_id:str|None=Field(default=None,max_length=64)
 
+class RepeatQuote(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    expected_revision:StrictInt=Field(ge=0,lt=2**63)
+
 class LikeIntent(BaseModel):
     model_config=ConfigDict(extra="forbid")
     liked:StrictBool
@@ -53,7 +58,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     if catalog_enabled():
         if pilot_owner is None:raise ValueError("Canonical catalog requires owner pilot")
         catalog=CanonicalCatalogClient(client,pilot_owner,allow=True)
-    pilot=CanonicalPilot(store,client,pilot_owner,catalog=catalog) if pilot_owner is not None else None
+    pilot=CanonicalPilot(store,client,pilot_owner,catalog=catalog,repeat_enabled=os.environ.get("APIX_MAX_CANONICAL_REPEAT_ENABLED")=="1") if pilot_owner is not None else None
     from .canonical_checkout import CanonicalCheckout
     from .canonical_payment_client import CheckoutError
     checkout=CanonicalCheckout(store,payment_client,payment_owner) if payment_client is not None else None
@@ -97,7 +102,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     @app.get("/api/v1/canonical/me")
     def me(who=Depends(actor)):
         view=safe_call(client.me,who[1])
-        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and checkout.allowed(who[1]))} if checkout else {})}
+        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and checkout.allowed(who[1]))} if checkout else {})}
     @app.post("/api/v1/canonical/links/challenges")
     def begin(who=Depends(actor)):return safe_call(client.link,who[1])
     @app.get("/api/v1/canonical/links/challenges/{ident}")
@@ -183,6 +188,14 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             except PilotError as exc:
                 raise HTTPException(exc.status,{"code":exc.code}) from None
             except CanonicalError as exc:raise HTTPException(exc.status,{"code":"unavailable"}) from None
+        if pilot.repeat_enabled:
+            @app.get("/api/v1/canonical/feed/{source_id}/repeat/availability")
+            def repeat_availability(source_id:str,who=Depends(actor)):
+                return pilot_call(pilot.repeat_availability,who[0],who[1],source_id)
+            @app.post("/api/v1/canonical/feed/{source_id}/repeat/quote",status_code=201)
+            async def repeat_quote(source_id:str,request:Request,who=Depends(actor)):
+                q=await small_body(request,RepeatQuote)
+                return await run_in_threadpool(pilot_call,pilot.repeat_quote,who[0],who[1],source_id,q.expected_revision)
         @app.get("/api/v1/canonical/generations/active")
         def photo_active(who=Depends(actor)):return pilot_call(pilot.active,who[0],who[1])
         @app.get("/api/v1/canonical/generations/history")
@@ -267,7 +280,12 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
               "rejected":"Запуск отклонён. Новый запрос возможен после проверки условий.",
               "expired":"Срок расчёта истёк.","cancelled":"Черновик закрыт."}
         rows=[]
-        if state=="quoted":rows=[[button("Подтвердить запуск","photo_admit:"+ident)],[button("Отменить черновик","photo_cancel:"+ident)]]
+        if state=="quoted":
+            if v.get("source_id"):
+                msgs["quoted"]=f'Повтор работы #{v["source_id"]} · Nano Banana 2. Стоимость: {v["credits"]} кредитов.'
+            if v.get("admission_enabled",True):rows.append([button("Подтвердить запуск","photo_admit:"+ident)])
+            else:msgs["quoted"]+=" Повтор временно недоступен."
+            rows.append([button("Отменить черновик","photo_cancel:"+ident)])
         elif state in ("admitting","unknown","processing"):rows=[[button("Проверить статус","photo_status:"+ident)]]
         return body(msgs.get(state,"Статус проверяется."),rows,photo=True)
     def photo_handle(cmd,who,action):
@@ -276,6 +294,18 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         if cmd.name in ("/start","/menu"):
             pilot.draft(user,False)
             return None
+        if pilot.repeat_enabled and action.startswith("repeat-view:"):
+            source=action.split(":",1)[1]
+            pilot.draft(user,False)
+            v=pilot.repeat_availability(user,actor,source)
+            if not v["can_repeat"]:return body("Повтор этой работы недоступен.",photo=True)
+            return body(f"Повтор работы #{source}: можно рассчитать стоимость.",[[button("Рассчитать стоимость",f'repeat-quote:{source}:{v["source_revision"]}')]],photo=True)
+        if pilot.repeat_enabled and action.startswith("repeat-quote:"):
+            match=re.fullmatch(r"repeat-quote:([1-9][0-9]{0,9}):([0-9]{1,19})",action)
+            if not match:raise PilotError(422,"invalid_body")
+            source,revision=match.groups()
+            pilot.draft(user,False)
+            return photo_body(pilot.repeat_quote(user,actor,source,int(revision)))
         if cmd.name=="/photo" or action=="photo":
             active=pilot.active(user,actor)
             if active:return photo_body(active)
@@ -323,7 +353,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 result=photo_handle(cmd,who,action)
                 if result is not None:return result
             except PilotError as error:
-                message={"unlinked":"Сначала свяжите аккаунт Telegram.","active_intent":"Есть активный запуск. Проверьте его статус.","invalid_body":"Промпт не подходит. Пришлите текст одним сообщением.","body_too_large":"Промпт слишком длинный.","insufficient_funds":"Недостаточно кредитов в общем аккаунте."}.get(error.code,"Запуск или общий сервис недоступен. Проверьте статус.")
+                message={"unlinked":"Сначала свяжите аккаунт Telegram.","active_intent":"Есть активный запуск. Проверьте его статус.","invalid_body":"Промпт не подходит. Пришлите текст одним сообщением.","body_too_large":"Промпт слишком длинный.","insufficient_funds":"Недостаточно кредитов в общем аккаунте.","feed_revision_conflict":"Исходная работа изменилась или снята с публикации. Проверьте ленту."}.get(error.code,"Запуск или общий сервис недоступен. Проверьте статус.")
                 return body(message,photo=True)
         if name in ("/start","/menu","/help"):
             available=bool(pilot and pilot.allowed(actor_id))
@@ -381,15 +411,20 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 return body(f'Работа #{work_id} '+("опубликована." if v["published"] else "убрана из ленты."),private_works=True)
         if name=="/feed" or action=="feed":
             values=client.feed(actor_id,10)
-            text="Общая лента.\n" if feed_write else "Общая лента — только просмотр.\n"
-            linked=(feed_write or works_read) and client.me(actor_id).get("linked") is True
+            can_repeat=bool(pilot and pilot.repeat_enabled and pilot.allowed(actor_id))
+            text="Общая лента.\n" if feed_write or can_repeat else "Общая лента — только просмотр.\n"
+            linked=(feed_write or works_read or can_repeat) and client.me(actor_id).get("linked") is True
             can_like=feed_write and linked
             rows=[]
             for item in values["items"]:
                 text+=f'\n#{item["id"]} · {item["model"]} · {"Фото" if item["kind"]=="image" else "Видео"} · ♡ {item["likes"]}'
-                if can_like and len(rows)<6:rows.append([button("Реакция #"+item["id"],"like-view:"+item["id"])])
+                if len(rows)<6 and linked:
+                    buttons=[]
+                    if can_like:buttons.append(button("Реакция #"+item["id"],"like-view:"+item["id"]))
+                    if can_repeat and item["kind"]=="image" and item["model"]=="nano-banana-2":buttons.append(button("Проверить повтор #"+item["id"],"repeat-view:"+item["id"]))
+                    if buttons:rows.append(buttons)
             return body(text+"\nМедиа и следующие страницы доступны в приложении.",rows,private_works=linked)
-        return body("Действие недоступно в режиме просмотра. Покупки, генерации, публикации, реакции, повторы и админка закрыты.")
+        return body("Действие недоступно в текущем режиме.")
     @app.post("/api/max/webhook")
     async def webhook(request:Request,x_max_bot_api_secret:str=Header(default="",alias="X-Max-Bot-Api-Secret")):
         if not hmac.compare_digest(x_max_bot_api_secret.encode(),settings.webhook_secret.encode()):raise HTTPException(401,"Invalid webhook secret")
