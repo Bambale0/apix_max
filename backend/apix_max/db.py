@@ -149,6 +149,41 @@ class CanonicalPhotoDraft(Base):
     updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
+class CanonicalPhotoReferenceTransfer(Base):
+    """Owner/account-bound original-media transport receipt, not provider draft state."""
+    __tablename__="max_canonical_photo_reference_transfers"
+    __table_args__=(
+        UniqueConstraint("user_id","account_id","source_id","sha256",name="uq_max_canonical_ref_source"),
+        UniqueConstraint("user_id","account_id","request_key",name="uq_max_canonical_ref_request"),
+        Index("ix_max_canonical_ref_active","user_id","account_id",unique=True,
+            sqlite_where=text("selected = 1 AND state IN ('pending','active','held')"),
+            postgresql_where=text("selected IS TRUE AND state IN ('pending','active','held')")),
+    )
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    source_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    mime:Mapped[str]=mapped_column(String(128),nullable=False)
+    size_bytes:Mapped[int]=mapped_column(Integer,nullable=False)
+    request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    upload_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    media_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    media_mime:Mapped[str|None]=mapped_column(String(128),nullable=True)
+    width:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    height:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    chunk_bytes:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    received_count:Mapped[int]=mapped_column(Integer,nullable=False,default=0)
+    expires_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    state:Mapped[str]=mapped_column(String(16),nullable=False)
+    selected:Mapped[bool]=mapped_column(Boolean,nullable=False,default=True)
+    claim_token:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    claimed_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    error_code:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
 class CanonicalPaymentIntent(Base):
     """Transport intent only: canonical TG owns invoices and wallet."""
     __tablename__="max_canonical_payment_intents"
