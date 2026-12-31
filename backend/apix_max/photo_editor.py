@@ -90,7 +90,7 @@ def render(bot,s,d,credits,notice=''):
     if step=='photo_models':
         rows=[[control('photo_model:'+row.key,bot._label(row))] for row,_ in models(bot,s)]
         rows.append([control('photo_fast','🍌 nana banano · быстрый режим')])
-        rows.append([control('photo_back','← К задаче' if d.get('model') else '🏠 Главное меню')])
+        rows.append([control('photo_back','← К задаче' if d.get('model') else '← Назад')])
         return body(prefix+f'🖼 Создание фото\n💋 Баланс: {home_balance(credits)}\n\nШаг 1. Выберите модель.\nПосле выбора откроется экран задачи с промптом, референсами и параметрами. Стоимость будет показана перед запуском.',rows,bot.username,append_app=False)
     pair=match(bot,s,d.get('model'))
     if not pair:return body(prefix+'Модель недоступна.',[[control('photo_models','🧠 Сменить модель')],[control('cancel','Отменить черновик')]],bot.username)
@@ -184,9 +184,9 @@ def handle(bot,s,user,d,event):
             from .preview_reference import remove
             remove(bot,s,user,d)
         return {},bot._home(s,user,notice='Черновик отменён.')
-    if action=='photo_home' and not args:return d,create_hub(bot.username,user.language)
+    if action=='photo_home' and not args:return bot._rotate(d,quote=None),create_hub(bot.username,user.language)
     if action=='photo_back' and not args:
-        if not d.get('model'):return {},bot._home(s,user)
+        if not d.get('model'):return {},create_hub(bot.username,user.language)
         return changed(bot._rotate(d,step='photo_edit',replace_prompt=False))
     if action=='photo_models' and not args and d.get('model'):return changed(bot._rotate(d,step='photo_models'))
     if action=='photo_model' and step=='photo_models' and len(args)==1:

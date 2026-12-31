@@ -100,12 +100,12 @@ def render(bot,s,d,credits,notice=''):
         rows=[]
         if match(bot,s,'happywan'):rows.append([control('video_happywan','HappyWan · Видео')])
         available=[control('video_scenario:'+k,label) for k,label in SCENARIOS.items() if models(bot,s,k)]
-        rows+=_rows(available,2)+[[control('video_models','🧠 Все модели вручную')],[control('video_back','← К задаче' if d.get('model') else '🏠 Главное меню')]]
+        rows+=_rows(available,2)+[[control('video_models','🧠 Все модели вручную')],[control('video_back','← К задаче' if d.get('model') else '← Назад')]]
         return body(prefix+'🎬 Какое видео хочешь получить?\n\nСначала выбери задачу или конкретную модель.\nДвижение камеры отдельным контрактом пока не подтверждено.',rows,bot.username,append_app=False)
     if step=='video_models':
         scenario=d.get('scenario')
         rows=[[control('video_model:'+r.key,bot._label(r))] for r,_ in models(bot,s,scenario)]
-        rows.append([control('video_home','← К сценариям'),control('video_back','← К задаче' if d.get('model') else '🏠 Главное меню')])
+        rows.append([control('video_home','← К сценариям'),control('video_back','← К задаче' if d.get('model') else '← Назад')])
         return body(prefix+f'🎬 Выберите модель\n💋 Баланс: {home_balance(credits)}\nЦена будет показана перед запуском.',rows,bot.username,append_app=False)
     pair=match(bot,s,d.get('model'))
     if pair is None:return body(prefix+'Модель недоступна.',[[control('video_models','🧠 Сменить модель')],[control('cancel','Отменить черновик')]],bot.username)
@@ -224,9 +224,9 @@ def handle(bot,s,user,d,event):
             from .preview_reference import remove
             remove(bot,s,user,d)
         return {},bot._home(s,user,notice='Черновик отменён.')
-    if action=='video_return_home' and not args:return d,create_hub(bot.username,user.language)
+    if action=='video_return_home' and not args:return bot._rotate(d,quote=None),create_hub(bot.username,user.language)
     if action=='video_back' and not args:
-        if not d.get('model'):return {},bot._home(s,user)
+        if not d.get('model'):return {},create_hub(bot.username,user.language)
         return changed(bot._rotate(d,step='video_edit',replace_prompt=False))
     if action=='video_home' and not args:return changed(bot._rotate(d,step='video_home',scenario=None))
     if action=='video_models' and not args:return changed(bot._rotate(d,step='video_models',scenario=None))
