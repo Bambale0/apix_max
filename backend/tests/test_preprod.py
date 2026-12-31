@@ -710,3 +710,57 @@ def test_native_video_official_rotating_max_variant_preserves_bytes_and_measured
         assert row.source=={'variant':'max_mp4'} and obj.data==data and obj.sha256==hashlib.sha256(data).hexdigest()
         assert obj.duration_us==measured and obj.user_id==uid and job.payload['reference_ids']==[obj.id]
         assert job.payload['billable_duration_us']==expected
+
+
+def _select_native_photo(bot):
+    page=send(bot,message('/photo'))
+    labels=[b['text'] for row in page['attachments'][0]['payload']['buttons'] for b in row]
+    return send(bot,callback(choose(page,next(x for x in labels if 'Nano Banana 3' in x))))
+
+
+def test_native_photo_prompt_admits_once_with_selected_options(env):
+    store,uid,c,ctx=env;bot=store,uid,c
+    Wallet(store).credit(uid,'synthetic',1000)
+    page=_select_native_photo(bot)
+    page=send(bot,callback(choose(page,'📐 Формат')))
+    page=send(bot,callback(choose(page,'16:9')))
+    event=message('Синтетическое фото')
+    result=send(bot,event)
+    assert 'принята' in result['text']
+    assert send(bot,event) is None
+    with store.transaction() as s:
+        row=s.scalar(select(GenerationJob));assert row.model_key=='nano-banana-3'
+        assert row.payload['prompt']=='Синтетическое фото' and row.payload['aspect_ratio']=='16:9'
+        assert s.scalar(select(func.count()).select_from(GenerationJob))==1
+        cost=row.cost_minor
+    assert Wallet(store).balance(uid)==1000-cost
+
+
+def test_native_photo_prompt_insufficient_balance_does_not_admit(env):
+    store,uid,c,ctx=env;bot=store,uid,c
+    _select_native_photo(bot)
+    result=send(bot,message('Нейтральное описание'))
+    assert 'Пополнить баланс' in [b['text'] for row in result['attachments'][0]['payload']['buttons'] for b in row]
+    with store.transaction() as s:assert s.scalar(select(func.count()).select_from(GenerationJob))==0
+    assert Wallet(store).balance(uid)==0
+
+
+def test_native_photo_pending_reference_never_submits_then_ready_prompt_launches(env):
+    store,uid,c,ctx=env;bot=store,uid,c
+    Wallet(store).credit(uid,'synthetic',1000)
+    _select_native_photo(bot)
+    page=send(bot,message('',attachments=[{'type':'image','payload':{'url':'https://i.oneme.ru/photo'}}]))
+    assert 'Файлы приняты' in page['text']
+    page=send(bot,message('Добавь цвет'))
+    with store.transaction() as s:assert s.scalar(select(func.count()).select_from(GenerationJob))==0
+    with httpx.Client(transport=httpx.MockTransport(lambda req:httpx.Response(200,headers={'Content-Type':'image/png'},content=PNG))) as client:
+        assert import_once(store,MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True),enabled=True)=='done'
+    # Resume or importing a reference never admits a paid job. Explicit new text does.
+    page=send(bot,message('/resume'))
+    with store.transaction() as s:assert s.scalar(select(func.count()).select_from(GenerationJob))==0
+    page=send(bot,callback(choose(page,'✏️ Изменить промпт')))
+    page=send(bot,message('Сделай синим'))
+    assert 'принята' in page['text']
+    with store.transaction() as s:
+        row=s.scalar(select(GenerationJob));assert row.payload['prompt']=='Сделай синим'
+        assert row.payload['mode']=='image' and len(row.payload['reference_ids'])==1
