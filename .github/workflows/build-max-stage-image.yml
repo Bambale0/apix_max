@@ -1,0 +1,68 @@
+name: Build isolated MAX test image
+on:
+  push:
+    branches:
+      - build/max-stage-d8eeb8db-20261231
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: d8eeb8db589c3dd78032f92cfb1c51dcd7c0e5bb
+      SOURCE_TREE: 8667406337e840b3939b1150ca7ad684d55a086f
+      IMAGE: apix-max-stage:d8eeb8db589c3dd78032f92cfb1c51dcd7c0e5bb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - name: Verify exact application source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          df -h .
+      - name: Build exact isolated test image
+        run: |
+          set -euo pipefail
+          docker build --file deploy/preprod.Dockerfile --tag "$IMAGE" .
+          docker image inspect "$IMAGE" --format '{{.Id}} {{.Size}}'
+      - name: Export image and provenance
+        run: |
+          set -euo pipefail
+          mkdir artifact
+          docker save "$IMAGE" | gzip -1 > artifact/image.tar.gz
+          test -s artifact/image.tar.gz
+          (
+            cd artifact
+            sha256sum image.tar.gz > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          export IMAGE_ID="$(docker image inspect "$IMAGE" --format '{{.Id}}')"
+          export IMAGE_BYTES="$(docker image inspect "$IMAGE" --format '{{.Size}}')"
+          python3 - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path("artifact/image.tar.gz")
+          provenance = {
+              "source_commit": os.environ["SOURCE_COMMIT"],
+              "source_tree": os.environ["SOURCE_TREE"],
+              "image_tag": os.environ["IMAGE"],
+              "image_id": os.environ["IMAGE_ID"],
+              "image_bytes": int(os.environ["IMAGE_BYTES"]),
+              "compressed_bytes": p.stat().st_size,
+              "archive_sha256": pathlib.Path("artifact/SHA256SUMS").read_text().split()[0],
+              "workflow_run_id": os.environ["GITHUB_RUN_ID"],
+          }
+          pathlib.Path("artifact/provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+          print(json.dumps(provenance))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apix-max-stage-d8eeb8db
+          path: artifact/
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
