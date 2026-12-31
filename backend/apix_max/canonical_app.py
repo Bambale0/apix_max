@@ -24,7 +24,7 @@ class MediaRead(BaseModel):
 
 class PhotoQuote(BaseModel):
     model_config=ConfigDict(extra='forbid')
-    prompt:str=Field(min_length=1,max_length=20000)
+    prompt:str=Field(min_length=1,max_length=40000)
     catalog_revision:str|None=Field(default=None,max_length=64)
     variant_id:str|None=Field(default=None,max_length=64)
     model_key:str=Field(default="nano-banana-2",max_length=64)
@@ -54,12 +54,12 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     app=FastAPI(title="APIX MAX canonical read",docs_url=None,redoc_url=None,openapi_url=None)
     from .canonical_pilot import CanonicalPilot
     from .canonical_pilot_client import PilotError,valid_uuid
-    from .canonical_catalog import CanonicalCatalogClient,enabled as catalog_enabled,expanded as catalog_expanded,video_enabled as catalog_video
+    from .canonical_catalog import CanonicalCatalogClient,enabled as catalog_enabled,expanded as catalog_expanded,video_enabled as catalog_video,seedance_enabled as catalog_seedance
     catalog=None
-    if (catalog_expanded() or catalog_video()) and not catalog_enabled():raise ValueError("Canonical photo expansion requires catalog")
+    if (catalog_expanded() or catalog_video() or catalog_seedance()) and not catalog_enabled():raise ValueError("Canonical photo expansion requires catalog")
     if catalog_enabled():
         if pilot_owner is None:raise ValueError("Canonical catalog requires owner pilot")
-        catalog=CanonicalCatalogClient(client,pilot_owner,allow=True,expand=catalog_expanded(),video=catalog_video())
+        catalog=CanonicalCatalogClient(client,pilot_owner,allow=True,expand=catalog_expanded(),video=catalog_video(),seedance=catalog_seedance())
     pilot=CanonicalPilot(store,client,pilot_owner,catalog=catalog,repeat_enabled=os.environ.get("APIX_MAX_CANONICAL_REPEAT_ENABLED")=="1") if pilot_owner is not None else None
     from .canonical_video_draft import VideoDrafts
     video_drafts=VideoDrafts(pilot) if pilot is not None else None
@@ -269,7 +269,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         if trend_read:menu.append([button("Тренды","trends")])
         if photo:
             menu.insert(0,[button("Создать фото" if catalog else "Создать фото · Nano Banana 2","photo")])
-            if catalog and catalog.video:menu[0].append(button("Создать видео","video"))
+            if catalog and catalog.any_video:menu[0].append(button("Создать видео","video"))
         if payment:menu.insert(0,[button("Пополнить баланс","payment")])
         return {"text":text[:4000],"attachments":[{"type":"inline_keyboard","payload":{"buttons":[*rows,*menu]}}],"_canonical_reply":True,**({"_canonical_pairing":True} if pairing else {})}
     def link_body(v):
@@ -285,6 +285,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             rows.append([button("Отменить привязку","cancel:"+ident)])
         return body(text,rows,pairing=bool(code),private_works=state=="linked")
     photo_names={"nano-banana-2":"Nano Banana 2","nano-banana-2.1":"Nano Banana 2.1","nano-banana-3":"Nano Banana 3","nano-banana-pro":"Nano Banana Pro"}
+    video_names={"happywan":"HappyWan","bytedance/seedance-2-5":"Seedance 2.5"}
     def photo_body(v):
         state=v["status"];ident=v["id"];video=v.get("kind")=="video"
         msgs={"quoted":photo_names.get(v["model"],"Фото")+" · 1K · 1:1 · 1 фото. Кредиты по расчёту: "+v["credits"]+".",
@@ -294,7 +295,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
               "rejected":"Запуск отклонён. Новый запрос возможен после проверки условий.",
               "expired":"Срок расчёта истёк.","cancelled":"Черновик закрыт."}
         if video:
-            msgs.update(quoted="HappyWan · 480p · 4 сек · 9:16 · без звука. Резерв: "+v["credits"]+" кредитов.",processing="Видео готовится. Статус можно проверить.",done="Видео готово. Результат доступен в приложении. Списано: "+str(v["actual_credits"])+" кредитов.",failed="Видео не создано. Итоговое списание: "+str(v["actual_credits"])+" кредитов.")
+            msgs.update(quoted=video_names.get(v["model"],"Видео")+" · 480p · 4 сек · 9:16 · без звука. Резерв: "+v["credits"]+" кредитов.",processing="Видео готовится. Статус можно проверить.",done="Видео готово. Результат доступен в приложении. Списано: "+str(v["actual_credits"])+" кредитов.",failed="Видео не создано. Итоговое списание: "+str(v["actual_credits"])+" кредитов.")
         rows=[]
         if state=="quoted":
             if v.get("source_id"):
@@ -357,22 +358,37 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             if active:return photo_body(active)
             return body("Черновик закрыт.",photo=True)
         def video_draft_body(v,warning=""):
-            text="HappyWan · 480p · 4 сек · 9:16 · без звука.\nПромпт: "+str(v["chars"])+"/20000 символов. Отправляйте части текста по порядку, без вложений; части соединяются без изменений. Дождитесь подтверждения приёма каждой части."
+            text=video_names[v["model_key"]]+" · 480p · 4 сек · 9:16 · без звука.\nПромпт: "+str(v["chars"])+"/"+str(v["max_prompt_chars"])+" символов, максимум "+str(v["max_prompt_bytes"])+" байт UTF-8. Отправляйте части текста по порядку, без вложений; части соединяются без изменений. Дождитесь подтверждения приёма каждой части."
             rows=[]
             if v["chars"] and not v["overflow"] and v["state"]=="collecting":rows.append([button("Готово · стоимость",f'video_done:{v["draft_id"]}:{v["revision"]}')])
             rows.append([button("Очистить промпт","video_reset:"+v["draft_id"]),button("Отмена","video_cancel:"+v["draft_id"])])
+            if catalog and catalog.video and catalog.seedance:rows.append([button("Сменить модель","video_choose")])
             return body(text+("\n"+warning if warning else ""),rows,photo=True)
-        if catalog and catalog.video:
-            if cmd.name=="/video" or action=="video":
+        if catalog and catalog.any_video:
+            if cmd.name=="/video" or action in ("video","video_choose"):
                 active=pilot.active(user,actor)
                 if active:return photo_body(active)
                 pilot.draft(user,False)
-                return video_draft_body(video_drafts.current(user,actor) or video_drafts.begin(user,actor,cmd.timestamp))
+                current=video_drafts.current(user,actor)
+                if current and action!="video_choose":return video_draft_body(current)
+                choices=[v for v in pilot.catalog_choices(actor).variants if v.local.kind=="video"]
+                if len(choices)==1 and not current:return video_draft_body(video_drafts.begin(user,actor,cmd.timestamp,choices[0].local.canonical_model))
+                rows=[[button(video_names[v.local.canonical_model],"video_model:"+v.local.canonical_model)] for v in choices]
+                return body(("Выберите модель видео. При выборе новой модели текущий промпт будет очищен." if current else "Выберите модель видео.") if rows else "Модели видео пока недоступны.",rows,photo=True)
+            if action.startswith("video_model:"):
+                model=action.split(":",1)[1]
+                if model not in video_names:raise PilotError(422,"invalid_body")
+                active=pilot.active(user,actor)
+                if active:return photo_body(active)
+                pilot.draft(user,False)
+                current=video_drafts.current(user,actor)
+                if current and current["model_key"]==model:return video_draft_body(current)
+                return video_draft_body(video_drafts.begin(user,actor,cmd.timestamp,model))
             if action.startswith(("video_cancel:","video_reset:")):
                 current=video_drafts.current(user,actor)
                 if current is None or action.split(":",1)[1]!=current["draft_id"]:raise PilotError(409,"draft_conflict")
                 if not video_drafts.clear(user,current["draft_id"]):raise PilotError(409,"draft_conflict")
-                if action.startswith("video_reset:"):return video_draft_body(video_drafts.begin(user,actor,cmd.timestamp))
+                if action.startswith("video_reset:"):return video_draft_body(video_drafts.begin(user,actor,cmd.timestamp,current["model_key"]))
                 return body("Видео-черновик закрыт.",photo=True)
             if action.startswith("video_done:"):
                 fields=action.split(":")

@@ -12,7 +12,9 @@ from .canonical_client import CanonicalClient,CanonicalError,DECIMAL,MAX_RESPONS
 MODEL="nano-banana-2"
 PHOTO_MODELS=frozenset((MODEL,"nano-banana-2.1","nano-banana-3","nano-banana-pro"))
 VIDEO_MODEL="happywan"
-MODELS=PHOTO_MODELS|{VIDEO_MODEL}
+SEEDANCE_MODEL="bytedance/seedance-2-5"
+VIDEO_MODELS=frozenset((VIDEO_MODEL,SEEDANCE_MODEL))
+MODELS=PHOTO_MODELS|VIDEO_MODELS
 UUID4=re.compile(r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}")
 REQUEST=re.compile(r"[A-Za-z0-9_-]{16,128}")
 DEFINITE={(402,"insufficient_funds"),(422,"invalid_body"),(422,"canonical_request_rejected"),(413,"body_too_large")}
@@ -66,15 +68,15 @@ class CanonicalPilotClient(CanonicalClient):
         v=self._pilot_call(actor,"POST","/internal/v1/generations/quote",body)
         if not valid_uuid(v.get("quote_id")) or v.get("model")!=model:raise PilotError()
         return {"quote_id":v["quote_id"],"credits":price(v.get("credits")),"expires_at":parse_time(v.get("expires_at"))}
-    def video_quote(self,actor,prompt,*,prepared):
-        if not isinstance(prompt,str) or not prompt.strip() or len(prompt)>20000 or prepared is None:raise PilotError(422,"invalid_body")
-        body={"model":VIDEO_MODEL,"prompt":prompt,"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}
+    def video_quote(self,actor,prompt,*,prepared,model=VIDEO_MODEL):
+        if model not in VIDEO_MODELS or not isinstance(prompt,str) or not prompt.strip() or len(prompt)>(20000 if model==VIDEO_MODEL else 40000) or prepared is None:raise PilotError(422,"invalid_body")
+        body={"model":model,"prompt":prompt,"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}
         if prepared.exact_quote_body()!=body:raise PilotError(422,"invalid_body")
         try:
-            if len(prompt.encode("utf-8"))>60000:raise PilotError(413,"body_too_large")
+            if len(prompt.encode("utf-8"))>(60000 if model==VIDEO_MODEL else 40000):raise PilotError(413,"body_too_large")
         except UnicodeError:raise PilotError(422,"invalid_body") from None
         v=self._pilot_call(actor,"POST","/internal/v1/generations/quote",body)
-        if not valid_uuid(v.get("quote_id")) or v.get("model")!=VIDEO_MODEL:raise PilotError()
+        if not valid_uuid(v.get("quote_id")) or v.get("model")!=model:raise PilotError()
         return {"quote_id":v["quote_id"],"credits":video_price(v.get("credits")),"expires_at":parse_time(v.get("expires_at"))}
     def _receipt(self,v,model=MODEL):
         if (not valid_uuid(v.get("job_id")) or model not in MODELS or v.get("model")!=model or v.get("status") not in ("processing","done","failed") or
@@ -82,17 +84,17 @@ class CanonicalPilotClient(CanonicalClient):
         path=v.get("media_path")
         if (v["status"]=="done" and path!="/internal/v1/generations/"+v["job_id"]+"/media" or
             v["status"]!="done" and path is not None or v["status"]!="processing" and v["recovery_required"]):raise PilotError()
-        credits=video_price(v.get("credits")) if model==VIDEO_MODEL else price(v.get("credits"))
+        credits=video_price(v.get("credits")) if model in VIDEO_MODELS else price(v.get("credits"))
         actual=None
-        if model==VIDEO_MODEL:
+        if model in VIDEO_MODELS:
             if "actual_credits" not in v:raise PilotError()
             if v["status"]=="processing":
                 if v["actual_credits"] is not None:raise PilotError()
             else:
                 actual=video_price(v["actual_credits"])
-                if Decimal(actual)>Decimal(credits) or v["status"]=="failed" and Decimal(actual)!=0:raise PilotError()
+                if Decimal(actual)>Decimal(credits) or v["status"]=="failed" and Decimal(actual)!=0 or model==SEEDANCE_MODEL and v["status"]=="done" and Decimal(actual)!=Decimal(credits):raise PilotError()
         elif "actual_credits" in v:raise PilotError()
-        return {"model":model,"job_id":v["job_id"],"status":v["status"],"credits":credits,"recovery_required":v["recovery_required"],**({"actual_credits":actual} if model==VIDEO_MODEL else {})}
+        return {"model":model,"job_id":v["job_id"],"status":v["status"],"credits":credits,"recovery_required":v["recovery_required"],**({"actual_credits":actual} if model in VIDEO_MODELS else {})}
     def photo_admit(self,actor,quote_id,request_key,*,model=MODEL):
         if not valid_uuid(quote_id) or not isinstance(request_key,str) or not REQUEST.fullmatch(request_key):raise PilotError(422,"invalid_body")
         return self._receipt(self._pilot_call(actor,"POST","/internal/v1/generations/admit",{"quote_id":quote_id,"request_key":request_key}),model)

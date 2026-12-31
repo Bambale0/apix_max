@@ -2,13 +2,13 @@ import {useEffect,useRef,useState} from "react";
 import type {MiniAppApi} from "@/lib/api";
 import {readMaxInitData} from "@/lib/max";
 
-const names:Record<string,string>={"nano-banana-2":"Nano Banana 2","nano-banana-2.1":"Nano Banana 2.1","nano-banana-3":"Nano Banana 3","nano-banana-pro":"Nano Banana Pro","happywan":"HappyWan"};
+const names:Record<string,string>={"nano-banana-2":"Nano Banana 2","nano-banana-2.1":"Nano Banana 2.1","nano-banana-3":"Nano Banana 3","nano-banana-pro":"Nano Banana Pro","happywan":"HappyWan","bytedance/seedance-2-5":"Seedance 2.5"};
 type CatalogChoice={modelKey:string;kind:"image"|"video";catalogRevision:string;variantId:string;maxChars:number;maxBytes:number};
 export type CanonicalPhotoIntent={source_id?:string|null;source_revision?:number|null;admission_enabled?:boolean;model?:string;kind?:"image"|"video";actual_credits?:string|null;id:string;status:"quoted"|"admitting"|"unknown"|"processing"|"done"|"failed"|"rejected"|"expired"|"cancelled";job_id:string|null;credits:string;expires_at:string;recovery_required:boolean;delivery:string;media_available:boolean;error_code:string|null};
 type Intent=CanonicalPhotoIntent;
 const activeState=(v:Intent|null)=>!!v&&["quoted","admitting","unknown","processing"].includes(v.status);
 const labels:Record<Intent["status"],string>={quoted:"Подтвердите стоимость",admitting:"Проверяем запуск",unknown:"Статус запуска уточняется. Не запускайте повторно.",processing:"Фото готовится",done:"Фото готово",failed:"Генерация не выполнена",rejected:"Запуск отклонён",expired:"Расчёт просрочен",cancelled:"Черновик закрыт"};
-const isVideo=(model?:string)=>model==="happywan";
+const isVideo=(model?:string)=>model==="happywan"||model==="bytedance/seedance-2-5";
 const label=(v:Intent)=>isVideo(v.model)&&v.status==="processing"?"Видео готовится":isVideo(v.model)&&v.status==="done"?"Видео готово":labels[v.status];
 function PhotoResult({id,model}:{id:string;model:string}){
   const video=isVideo(model);
@@ -26,7 +26,7 @@ function PhotoResult({id,model}:{id:string;model:string}){
       object.current=URL.createObjectURL(blob);setSrc(object.current);
     }catch{if(!c.signal.aborted)setError(true);}finally{if(!c.signal.aborted)setBusy(false);}
   };
-  return src?(video?<><video src={src} controls playsInline preload="metadata" className="w-full rounded-lg" aria-label="Готовое видео HappyWan"/><a href={src} download="canonical-result.mp4" className="rounded-lg border p-2 text-center">Скачать видео</a></>:<img src={src} className="w-full rounded-lg" alt={"Готовое фото "+(names[model]??"")}/>):<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":error?"Повторить просмотр "+(video?"видео":"фото"):"Открыть готовое "+(video?"видео":"фото")}</button>;
+  return src?(video?<><video src={src} controls playsInline preload="metadata" className="w-full rounded-lg" aria-label={"Готовое видео "+(names[model]??"")}/><a href={src} download="canonical-result.mp4" className="rounded-lg border p-2 text-center">Скачать видео</a></>:<img src={src} className="w-full rounded-lg" alt={"Готовое фото "+(names[model]??"")}/>):<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":error?"Повторить просмотр "+(video?"видео":"фото"):"Открыть готовое "+(video?"видео":"фото")}</button>;
 }
 export function CanonicalPhoto({api,catalogMode=false,externalIntent}:{api:MiniAppApi;catalogMode?:boolean;externalIntent?:CanonicalPhotoIntent|null}){
   const [prompt,setPrompt]=useState(""),[current,setCurrent]=useState<Intent|null>(null),[history,setHistory]=useState<Intent[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[ready,setReady]=useState(false),[choices,setChoices]=useState<CatalogChoice[]>([]),[selected,setSelected]=useState(""),[catalogReady,setCatalogReady]=useState(!catalogMode);
@@ -53,7 +53,7 @@ export function CanonicalPhoto({api,catalogMode=false,externalIntent}:{api:MiniA
         if(!Object.prototype.hasOwnProperty.call(names,row.model_key))continue;
         const video=isVideo(row.model_key);if(row.kind!==(video?"video":"image"))continue;
         const variant=row.variants.find(v=>v.mode==="text"&&v.settings.count===1&&(video?v.settings.resolution==="480p"&&v.settings.duration===4&&v.settings.aspect_ratio==="9:16"&&v.settings.generate_audio===false&&v.settings.quality===undefined:v.settings.quality==="1K"&&v.settings.aspect_ratio==="1:1"&&v.settings.resolution===undefined&&v.settings.duration===undefined&&v.settings.generate_audio===undefined));
-        if(variant&&/^[a-f0-9]{64}$/.test(data.revision)&&/^[a-f0-9]{64}$/.test(variant.variant_id)&&Number.isSafeInteger(variant.max_prompt_chars)&&variant.max_prompt_chars>0&&variant.max_prompt_chars<=(video?20000:4000)&&Number.isSafeInteger(variant.max_prompt_bytes)&&variant.max_prompt_bytes>0&&variant.max_prompt_bytes<=(video?60000:16000))approved.push({modelKey:row.model_key,kind:video?"video":"image",catalogRevision:data.revision,variantId:variant.variant_id,maxChars:variant.max_prompt_chars,maxBytes:variant.max_prompt_bytes});
+        if(variant&&/^[a-f0-9]{64}$/.test(data.revision)&&/^[a-f0-9]{64}$/.test(variant.variant_id)&&Number.isSafeInteger(variant.max_prompt_chars)&&variant.max_prompt_chars>0&&variant.max_prompt_chars<=(row.model_key==="bytedance/seedance-2-5"?40000:video?20000:4000)&&Number.isSafeInteger(variant.max_prompt_bytes)&&variant.max_prompt_bytes>0&&variant.max_prompt_bytes<=(row.model_key==="bytedance/seedance-2-5"?40000:video?60000:16000))approved.push({modelKey:row.model_key,kind:video?"video":"image",catalogRevision:data.revision,variantId:variant.variant_id,maxChars:variant.max_prompt_chars,maxBytes:variant.max_prompt_bytes});
       }
       setChoices(approved);setSelected(old=>approved.some(v=>v.modelKey===old)?old:approved.length===1?approved[0].modelKey:"");
     }catch{if(safe()&&!signal.aborted)setError("Общий каталог недоступен. Новые запуски закрыты.");}
