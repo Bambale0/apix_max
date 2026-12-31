@@ -169,7 +169,7 @@ class PaymentService:
     def submit_in(self,s,user_id,data):
         validate_key(data.request_key)
         email=email_address(data.email)
-        if data.provider==tb.TBANK and len(email)>64:raise PaymentError("Email для чека Т-Банка должен быть не длиннее 64 символов")
+        if data.provider==tb.TBANK and len(email)>64:raise PaymentError("Email для чека должен быть не длиннее 64 символов")
         email_hash=digest(email)
         fingerprint=digest(json.dumps([data.plan_key,data.provider,email_hash,data.quote,data.price_rub_minor,data.credits_minor]))
         prior=s.scalar(select(PaymentInvoice).where(PaymentInvoice.user_id==user_id,PaymentInvoice.request_key==data.request_key))

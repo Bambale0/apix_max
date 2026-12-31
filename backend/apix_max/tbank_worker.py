@@ -5,6 +5,7 @@ from .db import Store
 from .payments import PaymentService
 from .payment_runtime import TbankRuntime
 from .tbank import TbankAdapter
+from .tbank_tls import acquiring_tls_context
 
 
 def run_once(store,config,adapter):
@@ -22,7 +23,11 @@ def main():
         return
     terminal=os.environ.get("MAX_PAYMENT_TBANK_TERMINAL_KEY","")
     password=os.environ.get("MAX_PAYMENT_TBANK_PASSWORD","")
-    with httpx.Client(timeout=httpx.Timeout(10,connect=3),follow_redirects=False,trust_env=False) as client:
+    try:tls=acquiring_tls_context(os.environ)
+    except (OSError,ValueError):
+        print("MAX acquiring TLS trust configuration unavailable")
+        return
+    with httpx.Client(timeout=httpx.Timeout(10,connect=3),follow_redirects=False,trust_env=False,verify=tls) as client:
         adapter=TbankAdapter(client,terminal_key=terminal,password=password,merchant_ref=config.merchant_ref,
             context=config.context,checkout_hosts=config.checkout_hosts,enabled=True,bearer=os.environ.get("MAX_PAYMENT_TBANK_BEARER_TOKEN"),
             notification_url=os.environ.get("MAX_PAYMENT_TBANK_NOTIFICATION_URL") or None)

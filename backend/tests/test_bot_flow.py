@@ -125,7 +125,7 @@ def test_native_topup_bot_and_miniapp_share_one_invoice(tmp_path):
     with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,bot_flows_enabled=True,payments_enabled=True,payment_merchant_ref='synthetic')) as c:
         env=(store,uid,c);plans=send(env,message('/topup'))
         assert 'Выберите пакет' in plans['text']
-        chosen=send(env,callback(choose(plans,'15.00 кр. · 150.50 ₽ · Lava.TOP')))
+        chosen=send(env,callback(choose(plans,'15.00 кр. · 150.50 ₽')))
         assert 'email' in chosen['text']
         assert 'корректный' in send(env,message('wrong email'))['text']
         confirmed=send(env,message('Buyer@example.test'))
@@ -145,7 +145,9 @@ def test_native_topup_bot_and_miniapp_share_one_invoice(tmp_path):
         svc=PaymentService(store,enabled=True,merchant_ref='synthetic');adapter=Adapter()
         assert svc.create_once(adapter)=='awaiting_payment'
         status=send(env,message('/balance'))
-        assert 'https://checkout.example.test/pay' in status['text']
+        link=next(b for row in status['attachments'][0]['payload']['buttons'] for b in row if b['type']=='link')
+        assert link=={'type':'link','text':'Оплатить','url':'https://checkout.example.test/pay'}
+        assert 'https://checkout.example.test/pay' not in status['text']
         assert 'Отменить неотправленный счёт' not in [b['text'] for row in status['attachments'][0]['payload']['buttons'] for b in row]
         adapter.result=proof(store,invoice['id'],adapter.external);due(store,invoice['id'])
         assert svc.reconcile_once(adapter)=='paid'

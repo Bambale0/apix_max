@@ -4,6 +4,7 @@ import httpx
 from .db import Store
 from .payment_runtime import TbankRuntime,PaymentRuntime
 from .tbank import TbankAdapter
+from .tbank_tls import acquiring_tls_context
 from .refunds import reconcile_tbank_once
 from .lava import LavaAdapter
 from .lava_refunds import reconcile_lava_once
@@ -16,7 +17,11 @@ def run_tbank():
     if not config.worker_enabled:
         print("MAX refund configuration unavailable")
         return
-    with httpx.Client(timeout=httpx.Timeout(10,connect=3),follow_redirects=False,trust_env=False) as client:
+    try:tls=acquiring_tls_context(os.environ)
+    except (OSError,ValueError):
+        print("MAX acquiring TLS trust configuration unavailable")
+        return
+    with httpx.Client(timeout=httpx.Timeout(10,connect=3),follow_redirects=False,trust_env=False,verify=tls) as client:
         adapter=TbankAdapter(client,terminal_key=os.environ.get("MAX_PAYMENT_TBANK_TERMINAL_KEY",""),password=os.environ.get("MAX_PAYMENT_TBANK_PASSWORD",""),
             merchant_ref=config.merchant_ref,context=config.context,checkout_hosts=config.checkout_hosts,enabled=True,bearer=os.environ.get("MAX_PAYMENT_TBANK_BEARER_TOKEN"))
         if not adapter.enabled:
