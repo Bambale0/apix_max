@@ -3,14 +3,15 @@ import {CanonicalPhoto} from "@/components/canonical-photo";
 import type {MiniAppApi} from "@/lib/api";
 import {readMaxInitData} from "@/lib/max";
 import {CanonicalLike,CanonicalPublication,type Work,type WorksPage} from "./canonical-feed-actions";
+import {CanonicalTrends} from "./canonical-trends";
 
-type Account={linked:boolean;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean};
+type Account={linked:boolean;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean};
 type Challenge={challenge_id:string;state:"pending_tg"|"pending_max"|"linked"|"expired"|"cancelled";expires_at:string;code?:string};
 type Item={id:string;kind:"image"|"video";model:string;likes:number;shares:number;repeat_count:number;can_repeat:false;media:{handle:string;type:"image"|"video"}[]};
 type Page={items:Item[];next_cursor:string|null};
 const labels={pending_tg:"Ожидаем подтверждение в Telegram",pending_max:"Подтвердите привязку в MAX",linked:"Аккаунты связаны",expired:"Срок привязки истёк",cancelled:"Привязка отменена"};
 const legacy=(v:number)=>Number.isSafeInteger(v)?(v/100).toLocaleString("ru-RU",{minimumFractionDigits:2}):"—";
-function PublicMedia({media,privateMedia=false}:{media:Item["media"][number];privateMedia?:boolean}){
+function PublicMedia({media,privateMedia=false,trendMedia=false}:{media:Item["media"][number];privateMedia?:boolean;trendMedia?:boolean}){
   const [src,setSrc]=useState(""),[failed,setFailed]=useState(false),[busy,setBusy]=useState(false);
   const object=useRef(""),abort=useRef<AbortController|null>(null);
   useEffect(()=>()=>{abort.current?.abort();if(object.current)URL.revokeObjectURL(object.current);},[media.handle]);
@@ -19,7 +20,7 @@ function PublicMedia({media,privateMedia=false}:{media:Item["media"][number];pri
     const raw=readMaxInitData();if(!raw)return;
     const c=new AbortController();abort.current=c;setBusy(true);setFailed(false);
     try{
-      const answer=await fetch(privateMedia?"/api/v1/canonical/works/media":"/api/v1/canonical/media",{method:"POST",body:JSON.stringify({handle:media.handle}),headers:{"X-Max-Init-Data":raw,"Content-Type":"application/json"},signal:c.signal,redirect:"error",cache:"no-store"});
+      const answer=await fetch(trendMedia?"/api/v1/canonical/trends/media":privateMedia?"/api/v1/canonical/works/media":"/api/v1/canonical/media",{method:"POST",body:JSON.stringify({handle:media.handle}),headers:{"X-Max-Init-Data":raw,"Content-Type":"application/json"},signal:c.signal,redirect:"error",cache:"no-store"});
       if(!answer.ok)throw Error();
       const blob=await answer.blob();if(c.signal.aborted||readMaxInitData()!==raw)return;
       if(!blob.type.startsWith(media.type+"/"))throw Error();
@@ -27,7 +28,7 @@ function PublicMedia({media,privateMedia=false}:{media:Item["media"][number];pri
     }catch{if(!c.signal.aborted)setFailed(true);}
     finally{if(!c.signal.aborted)setBusy(false);}
   };
-  if(src)return media.type==="video"?<video src={src} controls playsInline preload="none" className="w-full"/>:<img src={src} alt={privateMedia?"Моя работа":"Работа из общей ленты"} className="w-full"/>;
+  if(src)return media.type==="video"?<video src={src} controls playsInline preload="none" className="w-full"/>:<img src={src} alt={trendMedia?"Превью тренда":privateMedia?"Моя работа":"Работа из общей ленты"} className="w-full"/>;
   return <button className="w-full p-3 border-b" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":failed?"Не удалось открыть. Повторить":media.type==="video"?"Смотреть видео":"Показать фото"}</button>;
 }
 export function CanonicalRead({api}:{api:MiniAppApi}){
@@ -116,6 +117,7 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
       </article>)}
       {cursor&&<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void run(signal=>loadFeed(signal,cursor))}>Ещё работы</button>}
     </section>
+    {account?.trends_read_enabled&&<CanonicalTrends api={api} preview={p=><PublicMedia key={p.handle} media={p} trendMedia/>}/>}
     {error&&<p role="alert">{error}</p>}
   </main>;
 }

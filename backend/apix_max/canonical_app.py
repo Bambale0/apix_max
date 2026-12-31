@@ -16,6 +16,7 @@ from .bot import parse_command
 from .db import User,BotReply
 from .canonical_client import CanonicalError,UUID
 from .canonical_feed import FeedInteractions,flags
+from .canonical_trends import TrendReader,enabled as trends_enabled
 
 class MediaRead(BaseModel):
     handle:str=Field(min_length=1,max_length=4096)
@@ -40,6 +41,8 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
     pilot=CanonicalPilot(store,client,pilot_owner) if pilot_owner is not None else None
     feed_write,works_read=flags(owner_max_id)
     interactions=FeedInteractions(client,feed_write,works_read)
+    trend_read=trends_enabled()
+    trends=TrendReader(client)
     def authorize(identity):
         if owner_max_id is not None and identity.max_user_id!=owner_max_id:raise HTTPException(403,"Доступ ограничен")
         with store.transaction() as s:
@@ -74,7 +77,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
     @app.get("/api/v1/canonical/me")
     def me(who=Depends(actor)):
         view=safe_call(client.me,who[1])
-        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]))} if pilot else {})}
+        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]))} if pilot else {})}
     @app.post("/api/v1/canonical/links/challenges")
     def begin(who=Depends(actor)):return safe_call(client.link,who[1])
     @app.get("/api/v1/canonical/links/challenges/{ident}")
@@ -113,7 +116,14 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
         async def put_publication(work_id:str,request:Request,who=Depends(actor)):
             body=await small_body(request,PublicationIntent)
             return await run_in_threadpool(safe_call,interactions.publication,who[1],work_id,body.published,body.expected_revision)
-    async def serve_media(request:Request,who,private=False):
+    if trend_read:
+        @app.get("/api/v1/canonical/trends")
+        def trend_page(limit:int=Query(default=20,ge=1,le=50),cursor:str|None=Query(default=None,max_length=2048),who=Depends(actor)):
+            return safe_call(trends.page,who[1],limit,cursor)
+        @app.get("/api/v1/canonical/trends/{prompt_id}")
+        def trend_detail(prompt_id:str,who=Depends(actor)):
+            return safe_call(trends.detail,who[1],prompt_id)
+    async def serve_media(request:Request,who,private=False,trend=False):
         raw=bytearray()
         async for part in request.stream():
             raw.extend(part)
@@ -123,6 +133,8 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
         if private:
             await run_in_threadpool(safe_call,interactions.linked,who[1],works_read)
             file,mime,size=await run_in_threadpool(safe_call,client.media,who[1],body.handle,True)
+        elif trend:
+            file,mime,size=await run_in_threadpool(safe_call,client.media,who[1],body.handle,False,True)
         else:
             file,mime,size=await run_in_threadpool(safe_call,client.media,who[1],body.handle)
         def chunks():
@@ -138,6 +150,10 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
         @app.post("/api/v1/canonical/works/media")
         async def private_media(request:Request,who=Depends(actor)):
             return await serve_media(request,who,True)
+    if trend_read:
+        @app.post("/api/v1/canonical/trends/media")
+        async def trend_media(request:Request,who=Depends(actor)):
+            return await serve_media(request,who,trend=True)
     if pilot:
         def pilot_call(fn,*args):
             try:return fn(*args)
@@ -171,6 +187,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
     def body(text,rows=(),pairing=False,photo=False,private_works=False):
         menu=[[button("Связать аккаунт","link"),button("Баланс","me")],[button("Лента","feed")],[{"type":"open_app","text":"Открыть приложение","web_app":settings.bot_username}]]
         if works_read and private_works:menu[1].append(button("Мои работы","works"))
+        if trend_read:menu.append([button("Тренды","trends")])
         if photo:menu.insert(0,[button("Создать фото · Nano Banana 2","photo")])
         return {"text":text[:4000],"attachments":[{"type":"inline_keyboard","payload":{"buttons":[*rows,*menu]}}],"_canonical_reply":True,**({"_canonical_pairing":True} if pairing else {})}
     def link_body(v):
@@ -245,6 +262,16 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
         if action and ":" in action:
             method,ident=action.split(":",1)
             if method in ("status","confirm","cancel") and UUID.fullmatch(ident):return link_body(client.link(actor_id,method,ident))
+        if trend_read and (name=="/trends" or action=="trends"):
+            values=trends.page(actor_id,6)
+            text="Тренды · только просмотр.\n";rows=[]
+            for item in values["items"]:
+                text+=f'\n#{item["id"]} · {item["title"]} · {item["category_title"]}'
+                rows.append([button("Подробнее #"+item["id"],"trend-view:"+item["id"])])
+            return body(text+"\nПревью и следующие страницы в приложении.",rows)
+        if trend_read and action.startswith("trend-view:"):
+            value=trends.detail(actor_id,action.split(":",1)[1])
+            return body(f'{value["title"]}\n{value["category_title"]}\n{value["description"]}\n♥ {value["likes"]} · Использований: {value["uses_count"]}\nПревью в приложении. Запуск недоступен.')
         if feed_write and action.startswith("like-view:"):
             work_id=action.split(":",1)[1]
             v=interactions.like(actor_id,work_id)

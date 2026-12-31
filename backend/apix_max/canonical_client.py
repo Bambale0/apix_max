@@ -100,31 +100,32 @@ class CanonicalClient:
             if not isinstance(code,str) or not re.fullmatch(r"[A-Za-z0-9_-]{22}",code) or v["state"]!="pending_tg":raise CanonicalError()
             result["code"]=code
         return result
-    def media_url(self,v,private=False):
+    def media_url(self,v,private=False,trend=False):
         if not isinstance(v,str) or len(v)>2048 or any(ord(x)<33 for x in v) or "\\" in v:raise CanonicalError()
         if v.startswith("/") and not v.startswith("//"):v=self.config.origin+v
         try:u=urlsplit(v)
         except ValueError:raise CanonicalError() from None
         namespace="works" if private else "feed"
-        if (u.scheme+"://"+u.netloc!=self.config.origin or u.fragment or u.query or not re.fullmatch(r"/internal/v1/"+namespace+r"/[1-9][0-9]{0,18}/media/[0-5]",u.path)):raise CanonicalError()
+        pattern=r"/internal/v1/trends/[1-9][0-9]{0,18}/preview" if trend else r"/internal/v1/"+namespace+r"/[1-9][0-9]{0,18}/media/[0-5]"
+        if private and trend or u.scheme+"://"+u.netloc!=self.config.origin or u.fragment or u.query or not re.fullmatch(pattern,u.path):raise CanonicalError()
         return v
-    def media_handle(self,actor,url,kind,private=False):
-        raw=json.dumps([self.media_url(url,private),kind,int(time.time())+600],separators=(",",":")).encode()
+    def media_handle(self,actor,url,kind,private=False,trend=False):
+        raw=json.dumps([self.media_url(url,private,trend),kind,int(time.time())+600],separators=(",",":")).encode()
         encoded=base64.urlsafe_b64encode(raw).decode().rstrip("=")
-        scope=b"apix-max-private-media-v1" if private else b"apix-max-public-media-v1"
+        scope=b"apix-max-trend-media-v1" if trend else b"apix-max-private-media-v1" if private else b"apix-max-public-media-v1"
         mac=hmac.new(self.config.secret,scope+b"\x00"+str(actor).encode()+b"\x00"+raw,hashlib.sha256).hexdigest()
         return encoded+"."+mac
-    def media(self,actor,handle,private=False):
+    def media(self,actor,handle,private=False,trend=False):
         try:
             if len(handle)>4096:raise ValueError()
             encoded,supplied=handle.split(".",1)
             raw=base64.urlsafe_b64decode(encoded+"="*(-len(encoded)%4))
-            scope=b"apix-max-private-media-v1" if private else b"apix-max-public-media-v1"
+            scope=b"apix-max-trend-media-v1" if trend else b"apix-max-private-media-v1" if private else b"apix-max-public-media-v1"
             mac=hmac.new(self.config.secret,scope+b"\x00"+str(actor).encode()+b"\x00"+raw,hashlib.sha256).hexdigest()
             if not hmac.compare_digest(mac,supplied):raise ValueError()
             url,kind,expiry=json.loads(raw)
             if type(expiry) is not int or expiry<int(time.time()) or kind not in ("image","video"):raise ValueError()
-            url=self.media_url(url,private)
+            url=self.media_url(url,private,trend)
         except (ValueError,TypeError,UnicodeError):raise CanonicalError(404) from None
         # Revalidate live publication on every access using signed central
         # media endpoint. Neither redirects nor alternate paths are permitted.
@@ -134,7 +135,7 @@ class CanonicalClient:
             headers=self._headers(actor,"GET",urlsplit(url).path,b"")
             headers["Accept"]="image/*" if kind=="image" else "video/*"
             with self.client.stream("GET",url,follow_redirects=False,headers=headers) as response:
-                if response.status_code!=200:raise CanonicalError(404 if response.status_code==404 else 503)
+                if response.status_code!=200:raise CanonicalError(response.status_code if response.status_code in (403,404,429) else 503)
                 mime=response.headers.get("Content-Type","").split(";",1)[0].lower()
                 allowed=("image/jpeg","image/jpg","image/png","image/webp","image/gif","image/bmp") if kind=="image" else ("video/mp4","video/webm","video/quicktime","video/mov")
                 if mime not in allowed:raise CanonicalError()
