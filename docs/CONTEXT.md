@@ -346,5 +346,20 @@ Observed isolated owner invoice `unknown_create` without a checkout URL. Signed 
 
 Exact CheckOrder ErrorCode 335 is accepted only with `Success=false`, exact published order/terminal error-message echo (any structured echo must match), no PaymentId, checkout or payment list; after a two-minute age grace and once `unknown_create` is durable. Any callback blocks release. It marks the local order failed, clears the active slot and never retries Init or changes wallet/ledger. (https://developer.tbank.ru/ecosystembundle/intro/errors/error-codes.)
 
+### MAX native slash commands (31 Dec 2026)
+Telegram registers seven public commands on startup. MAX uses a distinct
+profile endpoint; the dedicated test bot's authenticated GET /me returned
+commands=null, explaining the missing native suggestions. Implemented the
+same seven public commands and the native /prompts alias for /library.
+The explicit command `python -m apix_max.max_commands` checks the configured
+MAX identity and command profile without writes; `--apply` registers only
+an empty profile and verifies its readback, refusing mismatched identities
+and existing non-identical commands. Admin stays role-gated in the bot, not
+advertised globally. Run the command only after a release with all native
+content flows is deployed, using the intended MAX-only runtime environment.
+No automatic profile writes, webhook changes, paid calls or Telegram
+changes. Official contract:
+https://dev.max.ru/docs-api/methods/PATCH/me/commands/
+
 ### Direct payment entry (2026-12-31)
 Native MAX package buttons use the official open_app payload contract (https://dev.max.ru/docs-api/objects/NewMessageBody); the payment selection is a navigation hint only. The signed Mini App fetches current allowed plans, re-quotes the exact provider/key and requires a valid receipt email plus explicit «Оплатить» before issuing an idempotent invoice. Existing active payments take priority over new packages. READY native checkout uses exactly one link button; pending/unknown shows only an open_app continuation, no new invoice, manual check or cancel offer. Mini App background refresh handles settlement, existing safe cancel/reconciliation API stays unchanged. Native continuation may attempt bridge openLink once for its selected existing invoice; documented bridge click requirement means the explicit same-invoice payment link remains the reliable fallback, no claimed silent redirect (https://dev.max.ru/docs/webapps/bridge). Tests mock the real native /balance entry and explicit bridge click. The accepted NEW payment lacking URL was already unknown_payment at Init; GetState/CheckOrder have no checkout URL to recover. Log sanitized Init missing-link reason, never URLs, payment/order IDs or provider bodies. No broadening URL trust or repeated Init.
