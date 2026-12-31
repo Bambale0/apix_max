@@ -3,14 +3,16 @@ import {CanonicalPhoto} from "@/components/canonical-photo";
 import {CanonicalPayment} from "@/components/canonical-payment";
 import type {MiniAppApi} from "@/lib/api";
 import {readMaxInitData} from "@/lib/max";
+import {CanonicalLike,CanonicalPublication,type Work,type WorksPage} from "./canonical-feed-actions";
+import {CanonicalTrends} from "./canonical-trends";
 
-type Account={linked:boolean;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;photo_pilot_enabled?:boolean;payment_pilot_enabled?:boolean};
+type Account={linked:boolean;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean;payment_pilot_enabled?:boolean;catalog_read_enabled?:boolean};
 type Challenge={challenge_id:string;state:"pending_tg"|"pending_max"|"linked"|"expired"|"cancelled";expires_at:string;code?:string};
 type Item={id:string;kind:"image"|"video";model:string;likes:number;shares:number;repeat_count:number;can_repeat:false;media:{handle:string;type:"image"|"video"}[]};
 type Page={items:Item[];next_cursor:string|null};
 const labels={pending_tg:"Ожидаем подтверждение в Telegram",pending_max:"Подтвердите привязку в MAX",linked:"Аккаунты связаны",expired:"Срок привязки истёк",cancelled:"Привязка отменена"};
 const legacy=(v:number)=>Number.isSafeInteger(v)?(v/100).toLocaleString("ru-RU",{minimumFractionDigits:2}):"—";
-function PublicMedia({media}:{media:Item["media"][number]}){
+function PublicMedia({media,privateMedia=false,trendMedia=false}:{media:Item["media"][number];privateMedia?:boolean;trendMedia?:boolean}){
   const [src,setSrc]=useState(""),[failed,setFailed]=useState(false),[busy,setBusy]=useState(false);
   const object=useRef(""),abort=useRef<AbortController|null>(null);
   useEffect(()=>()=>{abort.current?.abort();if(object.current)URL.revokeObjectURL(object.current);},[media.handle]);
@@ -19,7 +21,7 @@ function PublicMedia({media}:{media:Item["media"][number]}){
     const raw=readMaxInitData();if(!raw)return;
     const c=new AbortController();abort.current=c;setBusy(true);setFailed(false);
     try{
-      const answer=await fetch("/api/v1/canonical/media",{method:"POST",body:JSON.stringify({handle:media.handle}),headers:{"X-Max-Init-Data":raw,"Content-Type":"application/json"},signal:c.signal,redirect:"error",cache:"no-store"});
+      const answer=await fetch(trendMedia?"/api/v1/canonical/trends/media":privateMedia?"/api/v1/canonical/works/media":"/api/v1/canonical/media",{method:"POST",body:JSON.stringify({handle:media.handle}),headers:{"X-Max-Init-Data":raw,"Content-Type":"application/json"},signal:c.signal,redirect:"error",cache:"no-store"});
       if(!answer.ok)throw Error();
       const blob=await answer.blob();if(c.signal.aborted||readMaxInitData()!==raw)return;
       if(!blob.type.startsWith(media.type+"/"))throw Error();
@@ -27,12 +29,13 @@ function PublicMedia({media}:{media:Item["media"][number]}){
     }catch{if(!c.signal.aborted)setFailed(true);}
     finally{if(!c.signal.aborted)setBusy(false);}
   };
-  if(src)return media.type==="video"?<video src={src} controls playsInline preload="none" className="w-full"/>:<img src={src} alt="Работа из общей ленты" className="w-full"/>;
+  if(src)return media.type==="video"?<video src={src} controls playsInline preload="none" className="w-full"/>:<img src={src} alt={trendMedia?"Превью тренда":privateMedia?"Моя работа":"Работа из общей ленты"} className="w-full"/>;
   return <button className="w-full p-3 border-b" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":failed?"Не удалось открыть. Повторить":media.type==="video"?"Смотреть видео":"Показать фото"}</button>;
 }
 export function CanonicalRead({api}:{api:MiniAppApi}){
   const [account,setAccount]=useState<Account|null>(null),[challenge,setChallenge]=useState<Challenge|null>(null);
   const [items,setItems]=useState<Item[]>([]),[cursor,setCursor]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[expired,setExpired]=useState(false);
+  const [works,setWorks]=useState<Work[]>([]),[worksCursor,setWorksCursor]=useState<string|null>(null),[showWorks,setShowWorks]=useState(false),[refreshKey,setRefreshKey]=useState(0);
   const auth=useRef(readMaxInitData()),mounted=useRef(false),lock=useRef(false),abort=useRef<AbortController|null>(null);
   const safe=()=>mounted.current&&!!auth.current&&readMaxInitData()===auth.current;
   const run=async(fn:(signal:AbortSignal)=>Promise<void>)=>{
@@ -42,21 +45,35 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
     finally{if(abort.current===c){abort.current=null;lock.current=false;if(safe())setBusy(false);}}
   };
   const request=<T,>(path:string,signal:AbortSignal,post=false)=>api.request<T>("/canonical"+path,{method:post?"POST":"GET",cache:"no-store",redirect:"error",...(post?{body:"{}"}:{})},signal);
-  const loadAccount=async(signal:AbortSignal)=>{const a=await request<Account>("/me",signal);if(safe())setAccount(a);};
+  const loadAccount=async(signal:AbortSignal)=>{const a=await request<Account>("/me",signal);if(safe()&&!signal.aborted){setAccount(a);if(!a.linked||!a.works_read_enabled){setWorks([]);setWorksCursor(null);setShowWorks(false);}}};
   const loadFeed=async(signal:AbortSignal,next?:string)=>{
     const data=await request<Page>("/feed?limit=20"+(next?"&cursor="+encodeURIComponent(next):""),signal);
-    if(!safe())return;setItems(old=>next?[...old,...data.items.filter(item=>!old.some(existing=>existing.id===item.id))]:data.items);setCursor(data.next_cursor);
+    if(!safe()||signal.aborted)return;if(!next)setRefreshKey(v=>v+1);setItems(old=>next?[...old,...data.items.filter(item=>!old.some(existing=>existing.id===item.id))]:data.items);setCursor(data.next_cursor);
   };
-  const refresh=()=>void run(async signal=>{await Promise.all([loadAccount(signal),loadFeed(signal)]);});
+  const loadWorks=async(signal:AbortSignal,next?:string)=>{
+    const data=await request<WorksPage>("/works?limit=20"+(next?"&cursor="+encodeURIComponent(next):""),signal);
+    if(!safe()||signal.aborted)return;setWorks(old=>next?[...old,...data.items.filter(item=>!old.some(existing=>existing.work_id===item.work_id))]:data.items);setWorksCursor(data.next_cursor);
+  };
+  const refresh=()=>void run(async signal=>{await Promise.all([loadAccount(signal),loadFeed(signal),...(showWorks&&account?.works_read_enabled?[loadWorks(signal)]:[])]);});
+  const toggleWorks=()=>void run(async signal=>{await loadWorks(signal);if(safe()&&!signal.aborted)setShowWorks(true);});
+  const changedPublication=(id:string,published:boolean)=>{
+    if(!safe())return;
+    // Confirmed central state only; remove any now-revoked public preview immediately.
+    setWorks(old=>old.map(w=>w.work_id===id?{...w,is_public:published}:w));
+    if(!published)setItems(old=>old.filter(item=>item.id!==id));
+    // Fence any older refresh so its eventual response cannot restore a revoked card.
+    abort.current?.abort();abort.current=null;lock.current=false;
+    refresh();
+  };
   useEffect(()=>{
     mounted.current=true;auth.current=readMaxInitData();setExpired(false);refresh();
-    const timer=window.setInterval(()=>{if(!safe()){abort.current?.abort();setAccount(null);setChallenge(null);setItems([]);setCursor(null);setExpired(true);}},1000);
+    const timer=window.setInterval(()=>{if(!safe()){abort.current?.abort();setAccount(null);setChallenge(null);setItems([]);setCursor(null);setWorks([]);setWorksCursor(null);setShowWorks(false);setExpired(true);}},1000);
     return()=>{window.clearInterval(timer);mounted.current=false;abort.current?.abort();abort.current=null;lock.current=false;};
   },[api]);
   const link=(action:"create"|"status"|"confirm"|"cancel")=>void run(async signal=>{
     const route="/links/challenges"+(action==="create"?"":"/"+encodeURIComponent(challenge!.challenge_id)+(action==="status"?"":"/"+action));
     const data=await request<Challenge>(route,signal,action!=="status");
-    if(!safe())return;
+    if(!safe()||signal.aborted)return;
     setChallenge(data);
     if(data.state==="linked")await loadAccount(signal);
   });
@@ -64,7 +81,7 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
   const pending=challenge?.state==="pending_tg"||challenge?.state==="pending_max";
   return <main className="mx-auto max-w-3xl grid gap-4 p-4 pb-12">
     <h1 className="text-2xl font-bold">APIX · общий аккаунт</h1>
-    <p className="text-sm">Общий аккаунт. {account?.payment_pilot_enabled?"Пополнение доступно в тестовом контуре.":"Покупки пока недоступны."} Публикации, реакции, повторы и админка пока недоступны. {account?.photo_pilot_enabled?"Открыт пилот фото Nano Banana 2.":"Генерации закрыты."} Старые MAX работы и баланс не перенесены.</p>
+    <p className="text-sm">{account?.feed_write_enabled?"Общая лента: реакции доступны для связанного тестового аккаунта.":"Режим просмотра."} {account?.payment_pilot_enabled?"Пополнение доступно в тестовом контуре.":"Покупки пока недоступны."} Повторы и админка пока недоступны. {account?.photo_pilot_enabled?(account.catalog_read_enabled?"Доступность моделей проверяется в общем каталоге.":"Открыт пилот фото Nano Banana 2."):"Генерации закрыты."} Старые MAX работы и баланс не перенесены.</p>
     <section className="rounded-xl border p-4 grid gap-2">
       <h2 className="font-semibold">Общий баланс</h2>
       {account?account.linked?<><p>{account.credits} кредитов</p><p>Реферальный баланс: {account.referral_balance_rub} ₽</p></>:<p>Аккаунт Telegram не связан.</p>:<p>Баланс пока недоступен.</p>}
@@ -80,15 +97,29 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
       </section>}
     </section>
     {account?.linked&&account.payment_pilot_enabled&&<CanonicalPayment api={api} onPaid={()=>void run(loadAccount)}/>}
-    {account?.linked&&account.photo_pilot_enabled&&<CanonicalPhoto api={api}/>}
-    <section className="grid gap-3"><h2 className="font-semibold">Общая лента — только просмотр</h2>
+    {account?.linked&&account.photo_pilot_enabled&&<CanonicalPhoto api={api} catalogMode={account.catalog_read_enabled===true}/>}
+    {account?.linked&&account.works_read_enabled&&<section className="grid gap-3">
+      <h2 className="font-semibold">Мои работы</h2>
+      <button className="rounded-lg border p-3" disabled={busy} onClick={toggleWorks}> {showWorks?"Обновить мои работы":"Показать мои работы"}</button>
+      {showWorks&&!works.length&&<p>Пока нет работ.</p>}
+      {showWorks&&works.map(work=><article key={work.work_id+":"+work.publication_revision} className="rounded-xl border p-3 grid gap-2">
+        <p>{work.model} · # {work.work_id} · {{pending:"В очереди",processing:"В работе",done:"Готово",failed:"Ошибка"}[work.status]}</p>
+        <p>Кредиты: {work.credits}</p>
+        {work.media.map((media,i)=><PublicMedia key={media.handle+":"+i} media={media} privateMedia/>)}
+        {account.feed_write_enabled?<CanonicalPublication api={api} work={work} onChange={changedPublication}/>:<p>{work.is_public?"В общей ленте":"Не опубликована"}</p>}
+      </article>)}
+      {showWorks&&worksCursor&&<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void run(signal=>loadWorks(signal,worksCursor))}>Загрузить ещё свои работы</button>}
+    </section>}
+    <section className="grid gap-3"><h2 className="font-semibold">{account?.feed_write_enabled?"Общая лента":"Общая лента — только просмотр"}</h2>
       <button className="rounded-lg border p-2" disabled={busy} onClick={refresh}>Обновить</button>
       {items.map(item=><article key={item.id} className="rounded-xl border overflow-hidden">
         {item.media.map((media,i)=><PublicMedia key={media.handle+":"+i} media={media}/>)}
         <p className="p-3">{item.model} · ♡ {item.likes} · Повторы: {item.repeat_count}</p>
+        {account?.linked&&account.feed_write_enabled&&<CanonicalLike key={item.id+":"+refreshKey} api={api} id={item.id} onCount={n=>{if(safe())setItems(old=>old.map(row=>row.id===item.id?{...row,likes:n}:row));}}/>}
       </article>)}
       {cursor&&<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void run(signal=>loadFeed(signal,cursor))}>Ещё работы</button>}
     </section>
+    {account?.trends_read_enabled&&<CanonicalTrends api={api} preview={p=><PublicMedia key={p.handle} media={p} trendMedia/>}/>}
     {error&&<p role="alert">{error}</p>}
   </main>;
 }

@@ -2,6 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import type {MiniAppApi} from "@/lib/api";
 import {readMaxInitData} from "@/lib/max";
 
+type CatalogChoice={catalogRevision:string;variantId:string;maxChars:number;maxBytes:number};
 type Intent={id:string;status:"quoted"|"admitting"|"unknown"|"processing"|"done"|"failed"|"rejected"|"expired"|"cancelled";job_id:string|null;credits:string;expires_at:string;recovery_required:boolean;delivery:string;media_available:boolean;error_code:string|null};
 const activeState=(v:Intent|null)=>!!v&&["quoted","admitting","unknown","processing"].includes(v.status);
 const labels:Record<Intent["status"],string>={quoted:"Подтвердите стоимость",admitting:"Проверяем запуск",unknown:"Статус запуска уточняется. Не запускайте повторно.",processing:"Фото готовится",done:"Фото готово",failed:"Генерация не выполнена",rejected:"Запуск отклонён",expired:"Расчёт просрочен",cancelled:"Черновик закрыт"};
@@ -22,8 +23,8 @@ function PhotoResult({id}:{id:string}){
   };
   return src?<img src={src} className="w-full rounded-lg" alt="Готовое фото Nano Banana 2"/>:<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":error?"Повторить просмотр фото":"Открыть готовое фото"}</button>;
 }
-export function CanonicalPhoto({api}:{api:MiniAppApi}){
-  const [prompt,setPrompt]=useState(""),[current,setCurrent]=useState<Intent|null>(null),[history,setHistory]=useState<Intent[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[ready,setReady]=useState(false);
+export function CanonicalPhoto({api,catalogMode=false}:{api:MiniAppApi;catalogMode?:boolean}){
+  const [prompt,setPrompt]=useState(""),[current,setCurrent]=useState<Intent|null>(null),[history,setHistory]=useState<Intent[]>([]),[busy,setBusy]=useState(false),[error,setError]=useState(""),[ready,setReady]=useState(false),[choice,setChoice]=useState<CatalogChoice|null>(null),[catalogReady,setCatalogReady]=useState(!catalogMode);
   const currentRef=useRef<Intent|null>(null),lock=useRef(false),alive=useRef(false),controller=useRef<AbortController|null>(null),auth=useRef("");
   const safe=()=>alive.current&&!!auth.current&&readMaxInitData()===auth.current;
   const adopt=(v:Intent|null)=>{if(safe()){currentRef.current=v;setCurrent(v);}};
@@ -34,6 +35,18 @@ export function CanonicalPhoto({api}:{api:MiniAppApi}){
     try{await fn(c.signal);}catch{if(safe()&&!c.signal.aborted)setError("Действие недоступно. Проверьте текущий запуск. Новый запрос не отправляется автоматически.");}
     finally{if(controller.current===c){controller.current=null;lock.current=false;if(safe())setBusy(false);}}
   };
+  const loadCatalog=async(signal:AbortSignal)=>{
+    if(!catalogMode)return;
+    setChoice(null);setCatalogReady(false);
+    try{
+      const data=await api.request<{revision:string;items:{model_key:string;kind:string;variants:{variant_id:string;mode:string;settings:{quality:string;aspect_ratio:string;count:number;resolution?:string};max_prompt_bytes:number;max_prompt_chars:number}[]}[]}>("/canonical/catalog",{cache:"no-store",redirect:"error"},signal);
+      if(!safe())return;
+      const row=data.items.find(item=>item.model_key==="nano-banana-2"&&item.kind==="image");
+      const variant=row?.variants.find(v=>v.mode==="text"&&v.settings.quality==="1K"&&v.settings.aspect_ratio==="1:1"&&v.settings.count===1&&v.settings.resolution===undefined);
+      if(variant&&/^[a-f0-9]{64}$/.test(data.revision)&&/^[a-f0-9]{64}$/.test(variant.variant_id)&&Number.isSafeInteger(variant.max_prompt_chars)&&variant.max_prompt_chars>0&&variant.max_prompt_chars<=4000&&Number.isSafeInteger(variant.max_prompt_bytes)&&variant.max_prompt_bytes>0&&variant.max_prompt_bytes<=16000)setChoice({catalogRevision:data.revision,variantId:variant.variant_id,maxChars:variant.max_prompt_chars,maxBytes:variant.max_prompt_bytes});
+    }catch{if(safe())setError("Общий каталог недоступен. Новые запуски закрыты.");}
+    finally{if(safe())setCatalogReady(true);}
+  };
   const loadHistory=async(signal:AbortSignal)=>{const list=await request<Intent[]>("/history",signal);if(safe())setHistory(list);};
   const refresh=async(signal:AbortSignal)=>{
     const active=await request<Intent|null>("/active",signal);
@@ -43,14 +56,15 @@ export function CanonicalPhoto({api}:{api:MiniAppApi}){
     if(safe())setReady(true);
   };
   useEffect(()=>{
-    alive.current=true;auth.current=readMaxInitData();void run(refresh);
+    alive.current=true;auth.current=readMaxInitData();void run(async signal=>{await refresh(signal);await loadCatalog(signal);});
     const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void run(refresh,true);},5000);
     return()=>{alive.current=false;controller.current?.abort();controller.current=null;lock.current=false;window.clearInterval(timer);};
-  },[api]);
+  },[api,catalogMode]);
   const quote=()=>void run(async signal=>{
-    if(activeState(currentRef.current)||!prompt.trim())return;
+    if(activeState(currentRef.current)||!prompt.trim()||catalogMode&&!choice)return;
+    if(Array.from(prompt).length>(choice?.maxChars??20000)||choice&&new TextEncoder().encode(prompt).length>choice.maxBytes){setError("Промпт превышает допустимый объём модели.");return;}
     if(new TextEncoder().encode(JSON.stringify({model:"nano-banana-2",prompt,quality:"1K",aspect_ratio:"1:1",count:1})).length>65536){setError("Промпт превышает допустимый объём 64 КиБ.");return;}
-    adopt(await request<Intent>("/quote",signal,{prompt}));
+    adopt(await request<Intent>("/quote",signal,{prompt,...(catalogMode&&choice?{catalog_revision:choice.catalogRevision,variant_id:choice.variantId}:{})}));
   });
   const action=(operation:"admit"|"cancel")=>void run(async signal=>{
     const v=currentRef.current;if(!v||v.status!=="quoted")return;
@@ -58,9 +72,9 @@ export function CanonicalPhoto({api}:{api:MiniAppApi}){
     await loadHistory(signal);
   });
   return <section className="rounded-xl border p-4 grid gap-3">
-    <h2 className="text-lg font-semibold">Создать фото · Nano Banana 2</h2>
-    <p className="text-sm">Пилот общего аккаунта: 1K · 1:1 · 1 фото, только текст. Кредиты списывает центральный сервис после явного запуска.</p>
-    {!activeState(current)&&<><label htmlFor="canonical-photo-prompt">Промпт</label><textarea id="canonical-photo-prompt" className="border rounded-lg p-2 min-h-32" value={prompt} maxLength={20000} onChange={event=>setPrompt(event.target.value)} disabled={busy||!ready}/><button className="rounded-lg border p-3" disabled={busy||!ready||!prompt.trim()} onClick={quote}>Рассчитать стоимость</button></>}
+    <h2 className="text-lg font-semibold">{catalogMode&&!choice?"Модели пилота":"Создать фото · Nano Banana 2"}</h2>
+    {catalogMode&&!choice?<><p>{catalogReady?"Модели пилота сейчас недоступны.":"Проверяем общий каталог…"}</p><button className="rounded-lg border p-2" disabled={busy} onClick={()=>void run(loadCatalog)}>Обновить модели</button></>:<p className="text-sm">Пилот общего аккаунта: 1K · 1:1 · 1 фото, только текст. Кредиты списывает центральный сервис после явного запуска.</p>}
+    {!activeState(current)&&(!catalogMode||choice)&&<><label htmlFor="canonical-photo-prompt">Промпт</label><textarea id="canonical-photo-prompt" className="border rounded-lg p-2 min-h-32" value={prompt} onChange={event=>setPrompt(event.target.value)} disabled={busy||!ready}/><button className="rounded-lg border p-3" disabled={busy||!ready||!prompt.trim()} onClick={quote}>Рассчитать стоимость</button></>}
     {current&&<article className="rounded-lg border p-3 grid gap-2" role="status">
       <h3 className="font-semibold">{labels[current.status]}</h3>
       {current.status==="quoted"&&<><p>Стоимость: {current.credits} кредитов</p><button className="rounded-lg border p-3" disabled={busy} onClick={()=>action("admit")}>Запустить фото</button><button className="rounded-lg border p-2" disabled={busy} onClick={()=>action("cancel")}>Отменить черновик</button></>}
