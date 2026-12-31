@@ -13,7 +13,7 @@ export function NativeBalanceSheet({open,user,api,launchSelection,onOpenChange,o
   const actor=user.id;
   const [plans,setPlans]=useState<PaymentQuote[]>([]),[invoice,setInvoice]=useState<PaymentInvoice|null>(null);
   const [quote,setQuote]=useState<PaymentQuote|null>(null),[email,setEmail]=useState(""),[error,setError]=useState(""),[busy,setBusy]=useState(false),[ready,setReady]=useState(false);
-  const alive=useRef(false),lock=useRef(false),controller=useRef<AbortController|null>(null),paid=useRef("");
+  const alive=useRef(false),initialized=useRef(false),lock=useRef(false),controller=useRef<AbortController|null>(null),paid=useRef("");
   const auth=useRef("");const invoiceRef=useRef<PaymentInvoice|null>(null),autoCheckout=useRef(""),resumeCheckout=useRef("");
   const safe=()=>alive.current&&readStudioActor()===actor&&!!auth.current&&readMaxInitData()===auth.current;
   const adopt=(value:PaymentInvoice)=>{
@@ -64,11 +64,11 @@ export function NativeBalanceSheet({open,user,api,launchSelection,onOpenChange,o
   };
   useEffect(()=>{
     if(!open)return;
-    alive.current=true;auth.current=readMaxInitData();setReady(false);setError("");setQuote(null);setEmail("");setBusy(false);
+    alive.current=true;initialized.current=false;auth.current=readMaxInitData();setReady(false);setError("");setQuote(null);setEmail("");setBusy(false);
     // Only an explicit native continue-payment launch can resume an existing
     // checkout automatically. A regular balance sheet never auto-opens it.
     resumeCheckout.current=launchSelection?.startsWith("checkout_")&&new URLSearchParams(auth.current).get("start_param")===launchSelection?launchSelection.slice(9):"";
-    void operation(async signal=>{
+    const initialize=async(signal:AbortSignal)=>{
       const list=await request<unknown>("/plans","GET",undefined,signal);
       if(!Array.isArray(list))throw Error("Пакеты недоступны.");
       const available=list.map(readQuote);setPlans(available);await refresh(signal);
@@ -82,9 +82,10 @@ export function NativeBalanceSheet({open,user,api,launchSelection,onOpenChange,o
           if(fresh.quote!==selected.quote)setError("Условия изменились. Проверьте обновлённую цену.");
         }else setError("Выбранный пакет недоступен. Выберите другой.");
       }
-      setReady(true);
-    });
-    const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void operation(refresh,true);},5000);
+      initialized.current=true;setReady(true);
+    };
+    void operation(initialize);
+    const timer=window.setInterval(()=>{if(document.visibilityState==="visible")void operation(initialized.current?refresh:initialize,true);},5000);
     return()=>{alive.current=false;autoCheckout.current="";resumeCheckout.current="";controller.current?.abort();controller.current=null;lock.current=false;window.clearInterval(timer);};
   },[open,actor,api,launchSelection]);
   const selectPlan=(p:PaymentQuote)=>void operation(async signal=>{
@@ -110,7 +111,7 @@ export function NativeBalanceSheet({open,user,api,launchSelection,onOpenChange,o
   return <Sheet balanceSheet title="Баланс" description={exactMoney(Math.round(user.credits*100))+" 💋"} open={open} onOpenChange={onOpenChange}>
     <div className="grid gap-3">
       {!!user.credit_debt_minor&&<p role="status">Долг после возврата: {exactMoney(user.credit_debt_minor)} 💋. Новые начисления сначала погасят его.</p>}
-      {invoice&&<section className="rounded-xl border p-3 grid gap-2" role="status"><h3 className="font-semibold">{labels[invoice.status]}</h3><p>{exactMoney(invoice.credits_minor)} 💋 · {exactMoney(invoice.price_rub_minor)} ₽</p><p className="text-xs break-all">Счёт: {invoice.id}</p>
+      {invoice&&<section className="rounded-xl border p-3 grid gap-2" role="status"><h3 className="font-semibold">{labels[invoice.status]}</h3><p>{exactMoney(invoice.credits_minor)} 💋 · {exactMoney(invoice.price_rub_minor)} ₽</p>
       {!!invoice.refunded_minor&&<p>Возвращено: {exactMoney(invoice.refunded_minor)} ₽</p>}
       {invoice.refund_review&&<p className="text-xs">Возврат требует сверки.</p>}
       {link&&<Button disabled={busy} onClick={()=>{if(safe()&&invoiceRef.current){const verified=checkoutLink(invoiceRef.current);if(verified)openExternalUrl(verified);}}}>Перейти к оплате</Button>}

@@ -586,7 +586,7 @@ class BotFlow:
             labels={'pending_create':'Счёт в очереди','creating':'Создаём счёт','awaiting_payment':'Ожидает оплаты',
                 'unknown_create':'Создание проверяется. Не оплачивайте повторно.','unknown_payment':'Оплата проверяется. Не оплачивайте повторно.',
                 'paid':'Оплата подтверждена','refunded':'Платёж полностью возвращён','failed':'Оплата не прошла','cancelled':'Счёт отменён','expired':'Неотправленный счёт просрочен'}
-            text=labels.get(invoice['status'],'Статус проверяется')+'\n'+self._pay_amount(invoice)+'\nСчёт: '+invoice['id']
+            text=labels.get(invoice['status'],'Статус проверяется')+'\n'+self._pay_amount(invoice)
             if invoice.get('refunded_minor'):
                 text+=f'\nВозвращено: {invoice["refunded_minor"]//100}.{invoice["refunded_minor"]%100:02d} ₽'
             if invoice.get('refund_review'):text+='\nВозврат требует сверки.'
