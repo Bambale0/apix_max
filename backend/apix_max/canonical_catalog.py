@@ -146,6 +146,17 @@ EXTRA_PHOTO_REVIEWED=(
     LocalVariant("seedream/5-pro-text-to-image","seedream-5.0-pro","canonical-seedream5-text-basic-1to1-v1","seedream/5-pro-text-to-image","canonical-only:tg-eea2ff77:seedream5-text",TextSettings("basic","1:1",1),5000,True),
 )
 
+# Exact TG #482 direct 2K/2048x2048 medium wire and charge-proof
+# contracts. Legacy GPT2 1K and Sunburst 4K routes deliberately do not
+# support this variant; a canonical-only marker cannot select them.
+GPT_PHOTO_REVIEWED=(
+    LocalVariant("gpt-image-2-text-to-image","gpt-image-2","canonical-gpt2-text-2k-1to1-v1","gpt-image-2-text-to-image","canonical-only:tg-7d5a02cb:gpt2-text",TextSettings("2K","1:1",1),4000,True),
+    LocalVariant("gpt-image-2.5-sunburst","gpt-image-2.5-sunburst","canonical-gpt25-sunburst-text-2k-1to1-v1","gpt-image-2.5-sunburst","canonical-only:tg-7d5a02cb:gpt25-sunburst",TextSettings("2K","1:1",1),4000,True),
+)
+
+def gpt_photos_enabled(env=os.environ):
+    return env.get("APIX_MAX_CANONICAL_GPT_PHOTO_PILOT_ENABLED")=="1"
+
 def extra_photos_enabled(env=os.environ):
     return env.get("APIX_MAX_CANONICAL_EXTRA_PHOTO_PILOT_ENABLED")=="1"
 
@@ -174,6 +185,17 @@ def locally_verified(local):
             and settings.duration in route.video_durations and settings.resolution in route.video_resolutions
             and settings.aspect_ratio in route.video_ratios and settings.count==1 and settings.generate_audio is False
             and "text" in spec.modes and settings.count in spec.counts and (local==SEEDANCE_REVIEWED[0] or local.max_prompt_chars<=spec.max_prompt)
+            and (local.local_key,local.local_route_version) not in NeironychOnly().routes)
+    if local in GPT_PHOTO_REVIEWED:
+        if local.provider_model not in public_model_ids():return False
+        row=next((x for x in load_candidates() if x["key"]==local.local_key),None)
+        if row is None:return False
+        spec=row["generation"];legacy=NeironychOnly().routes.get((local.local_key,row["version"]))
+        expected_matrix={"1K":{"1:1":"1024x1024"}} if local==GPT_PHOTO_REVIEWED[0] else {"4K":{"16:9":"3840x2160"}}
+        return (row["upstream_model"]==local.provider_model and row["kind"]=="image" and row["endpoint"]=="image"
+            and spec["verified"] is True and spec["modes"]==["text"] and spec["counts"]==[1] and spec["max_prompt"]>=local.max_prompt_chars
+            and legacy is not None and legacy.upstream_model==local.provider_model and tuple(legacy.allowed_modes)==("text",)
+            and legacy.image_size_matrix==expected_matrix and "2K" not in legacy.image_size_matrix
             and (local.local_key,local.local_route_version) not in NeironychOnly().routes)
     if local.canonical_only:
         if local not in (EXPANDED[-1],*EXTRA_PHOTO_REVIEWED) or local.provider_model not in public_model_ids():return False
@@ -278,13 +300,13 @@ def enabled(env=os.environ):
 
 class CanonicalCatalogClient:
     """Server-only signed GET and pure verified intersection. Default closed."""
-    def __init__(self,client:CanonicalClient,owner_max_id:int,*,allow=False,expand=False,video=False,seedance=False,extra_photos=False):
+    def __init__(self,client:CanonicalClient,owner_max_id:int,*,allow=False,expand=False,video=False,seedance=False,extra_photos=False,gpt_photos=False):
         if type(owner_max_id) is not int or not 1<=owner_max_id<2**63:raise ValueError("Explicit catalog owner required")
-        self.client=client;self.owner=owner_max_id;self.allow=allow;self.expand=expand;self.video=video;self.seedance=seedance;self.extra_photos=extra_photos
+        self.client=client;self.owner=owner_max_id;self.allow=allow;self.expand=expand;self.video=video;self.seedance=seedance;self.extra_photos=extra_photos;self.gpt_photos=gpt_photos
     @property
     def any_video(self):return self.video or self.seedance
     @property
-    def any_photo_expansion(self):return self.expand or self.extra_photos
+    def any_photo_expansion(self):return self.expand or self.extra_photos or self.gpt_photos
     @property
     def any_long(self):return self.any_video or self.extra_photos
     @classmethod
@@ -292,8 +314,8 @@ class CanonicalCatalogClient:
         owner=env.get("APIX_MAX_CANONICAL_NB2_OWNER_MAX_ID","")
         if not re.fullmatch(r"[1-9][0-9]{0,18}",owner):raise ValueError("Explicit catalog owner required")
         if env.get("APIX_MAX_CANONICAL_READ_ENABLED")!="1" or env.get("APIX_MAX_CANONICAL_NB2_PILOT_ENABLED")!="1":raise ValueError("Catalog requires canonical owner pilot")
-        return cls(client,int(owner),allow=enabled(env),expand=expanded(env),video=video_enabled(env),seedance=seedance_enabled(env),extra_photos=extra_photos_enabled(env))
+        return cls(client,int(owner),allow=enabled(env),expand=expanded(env),video=video_enabled(env),seedance=seedance_enabled(env),extra_photos=extra_photos_enabled(env),gpt_photos=gpt_photos_enabled(env))
     def read(self,actor):
         if not self.allow or type(actor) is not int or actor!=self.owner:raise CatalogError(403)
         if self.client.me(actor).get("linked") is not True:raise CatalogError(403)
-        return intersect(self.client._call(actor,"GET","/catalog"),REVIEWED+(EXPANDED if self.expand else ())+(VIDEO_REVIEWED if self.video else ())+(SEEDANCE_REVIEWED if self.seedance else ())+(EXTRA_PHOTO_REVIEWED if self.extra_photos else ()))
+        return intersect(self.client._call(actor,"GET","/catalog"),REVIEWED+(EXPANDED if self.expand else ())+(VIDEO_REVIEWED if self.video else ())+(SEEDANCE_REVIEWED if self.seedance else ())+(EXTRA_PHOTO_REVIEWED if self.extra_photos else ())+(GPT_PHOTO_REVIEWED if self.gpt_photos else ()))

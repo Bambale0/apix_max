@@ -68,13 +68,14 @@ class PaymentAdmitBody(BaseModel):
 def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,payment_client=None,payment_owner=None,photo_ingress_transport=None):
     app=FastAPI(title="APIX MAX canonical read",docs_url=None,redoc_url=None,openapi_url=None)
     from .canonical_pilot import CanonicalPilot
-    from .canonical_pilot_client import PilotError,valid_uuid
-    from .canonical_catalog import CanonicalCatalogClient,enabled as catalog_enabled,expanded as catalog_expanded,video_enabled as catalog_video,seedance_enabled as catalog_seedance,extra_photos_enabled as catalog_extra_photos
+    from .canonical_pilot_client import PilotError,valid_uuid,GPT_MODELS,gpt_image_limit
+    from .canonical_catalog import CanonicalCatalogClient,enabled as catalog_enabled,expanded as catalog_expanded,video_enabled as catalog_video,seedance_enabled as catalog_seedance,extra_photos_enabled as catalog_extra_photos,gpt_photos_enabled as catalog_gpt_photos
     catalog=None
-    if (catalog_expanded() or catalog_video() or catalog_seedance() or catalog_extra_photos()) and not catalog_enabled():raise ValueError("Canonical photo expansion requires catalog")
+    if (catalog_expanded() or catalog_video() or catalog_seedance() or catalog_extra_photos() or catalog_gpt_photos()) and not catalog_enabled():raise ValueError("Canonical photo expansion requires catalog")
+    if catalog_gpt_photos():gpt_image_limit()
     if catalog_enabled():
         if pilot_owner is None:raise ValueError("Canonical catalog requires owner pilot")
-        catalog=CanonicalCatalogClient(client,pilot_owner,allow=True,expand=catalog_expanded(),video=catalog_video(),seedance=catalog_seedance(),extra_photos=catalog_extra_photos())
+        catalog=CanonicalCatalogClient(client,pilot_owner,allow=True,expand=catalog_expanded(),video=catalog_video(),seedance=catalog_seedance(),extra_photos=catalog_extra_photos(),gpt_photos=catalog_gpt_photos())
     pilot=CanonicalPilot(store,client,pilot_owner,catalog=catalog,repeat_enabled=os.environ.get("APIX_MAX_CANONICAL_REPEAT_ENABLED")=="1") if pilot_owner is not None else None
     from .canonical_video_draft import VideoDrafts
     video_drafts=VideoDrafts(pilot) if pilot is not None else None
@@ -367,11 +368,11 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             if state=="pending_max":rows.append([button("Подтвердить привязку","confirm:"+ident)])
             rows.append([button("Отменить привязку","cancel:"+ident)])
         return body(text,rows,pairing=bool(code),private_works=state=="linked")
-    photo_names={"nano-banana-2":"Nano Banana 2","nano-banana-2.1":"Nano Banana 2.1","nano-banana-3":"Nano Banana 3","nano-banana-pro":"Nano Banana Pro","muse-image-2":"Muse Image 2","seedream/5-pro-text-to-image":"Seedream 5 Pro"}
+    photo_names={"nano-banana-2":"Nano Banana 2","nano-banana-2.1":"Nano Banana 2.1","nano-banana-3":"Nano Banana 3","nano-banana-pro":"Nano Banana Pro","muse-image-2":"Muse Image 2","seedream/5-pro-text-to-image":"Seedream 5 Pro","gpt-image-2-text-to-image":"GPT Image 2","gpt-image-2.5-sunburst":"GPT Image 2.5 Sunburst"}
     video_names={"happywan":"HappyWan","bytedance/seedance-2-5":"Seedance 2.5"}
     def photo_body(v):
         state=v["status"];ident=v["id"];video=v.get("kind")=="video"
-        msgs={"quoted":photo_names.get(v["model"],"Фото")+" · 1K · 1:1 · 1 фото. Кредиты по расчёту: "+v["credits"]+".",
+        msgs={"quoted":photo_names.get(v["model"],"Фото")+" · "+("2K" if v["model"] in GPT_MODELS else "1K")+" · 1:1 · 1 фото. Кредиты по расчёту: "+v["credits"]+".",
               "admitting":"Запуск проверяется. Не отправляйте запрос повторно.","unknown":"Статус запуска уточняется. Повторный запуск заблокирован.",
               "processing":"Фото готовится. Статус можно проверить.","done":"Фото готово. Результат доступен в приложении.",
               "failed":"Генерация не выполнена. Статус и баланс сверяются в общем аккаунте.",
@@ -512,7 +513,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             video_drafts.clear(user)
             snapshot,v=pilot.catalog_variant(actor,model)
             pilot.draft(user,True,model_key=model,variant_id=v.id,catalog_revision=snapshot.revision)
-            return body(photo_names[model]+" · 1K · 1:1 · 1 фото. Пришлите текстовый промпт одним сообщением (до "+str(v.max_prompt_chars)+" символов). Сначала покажем цену.",photo=True)
+            return body(photo_names[model]+" · "+("2K" if model in GPT_MODELS else "1K")+" · 1:1 · 1 фото. Пришлите текстовый промпт одним сообщением (до "+str(v.max_prompt_chars)+" символов). Сначала покажем цену.",photo=True)
         if cmd.name=="/cancel":
             video_drafts.clear(user)
             pilot.draft(user,False)

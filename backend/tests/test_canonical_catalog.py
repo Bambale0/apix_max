@@ -205,3 +205,27 @@ def test_extra_photo_exact_muse_and_seedream_basic_mapping():
         with pytest.raises(CatalogError):snapshot.prepare(local.canonical_model,v.id,snapshot.revision,prompt+"😀")
     value["items"][-1]["variants"][0]["settings"]["quality"]="1K"
     assert {v.local.canonical_model for v in intersect(registry(value["items"]),REVIEWED+EXTRA_PHOTO_REVIEWED).variants}=={"nano-banana-2","muse-image-2"}
+
+
+def gpt_registry():
+    from apix_max.canonical_catalog import GPT_PHOTO_REVIEWED
+    rows=[model()]
+    for spec in GPT_PHOTO_REVIEWED:
+        row=model();row.update(model_key=spec.canonical_model,provider_model=spec.provider_model,contract_revision=spec.contract_revision)
+        row["variants"][0]["settings"]=spec.settings.wire();rows.append(row)
+    return registry(rows)
+
+def test_gpt_2k_exact_canonical_only_legacy_shapes_unchanged():
+    from apix_max.canonical_catalog import GPT_PHOTO_REVIEWED
+    from apix_max.model_policy import NeironychOnly
+    value=gpt_registry();assert len(intersect(value).variants)==1
+    snapshot=intersect(value,REVIEWED+GPT_PHOTO_REVIEWED);assert len(snapshot.variants)==3
+    for local in GPT_PHOTO_REVIEWED:
+        assert locally_verified(local) and local.canonical_only
+        assert (local.local_key,local.local_route_version) not in NeironychOnly().routes
+        v=next(x for x in snapshot.variants if x.local==local)
+        assert v.max_prompt_chars==4000 and v.max_prompt_bytes==16000
+        assert snapshot.prepare(local.canonical_model,v.id,snapshot.revision,"😀"*4000).exact_quote_body()=={"model":local.canonical_model,"prompt":"😀"*4000,"quality":"2K","aspect_ratio":"1:1","count":1}
+    value["items"][1]["variants"][0]["settings"]["quality"]="1K"
+    value["items"][2]["variants"][0]["settings"]={"quality":"4K","aspect_ratio":"16:9","count":1}
+    assert [v.local.canonical_model for v in intersect(registry(value["items"]),REVIEWED+GPT_PHOTO_REVIEWED).variants]==["nano-banana-2"]
