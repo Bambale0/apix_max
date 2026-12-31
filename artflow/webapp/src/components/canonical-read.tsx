@@ -8,7 +8,8 @@ import {readMaxInitData} from "@/lib/max";
 import {CanonicalLike,CanonicalPublication,type Work,type WorksPage} from "./canonical-feed-actions";
 import {CanonicalTrends} from "./canonical-trends";
 
-type Account={linked:boolean;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean;payment_pilot_enabled?:boolean;catalog_read_enabled?:boolean;repeat_pilot_enabled?:boolean;photo_refs_enabled?:boolean};
+type Account={linked:boolean;account_id?:string;registration_pilot_enabled?:boolean;registration_mode?:"none"|"telegram_linked"|"max_only"|null;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean;payment_pilot_enabled?:boolean;catalog_read_enabled?:boolean;repeat_pilot_enabled?:boolean;photo_refs_enabled?:boolean};
+type Registration={challenge_id:string;state:"pending"|"confirmed"|"expired"|"cancelled";expires_at:string;account_id?:string};
 type Challenge={challenge_id:string;state:"pending_tg"|"pending_max"|"linked"|"expired"|"cancelled";expires_at:string;code?:string};
 type Item={id:string;kind:"image"|"video";model:string;likes:number;shares:number;repeat_count:number;can_repeat:false;media:{handle:string;type:"image"|"video"}[]};
 type Page={items:Item[];next_cursor:string|null};
@@ -37,6 +38,7 @@ function PublicMedia({media,privateMedia=false,trendMedia=false}:{media:Item["me
 export function CanonicalRead({api}:{api:MiniAppApi}){
   const [repeatIntent,setRepeatIntent]=useState<CanonicalPhotoIntent|null>(null);
   const [account,setAccount]=useState<Account|null>(null),[challenge,setChallenge]=useState<Challenge|null>(null);
+  const [registration,setRegistration]=useState<Registration|null>(null);
   const [items,setItems]=useState<Item[]>([]),[cursor,setCursor]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[expired,setExpired]=useState(false);
   const [works,setWorks]=useState<Work[]>([]),[worksCursor,setWorksCursor]=useState<string|null>(null),[showWorks,setShowWorks]=useState(false),[refreshKey,setRefreshKey]=useState(0);
   const auth=useRef(readMaxInitData()),mounted=useRef(false),lock=useRef(false),abort=useRef<AbortController|null>(null);
@@ -47,7 +49,7 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
     try{await fn(c.signal);}catch{if(safe()&&!c.signal.aborted)setError("Общий сервис временно недоступен. Повторите вручную.");}
     finally{if(abort.current===c){abort.current=null;lock.current=false;if(safe())setBusy(false);}}
   };
-  const request=<T,>(path:string,signal:AbortSignal,post=false)=>api.request<T>("/canonical"+path,{method:post?"POST":"GET",cache:"no-store",redirect:"error",...(post?{body:"{}"}:{})},signal);
+  const request=<T,>(path:string,signal:AbortSignal,post=false,body="{}")=>api.request<T>("/canonical"+path,{method:post?"POST":"GET",cache:"no-store",redirect:"error",...(post?{body}:{})},signal);
   const loadAccount=async(signal:AbortSignal)=>{const a=await request<Account>("/me",signal);if(safe()&&!signal.aborted){setAccount(a);if(!a.linked||!a.works_read_enabled){setWorks([]);setWorksCursor(null);setShowWorks(false);}}};
   const loadFeed=async(signal:AbortSignal,next?:string)=>{
     const data=await request<Page>("/feed?limit=20"+(next?"&cursor="+encodeURIComponent(next):""),signal);
@@ -70,7 +72,7 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
   };
   useEffect(()=>{
     mounted.current=true;auth.current=readMaxInitData();setExpired(false);refresh();
-    const timer=window.setInterval(()=>{if(!safe()){abort.current?.abort();setAccount(null);setChallenge(null);setItems([]);setCursor(null);setWorks([]);setWorksCursor(null);setShowWorks(false);setRepeatIntent(null);setExpired(true);}},1000);
+    const timer=window.setInterval(()=>{if(!safe()){abort.current?.abort();setAccount(null);setChallenge(null);setRegistration(null);setItems([]);setCursor(null);setWorks([]);setWorksCursor(null);setShowWorks(false);setRepeatIntent(null);setExpired(true);}},1000);
     return()=>{window.clearInterval(timer);mounted.current=false;abort.current?.abort();abort.current=null;lock.current=false;};
   },[api]);
   const link=(action:"create"|"status"|"confirm"|"cancel")=>void run(async signal=>{
@@ -80,16 +82,38 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
     setChallenge(data);
     if(data.state==="linked")await loadAccount(signal);
   });
+  const register=(action:"create"|"status"|"confirm"|"cancel")=>void run(async signal=>{
+    const path="/accounts/registration/challenges"+(action==="create"?"":"/"+encodeURIComponent(registration!.challenge_id)+(action==="status"?"":"/"+action));
+    const result=await request<Registration>(path,signal,action!=="status",action==="confirm"?'{"confirm":true}':"{}");
+    if(!safe()||signal.aborted)return;
+    if(result.state==="confirmed"){
+      const a=await request<Account>("/me",signal);
+      if(!safe()||signal.aborted)return;
+      if(!a.linked||a.account_id!==result.account_id||a.registration_mode!=="max_only")throw Error("Unverified account");
+      setAccount(a);
+    }
+    setRegistration(result);
+  });
   if(expired)return <main className="p-4">MAX-сессия изменилась. Откройте приложение заново из бота.</main>;
+  const registrationPending=registration?.state==="pending";
   const pending=challenge?.state==="pending_tg"||challenge?.state==="pending_max";
   return <main className="mx-auto max-w-3xl grid gap-4 p-4 pb-12">
     <h1 className="text-2xl font-bold">APIX · общий аккаунт</h1>
     <p className="text-sm">{account?.feed_write_enabled?"Общая лента: реакции доступны для связанного тестового аккаунта.":"Режим просмотра."} {account?.payment_pilot_enabled?"Пополнение доступно в тестовом контуре.":"Покупки пока недоступны."} {account?.repeat_pilot_enabled?"Доступен повтор подходящих работ.":"Повторы закрыты."} Админка пока недоступна. {account?.photo_pilot_enabled?(account.catalog_read_enabled?"Доступность моделей проверяется в общем каталоге.":"Открыт пилот фото Nano Banana 2."):"Генерации закрыты."} Старые MAX работы и баланс не перенесены.</p>
     <section className="rounded-xl border p-4 grid gap-2">
       <h2 className="font-semibold">Общий баланс</h2>
-      {account?account.linked?<><p>{account.credits} кредитов</p><p>Реферальный баланс: {account.referral_balance_rub} ₽</p></>:<p>Аккаунт Telegram не связан.</p>:<p>Баланс пока недоступен.</p>}
+      {account?account.linked?<><p>{account.credits} кредитов</p><p>Реферальный баланс: {account.referral_balance_rub} ₽</p></>:<p>{account.registration_pilot_enabled?"Аккаунт APIX не подключён.":"Аккаунт Telegram не связан."}</p>:<p>Баланс пока недоступен.</p>}
       {account&&<p className="text-xs">Старый баланс MAX (отдельно, не перенесён): {legacy(account.legacy_max_credits_minor)} кредитов. Только просмотр.{account.legacy_max_debt_minor>0?" Есть локальный долг: "+legacy(account.legacy_max_debt_minor)+".":""}</p>}
-      {!account?.linked&&!pending&&<button className="rounded-lg border p-3" disabled={busy} onClick={()=>link("create")}>Связать аккаунт</button>}
+      {account?.registration_pilot_enabled&&account.registration_mode==="max_only"&&<p>Аккаунт APIX подключён.</p>}
+      {account?.registration_pilot_enabled&&account.registration_mode===null&&<p role="status">Тип аккаунта пока не подтверждён. Обновите данные.</p>}
+      {!account?.linked&&!pending&&!registrationPending&&(!account?.registration_pilot_enabled||account.registration_mode==="none")&&<button className="rounded-lg border p-3" disabled={busy} onClick={()=>link("create")}>{account?.registration_pilot_enabled?"Связать Telegram":"Связать аккаунт"}</button>}
+      {account?.registration_pilot_enabled&&account.registration_mode==="none"&&!pending&&!registrationPending&&<button className="rounded-lg border p-3" disabled={busy} onClick={()=>register("create")}>Создать аккаунт APIX</button>}
+      {account?.registration_pilot_enabled&&registration&&<section className="grid gap-2" aria-label="Создание аккаунта APIX">
+       {registrationPending?<><p>Создать отдельный аккаунт APIX с нулевым балансом? Старый MAX баланс и Telegram аккаунт не переносятся. Если у вас есть APIX в Telegram, отмените запрос и выберите привязку.</p>
+        <button className="rounded-lg border p-2" disabled={busy} onClick={()=>register("confirm")}>Подтвердить создание</button>
+        <button className="rounded-lg border p-2" disabled={busy} onClick={()=>register("status")}>Проверить статус создания</button>
+        <button className="rounded-lg border p-2" disabled={busy} onClick={()=>register("cancel")}>Отменить создание</button></>:<p role="status">{registration.state==="confirmed"?"Создание подтверждено.":registration.state==="expired"?"Срок запроса истёк.":"Создание отменено."}</p>}
+      </section>}
       {challenge&&<section className="grid gap-2" aria-label="Привязка аккаунта">
        <p role="status">{labels[challenge.state]}</p>
        {challenge.code&&<p>В личном чате с ботом APIX Telegram отправьте <code>/link {challenge.code}</code>. Не передавайте код другим людям.</p>}
