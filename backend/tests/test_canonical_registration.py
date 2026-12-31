@@ -14,19 +14,21 @@ from test_canonical_read import KEY,ORIGIN,CHALLENGE,ACCOUNT
 PATH='/api/v1/canonical/accounts/registration/challenges'
 PAY='/api/v1/canonical/payments'
 
-@pytest.mark.parametrize('enabled',[False,True])
-def test_registration_pilot_explicit_confirmation_and_payment_fence(tmp_path,monkeypatch,enabled):
+@pytest.mark.parametrize('enabled,mode_only',[(False,False),(True,False),(False,True)])
+def test_registration_pilot_explicit_confirmation_and_payment_fence(tmp_path,monkeypatch,enabled,mode_only):
     monkeypatch.setenv('APIX_MAX_CANONICAL_REGISTRATION_ENABLED','1' if enabled else '0')
     monkeypatch.setenv('APIX_MAX_CANONICAL_REGISTRATION_OWNER_MAX_ID','123')
+    monkeypatch.setenv('APIX_MAX_CANONICAL_ACCOUNT_MODE_ENABLED','1' if mode_only else '0')
+    monkeypatch.setenv('APIX_MAX_CANONICAL_ACCOUNT_MODE_OWNER_MAX_ID','123')
     store=Store('sqlite:///'+str(tmp_path/'registration.db'));store.initialize_local_schema()
-    mode='none';state='pending';calls=[]
+    mode='max_only' if mode_only else 'none';state='pending';calls=[];mode_down=False
     def remote(req):
         nonlocal mode,state
         actor=int(req.headers['x-apix-actor']);path=req.url.path
         assert req.headers['x-apix-signature']==signature(KEY,req.method,req.url.raw_path.decode(),'key-test',actor,int(req.headers['x-apix-timestamp']),req.headers['x-apix-nonce'],req.content)
         assert req.headers.get('x-max-init-data') is None
         calls.append((req.method,path))
-        if path.endswith('/account'):return httpx.Response(200,json={'mode':mode,'payment_eligible':mode=='telegram_linked'})
+        if path.endswith('/account'):return httpx.Response(503) if mode_down else httpx.Response(200,json={'mode':mode,'payment_eligible':mode=='telegram_linked'})
         if path.endswith('/me'):return httpx.Response(200,json={'linked':True,'account_id':ACCOUNT,'credits':'0.0','referral_balance_rub':'0.0'} if mode!='none' else {'linked':False})
         if path.endswith('/plans'):return httpx.Response(200,json={'items':[]})
         if path.endswith('/confirm'):
@@ -40,6 +42,27 @@ def test_registration_pilot_explicit_confirmation_and_payment_fence(tmp_path,mon
     settings=Settings(str(store.engine.url),TOKEN,'test_max_bot',SECRET)
     with TestClient(create_app(settings,store,canonical_client=client,canonical_payment_client=payment,canonical_payment_owner=123)) as web:
         view=web.get('/api/v1/canonical/me',headers=auth()).json()
+        if mode_only:
+            assert view['registration_pilot_enabled'] is False and view['account_mode_read_enabled'] is True
+            assert view['registration_mode']=='max_only' and view['credits']=='0.0' and not view['payment_pilot_enabled']
+            assert web.post(PATH,headers=auth()).status_code==404
+            assert web.post(PATH+'/'+CHALLENGE+'/confirm',headers=auth(),json={'confirm':True}).status_code==404
+            assert web.get('/api/v1/canonical/accounts/registration/account',headers=auth()).json()=={'mode':'max_only','payment_eligible':False}
+            assert web.get('/api/v1/canonical/accounts/registration/account',headers=auth(124)).status_code==404
+            assert web.get(PAY+'/plans',headers=auth()).status_code==403
+            assert web.post(PAY+'/quote',headers=auth(),json={'plan_key':'small'}).status_code==403
+            assert not any('/payments/' in p for _,p in calls)
+            mode_down=True
+            assert web.get('/api/v1/canonical/me',headers=auth()).json()['registration_mode'] is None
+            assert web.get(PAY+'/plans',headers=auth()).status_code==403
+            assert web.post(PAY+'/quote',headers=auth(),json={'plan_key':'small'}).status_code==403
+            assert not any('/payments/' in p for _,p in calls)
+            mode_down=False;mode='telegram_linked'
+            assert web.get('/api/v1/canonical/me',headers=auth()).json()['payment_pilot_enabled']
+            assert web.get(PAY+'/plans',headers=auth()).status_code==200
+            with store.transaction() as s:
+                for cls in (WalletEntry,PaymentInvoice,GenerationJob,CanonicalPaymentIntent):assert s.scalar(select(func.count(cls.id)))==0
+            return
         if not enabled:
             assert 'registration_pilot_enabled' not in view
             assert web.post(PATH,headers=auth()).status_code==404
