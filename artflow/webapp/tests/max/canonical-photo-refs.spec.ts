@@ -43,3 +43,36 @@ test("explicit prior owned source transfers, holds until manual resume, previews
   await expect(page.getByAltText("Перенесённый фото-референс")).toHaveCount(0);
   expect(paths.filter(p=>/generations|payment|repeat/.test(p))).toEqual([]);
 });
+
+test("owner ingress sends explicit multipart then lists original without generation",async({page})=>{
+  const id="00000000-0000-4000-8000-000000000001";
+  const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9j0AAAAASUVORK5CYII=","base64");
+  let uploads=0;
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  const base="/api/v1/canonical/photo-refs";
+  await page.route("**/api/**",async route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot",canonical_read:true}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(req.headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/canonical/me")return route.fulfill({json:{linked:true,credits:"3",referral_balance_rub:"0",legacy_max_credits_minor:0,legacy_max_debt_minor:0,photo_refs_enabled:true,photo_ingress_enabled:true}});
+    if(path==="/api/v1/canonical/feed")return route.fulfill({json:{items:[],next_cursor:null}});
+    if(path===base+"/upload"){
+      expect(req.headers()["content-type"]).toMatch(/^multipart\/form-data; boundary=/);
+      const body=req.postDataBuffer();expect(body?.includes(png)).toBe(true);
+      expect(body?.toString("utf8")).toContain('name="file"; filename="ref.png"');
+      uploads++;return route.fulfill({status:201,json:{source_id:id}});
+    }
+    if(path===base+"/sources")return route.fulfill({json:{items:uploads?[{id,filename:"ref.png",mime:"image/png",size_bytes:png.length}]:[]}});
+    if(path===base)return route.fulfill({json:{items:[]}});
+    throw Error("Unexpected route "+path);
+  });
+  await page.goto("/app/");
+  await expect(page.getByLabel("Загрузить фото")).toBeVisible({timeout:15000});
+  expect(uploads).toBe(0);
+  await page.getByLabel("Загрузить фото").setInputFiles({name:"ref.png",mimeType:"image/png",buffer:png});
+  await expect(page.getByRole("button",{name:"Выбрать ref.png · 1 КБ"})).toBeVisible();
+  expect(uploads).toBe(1);
+  await expect(page.getByText("Генерация с референсами пока недоступна.",{exact:false})).toBeVisible();
+});

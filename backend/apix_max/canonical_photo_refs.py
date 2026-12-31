@@ -3,10 +3,10 @@ import os
 import hashlib
 from datetime import datetime,timezone,timedelta
 from uuid import uuid4
-from sqlalchemy import select,update
+from sqlalchemy import select,update,exists
 from sqlalchemy.orm import load_only
 from sqlalchemy.exc import IntegrityError
-from .db import User,MediaObject,CanonicalPhotoReferenceTransfer as Transfer
+from .db import User,MediaObject,CanonicalPhotoReferenceTransfer as Transfer,CanonicalPhotoIngress as Ingress
 from .canonical_client import CanonicalError
 from .canonical_photo_media_client import CanonicalPhotoMediaClient,PhotoMediaError,manifest,uuid,IMAGE_MIME
 from .media import MediaStore,MAX_MEDIA_BYTES,MediaError,MediaMissing,MediaTemporaryUnavailable
@@ -46,18 +46,19 @@ class CanonicalPhotoRefs:
         if self._who(user,actor)!=account:raise PhotoMediaError(409,"account_changed")
 
     @staticmethod
-    def _source_query(user):
+    def _source_query(user,account):
         return select(MediaObject).options(load_only(MediaObject.id,MediaObject.user_id,MediaObject.purpose,MediaObject.kind,MediaObject.filename,MediaObject.content_type,MediaObject.size_bytes,MediaObject.sha256,MediaObject.duration_us,MediaObject.created_at)).where(
             MediaObject.user_id==user,MediaObject.purpose=="reference",MediaObject.size_bytes>0,MediaObject.size_bytes<=MAX_MEDIA_BYTES,
-            (MediaObject.kind=="image")|(MediaObject.content_type=="application/octet-stream"))
+            (MediaObject.kind=="image")|(MediaObject.content_type=="application/octet-stream"),
+            ~exists(select(Ingress.source_id).where(Ingress.source_id==MediaObject.id,Ingress.account_id!=account)))
 
     @staticmethod
     def _source_ok(row):
         return row is not None and (IMAGE_MIME.fullmatch(row.content_type) or row.content_type=="application/octet-stream")
 
-    def _source(self,s,user,source_id):
+    def _source(self,s,user,account,source_id):
         uuid(source_id)
-        row=s.scalar(self._source_query(user).where(MediaObject.id==source_id))
+        row=s.scalar(self._source_query(user,account).where(MediaObject.id==source_id))
         if not self._source_ok(row):raise PhotoMediaError(404,"not_found")
         return row
 
@@ -83,9 +84,9 @@ class CanonicalPhotoRefs:
                 "error_code":row.error_code,"media":self._meta(row) if row.state=="complete" else None}
 
     def sources(self,user,actor,limit=30):
-        self._who(user,actor)
+        account=self._who(user,actor)
         with self.store.transaction() as s:
-            rows=s.scalars(self._source_query(user).order_by(MediaObject.created_at.desc(),MediaObject.id).limit(limit)).all()
+            rows=s.scalars(self._source_query(user,account).order_by(MediaObject.created_at.desc(),MediaObject.id).limit(limit)).all()
             return [{"id":row.id,"filename":row.filename,"mime":row.content_type,"size_bytes":row.size_bytes} for row in rows if self._source_ok(row)]
 
     def selected(self,user,actor):
@@ -98,7 +99,7 @@ class CanonicalPhotoRefs:
         account=self._who(user,actor);stamp=now()
         try:
             with self.store.transaction() as s:
-                source=self._source(s,user,source_id)
+                source=self._source(s,user,account,source_id)
                 spec=manifest(uuid4().hex,source.content_type,source.size_bytes,source.sha256)
                 row=s.scalar(select(Transfer).where(Transfer.user_id==user,Transfer.account_id==account,Transfer.source_id==source.id,Transfer.sha256==source.sha256))
                 if row and row.selected and row.state!="expired":return self.view(row)
@@ -180,7 +181,7 @@ class CanonicalPhotoRefs:
         output=None
         try:
             with self.store.transaction() as s:
-                row=self._owned(s,user,account,ident);source=self._source(s,user,row.source_id)
+                row=self._owned(s,user,account,ident);source=self._source(s,user,account,row.source_id)
                 if (source.sha256,source.size_bytes,source.content_type)!=(spec["sha256"],spec["size_bytes"],spec["mime"]):raise PhotoMediaError(409,"source_changed")
                 upload_id=row.upload_id;previous_chunk=row.chunk_bytes
                 output=self.media.export_streamed_in(s,source,user,"reference",max_bytes=MAX_MEDIA_BYTES)

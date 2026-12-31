@@ -28,7 +28,7 @@ function OriginalPreview({value}:{value:Transfer}){
   return src?<img src={src} className="w-full rounded-lg" alt="Перенесённый фото-референс"/>:<button className="rounded-lg border p-2 min-h-11" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":error?"Повторить просмотр":"Открыть перенесённое фото"}</button>;
 }
 
-export function CanonicalPhotoRefs({api}:{api:MiniAppApi}){
+export function CanonicalPhotoRefs({api,ingress=false}:{api:MiniAppApi;ingress?:boolean}){
   const [sources,setSources]=useState<Source[]>([]),[selected,setSelected]=useState<Transfer[]>([]),[opened,setOpened]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const actor=useRef(readMaxInitData()),mounted=useRef(false),controller=useRef<AbortController|null>(null);
   useEffect(()=>{mounted.current=true;actor.current=readMaxInitData();setSources([]);setSelected([]);setOpened(false);setError("");return()=>{mounted.current=false;controller.current?.abort();controller.current=null;};},[api]);
@@ -71,13 +71,21 @@ export function CanonicalPhotoRefs({api}:{api:MiniAppApi}){
     if(value.source_id!==source.id)throw Error();
     put(value);await advance(value,signal,safe,true);
   });
+  const upload=(file:File)=>void run(async(signal,safe)=>{
+    const form=new FormData();form.append("file",file,file.name);
+    await api.request<{source_id:string}>("/canonical/photo-refs/upload",{method:"POST",body:form,redirect:"error",cache:"no-store"},signal);
+    if(!safe())return;
+    const [s,r]=await Promise.all([request<{items:Source[]}>("/sources",signal),request<{items:Transfer[]}>("",signal)]);
+    if(safe()){setSources(s.items);setSelected(r.items);setOpened(true);}
+  });
   const clear=()=>void run(async(signal,safe)=>{
     await request<{selected:[]} >("/clear",signal,{});
     if(safe())setSelected([]);
   });
   return <section className="rounded-xl border p-4 grid gap-3" aria-label="Фото-рефы">
     <h2 className="font-semibold">Фото-рефы</h2>
-    <p className="text-sm">Выберите ранее загруженное своё фото MAX и перенесите оригинал в общий аккаунт. Новая загрузка и генерация с референсами пока недоступны.</p>
+    <p className="text-sm">Выберите ранее загруженное своё фото MAX и перенесите оригинал в общий аккаунт. {ingress?"Генерация с референсами пока недоступна.":"Новая загрузка и генерация с референсами пока недоступны."}</p>
+    {ingress&&<label className="rounded-lg border p-3">Загрузить фото<input type="file" accept="image/*" disabled={busy} className="block w-full mt-2" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)upload(file);}}/></label>}
     <button className="rounded-lg border p-3" disabled={busy} onClick={refresh}>{opened?"Обновить фото":"Показать мои фото-рефы"}</button>
     {opened&&!sources.length&&<p>Нет доступных ранее загруженных фото.</p>}
     {opened&&sources.map(source=><button key={source.id} className="rounded-lg border p-2 min-h-11 text-left" disabled={busy} onClick={()=>choose(source)}>Выбрать {source.filename} · {Math.ceil(source.size_bytes/1024)} КБ</button>)}

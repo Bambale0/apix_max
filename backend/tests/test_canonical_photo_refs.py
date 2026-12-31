@@ -26,7 +26,7 @@ def sha(value):return hashlib.sha256(value).hexdigest()
 
 @pytest.fixture
 def make(tmp_path,monkeypatch):
-    def make(enabled=True):
+    def make(enabled=True,transport=None):
         monkeypatch.setenv("APIX_MAX_CANONICAL_PHOTO_REFS_ENABLED","1" if enabled else "0")
         store=Store("sqlite:///"+str(tmp_path/"refs.db"));store.initialize_local_schema()
         with store.transaction() as s:
@@ -94,7 +94,10 @@ def make(tmp_path,monkeypatch):
             raise AssertionError("Unexpected remote path")
         central=CanonicalPilotClient(Config(ORIGIN,"media-test",KEY),httpx.Client(transport=httpx.MockTransport(remote)))
         settings=Settings(str(store.engine.url),TOKEN,"test_max_bot",SECRET)
-        app=create_app(settings,store,canonical_client=central,canonical_pilot_owner=ACTOR)
+        if transport is not None:
+            from apix_max.canonical_app import create_read_app
+            app=create_read_app(settings,store,central,pilot_owner=ACTOR,photo_ingress_transport=transport)
+        else:app=create_app(settings,store,canonical_client=central,canonical_pilot_owner=ACTOR)
         return TestClient(app),store,owner_id,ids,state,calls,uploads,objects
     return make
 
@@ -215,3 +218,69 @@ def test_media_migration_preserves_existing_sources(tmp_path):
             module.downgrade();module.upgrade()
         assert conn.execute(text("select sha256 from max_media_objects where id=:id"),{"id":sid}).scalar_one()==sha(BYTES)
         assert "max_canonical_photo_reference_transfers" in inspect(conn).get_table_names()
+
+def test_multipart_and_native_ingress_account_scoped_exact_original(make,monkeypatch):
+    from PIL import Image,PngImagePlugin
+    from io import BytesIO
+    from apix_max.max_media import MaxMediaTransport
+    from apix_max.db import CanonicalPhotoIngress,BotReply,BotMediaImport
+    from test_bot_flow import message
+    monkeypatch.setenv("APIX_MAX_CANONICAL_PHOTO_INGRESS_ENABLED","1")
+    buf=BytesIO();meta=PngImagePlugin.PngInfo();meta.add_text("fixture","keep original")
+    Image.new("RGB",(20,10),(8,76,45)).save(buf,format="PNG",pnginfo=meta);png=buf.getvalue()
+    cdn_calls=[]
+    def cdn(req):
+        cdn_calls.append(req)
+        assert req.url.host=="i.oneme.ru" and req.method=="GET" and "authorization" not in req.headers and "cookie" not in req.headers
+        return httpx.Response(200,headers={"content-type":"image/png","content-length":str(len(png))},content=png)
+    transport=MaxMediaTransport(httpx.Client(transport=httpx.MockTransport(cdn),trust_env=False),TOKEN,download_hosts=("i.oneme.ru",),enabled=True)
+    c,store,uid,ids,state,calls,uploads,objects=make(transport=transport)
+    h={"X-Max-Bot-Api-Secret":SECRET}
+    with c:
+        assert c.get("/api/v1/canonical/me",headers=auth()).json()["photo_ingress_enabled"] is True
+        assert c.post(ROOT+"/upload",files={"file":("ref.png",png,"image/png")}).status_code==401
+        assert c.post(ROOT+"/upload",headers=auth(124),files={"file":("ref.png",png,"image/png")}).status_code==404
+        assert c.post(ROOT+"/upload",headers=auth(),files={"file":("bad.png",b"not an image","image/png")}).status_code==422
+        assert c.post(ROOT+"/upload",headers=auth(),files={"file":("ref.png",png,"image/jpeg")}).status_code==422
+        assert c.post(ROOT+"/upload",headers=auth(),files=[("file",("ref.png",png,"image/png")),("file",("duplicate.png",png,"image/png"))]).status_code==422
+        response=c.post(ROOT+"/upload",headers=auth(),files={"file":("original.png",png,"image/png")})
+        assert response.status_code==201,response.text
+        sid=response.json()["source_id"]
+        assert c.post(ROOT+"/upload",headers=auth(),files={"file":("renamed.png",png,"application/octet-stream")}).json()["source_id"]==sid
+        def send(event):
+            r=c.post("/api/max/webhook",headers=h,json=event);assert r.status_code==200,r.text
+            if not r.json()["queued"]:return None
+            with store.transaction() as s:return s.scalars(select(BotReply).order_by(BotReply.id.desc())).first().payload
+        attachment={"type":"image","payload":{"url":"https://i.oneme.ru/verified-photo"}}
+        assert "Сначала откройте" in send(message("",uid=ACTOR,attachments=[attachment]))["text"]
+        assert not cdn_calls
+        assert "Отправьте одно фото" in send(callback("apix:canonical:ref-upload",uid=ACTOR))["text"]
+        event=message("",uid=ACTOR,attachments=[attachment])
+        staged=send(event);assert "Фото принято" in staged["text"] and "ref-select:"+sid in repr(staged)
+        assert send(event) is None and len(cdn_calls)==1
+        assert "Сначала откройте" in send(message("",uid=ACTOR,attachments=[attachment]))["text"]
+        send(callback("apix:canonical:ref-upload",uid=ACTOR))
+        assert "недоступен" in send(message("",uid=ACTOR,attachments=[{"type":"image","payload":{"url":"https://evil.example/steal"}}]))["text"]
+        assert len(cdn_calls)==1
+        send(callback("apix:canonical:ref-upload",uid=ACTOR))
+        send(message("/start",uid=ACTOR));assert "Сначала откройте" in send(message("",uid=ACTOR,attachments=[attachment]))["text"]
+        assert len(cdn_calls)==1
+        assert not uploads
+        value=choose(c,sid)
+        for _ in range(10):
+            if value["state"]=="complete":break
+            value=advance(c,value["id"])
+        assert value["state"]=="complete"
+        assert c.get(ROOT+"/"+value["id"]+"/download",headers=auth()).content==png
+        assert c.post(ROOT+"/clear",headers=auth(),json={}).status_code==200
+        state["account"]=str(uuid4())
+        assert sid not in {x["id"] for x in c.get(ROOT+"/sources",headers=auth()).json()["items"]}
+        assert c.post(ROOT+"/select",headers=auth(),json={"source_id":sid}).status_code==404
+        new_sid=c.post(ROOT+"/upload",headers=auth(),files={"file":("original.png",png,"image/png")}).json()["source_id"]
+        assert sid!=new_sid
+        with store.transaction() as s:
+            assert s.get(MediaObject,sid).data==s.get(MediaObject,new_sid).data==png
+            assert s.scalar(select(func.count(CanonicalPhotoIngress.source_id)))==2
+            assert s.scalar(select(func.count(BotMediaImport.id)))==0
+            assert s.get(User,uid).credits_minor==999
+            for cls in (PaymentInvoice,WalletEntry,GenerationJob):assert s.scalar(select(func.count(cls.id)))==0
