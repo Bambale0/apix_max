@@ -5,7 +5,7 @@ from sqlalchemy import select,update,delete
 from sqlalchemy.exc import IntegrityError
 from .db import User,CanonicalGenerationIntent as Intent,CanonicalPhotoDraft as Draft,CanonicalVideoDraft
 from .canonical_client import CanonicalError
-from .canonical_pilot_client import PilotError,MODEL,MODELS,VIDEO_MODEL,valid_uuid
+from .canonical_pilot_client import PilotError,MODEL,MODELS,VIDEO_MODELS,valid_uuid
 from . import canonical_repeat_client as repeat
 
 ACTIVE=("quoted","admitting","unknown","processing")
@@ -25,7 +25,7 @@ class CanonicalPilot:
         if account.get("linked") is not True:raise PilotError(403,"unlinked")
         return account["account_id"]
     def view(self,row):
-        return {"id":row.id,"status":row.state,"job_id":row.job_id,"model":row.model_key,"kind":"video" if row.model_key==VIDEO_MODEL else "image",**({"actual_credits":row.actual_credits} if row.model_key==VIDEO_MODEL else {}),
+        return {"id":row.id,"status":row.state,"job_id":row.job_id,"model":row.model_key,"kind":"video" if row.model_key in VIDEO_MODELS else "image",**({"actual_credits":row.actual_credits} if row.model_key in VIDEO_MODELS else {}),
             "credits":row.credits,"expires_at":utc(row.expires_at).isoformat(),
             "recovery_required":bool(row.recovery_required or row.state in ("admitting","unknown")),
             "error_code":row.error_code,"delivery":row.delivery,"media_available":row.state=="done",
@@ -86,7 +86,7 @@ class CanonicalPilot:
             prepared=snapshot.prepare(model_key,variant_id,catalog_revision,prompt)
             prompt=prepared.prompt
         elif model_key!=MODEL or catalog_revision is not None or variant_id is not None:raise PilotError(422,'invalid_body')
-        fetch=(lambda:self.client.video_quote(actor,prompt,prepared=prepared)) if model_key==VIDEO_MODEL else (lambda:self.client.photo_quote(actor,prompt,model=model_key,prepared=prepared))
+        fetch=(lambda:self.client.video_quote(actor,prompt,prepared=prepared,model=model_key)) if model_key in VIDEO_MODELS else (lambda:self.client.photo_quote(actor,prompt,model=model_key,prepared=prepared))
         return self._quote(user_id,actor,account,fetch,
                            model_key=model_key,variant_id=prepared.variant_id if prepared else None,contract_revision=prepared.contract_revision if prepared else None)
     def _quote(self,user_id,actor,account,fetch_quote,*,model_key=MODEL,variant_id=None,contract_revision=None,source_id=None,source_revision=None):
@@ -124,11 +124,11 @@ class CanonicalPilot:
             row=self._owned(s,user_id,account,ident)
             if row.model_key!=receipt["model"] or row.credits!=receipt["credits"] or row.job_id and row.job_id!=receipt["job_id"]:raise PilotError()
             if row.state in ("done","failed"):
-                if row.state!=receipt["status"] or row.model_key==VIDEO_MODEL and row.actual_credits!=receipt.get("actual_credits"):raise PilotError()
+                if row.state!=receipt["status"] or row.model_key in VIDEO_MODELS and row.actual_credits!=receipt.get("actual_credits"):raise PilotError()
                 return self.view(row)
             if row.state not in ("admitting","unknown","processing"):raise PilotError()
             values={"state":receipt["status"],"job_id":receipt["job_id"],"recovery_required":receipt["recovery_required"],"error_code":None,"updated_at":now()}
-            if row.model_key==VIDEO_MODEL:values["actual_credits"]=receipt["actual_credits"]
+            if row.model_key in VIDEO_MODELS:values["actual_credits"]=receipt["actual_credits"]
             if receipt["status"]=="done" and row.delivery=="none":values["delivery"]="pending"
             s.execute(update(Intent).where(Intent.id==ident,Intent.state.in_(("admitting","unknown","processing"))).values(**values))
             s.refresh(row);return self.view(row)
@@ -202,12 +202,12 @@ class CanonicalPilot:
             row=self._owned(s,user_id,account,ident)
             if row.state!="done" or not row.job_id:raise PilotError(404,"not_found")
             job,model=row.job_id,row.model_key
-        data,mime=self.client.video_media(actor,job) if model==VIDEO_MODEL else self.client.photo_media(actor,job)
+        data,mime=self.client.video_media(actor,job) if model in VIDEO_MODELS else self.client.photo_media(actor,job)
         try:
             if self._who(user_id,actor)!=account:raise PilotError(403,"unavailable")
             return data,mime
         except Exception:
-            if model==VIDEO_MODEL:data.close()
+            if model in VIDEO_MODELS:data.close()
             raise
     def draft(self,user_id,awaiting=None,*,model_key=MODEL,variant_id=None,catalog_revision=None):
         with self.store.transaction() as s:

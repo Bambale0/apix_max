@@ -9,7 +9,7 @@ from .model_policy import NeironychOnly
 from .image_candidates import reviewed_image_candidates
 from .model_registry import load_candidates
 from .model_policy import public_model_ids
-from .omni_candidates import happywan_candidate
+from .omni_candidates import happywan_candidate,advanced_candidates
 
 KEY=re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 MODEL_ID=re.compile(r"[a-z0-9][a-z0-9.-]{0,127}")
@@ -136,6 +136,12 @@ EXPANDED=(
 VIDEO_REVIEWED=(LocalVariant("happywan","happywan","canonical-happywan-text-480p-4s-9to16-silent-v1",
     "happywan","canonical-only:tg-34b1a4f4:happywan",VideoSettings("480p",4,"9:16",False,1),20000,True,"video"),)
 
+SEEDANCE_REVIEWED=(LocalVariant("bytedance/seedance-2-5","seedance-2.5","canonical-seedance25-text-480p-4s-9to16-silent-v1",
+    "bytedance/seedance-2-5","canonical-only:tg-d0864cb1:seedance-2.5",VideoSettings("480p",4,"9:16",False,1),40000,True,"video"),)
+
+def seedance_enabled(env=os.environ):
+    return env.get("APIX_MAX_CANONICAL_SEEDANCE25_PILOT_ENABLED")=="1"
+
 def video_enabled(env=os.environ):
     return env.get("APIX_MAX_CANONICAL_VIDEO_PILOT_ENABLED")=="1"
 
@@ -144,14 +150,20 @@ def expanded(env=os.environ):
 
 def locally_verified(local):
     if local.kind=="video":
-        if local!=VIDEO_REVIEWED[0] or local.provider_model not in public_model_ids():return False
-        spec,route=happywan_candidate(expanded=True,edit=True)
+        if local.provider_model not in public_model_ids():return False
+        if local==VIDEO_REVIEWED[0]:spec,route=happywan_candidate(expanded=True,edit=True)
+        elif local==SEEDANCE_REVIEWED[0]:
+            # Exact TG #474 direct Seedance payload accepts 40000 UTF8
+            # bytes. Existing legacy MAX 4000-char local generation route
+            # remains unchanged; canonical-only marker never dispatches it.
+            _,spec,route=advanced_candidates()[local.local_key]
+        else:return False
         verified=NeironychOnly().routes.get((local.local_key,route.version));settings=local.settings
         return (verified==route and route.kind=="video" and route.upstream_model==local.provider_model
             and "text" in route.allowed_modes and route.generate_audio_option and route.require_billed_duration
             and settings.duration in route.video_durations and settings.resolution in route.video_resolutions
             and settings.aspect_ratio in route.video_ratios and settings.count==1 and settings.generate_audio is False
-            and "text" in spec.modes and settings.count in spec.counts and local.max_prompt_chars<=spec.max_prompt
+            and "text" in spec.modes and settings.count in spec.counts and (local==SEEDANCE_REVIEWED[0] or local.max_prompt_chars<=spec.max_prompt)
             and (local.local_key,local.local_route_version) not in NeironychOnly().routes)
     if local.canonical_only:
         exact=EXPANDED[-1]
@@ -237,7 +249,8 @@ def intersect(value,reviewed=REVIEWED):
             local=next((v for v in locals_ if v.canonical_model==row.model_key and v.provider_model==row.provider_model
                 and v.contract_revision==row.contract_revision and v.kind==row.kind and v.settings==remote.settings),None)
             if local:
-                approved.append(ApprovedVariant(local,remote.max_prompt_bytes,min(local.max_prompt_chars,remote.max_prompt_chars or local.max_prompt_chars)))
+                local_byte_cap=40000 if local==SEEDANCE_REVIEWED[0] else 60000 if local.kind=="video" else 16000
+                approved.append(ApprovedVariant(local,min(local_byte_cap,remote.max_prompt_bytes),min(local.max_prompt_chars,remote.max_prompt_chars or local.max_prompt_chars)))
     return CatalogSnapshot(server.revision,tuple(approved))
 
 def enabled(env=os.environ):
@@ -245,16 +258,18 @@ def enabled(env=os.environ):
 
 class CanonicalCatalogClient:
     """Server-only signed GET and pure verified intersection. Default closed."""
-    def __init__(self,client:CanonicalClient,owner_max_id:int,*,allow=False,expand=False,video=False):
+    def __init__(self,client:CanonicalClient,owner_max_id:int,*,allow=False,expand=False,video=False,seedance=False):
         if type(owner_max_id) is not int or not 1<=owner_max_id<2**63:raise ValueError("Explicit catalog owner required")
-        self.client=client;self.owner=owner_max_id;self.allow=allow;self.expand=expand;self.video=video
+        self.client=client;self.owner=owner_max_id;self.allow=allow;self.expand=expand;self.video=video;self.seedance=seedance
+    @property
+    def any_video(self):return self.video or self.seedance
     @classmethod
     def from_env(cls,client,env):
         owner=env.get("APIX_MAX_CANONICAL_NB2_OWNER_MAX_ID","")
         if not re.fullmatch(r"[1-9][0-9]{0,18}",owner):raise ValueError("Explicit catalog owner required")
         if env.get("APIX_MAX_CANONICAL_READ_ENABLED")!="1" or env.get("APIX_MAX_CANONICAL_NB2_PILOT_ENABLED")!="1":raise ValueError("Catalog requires canonical owner pilot")
-        return cls(client,int(owner),allow=enabled(env),expand=expanded(env),video=video_enabled(env))
+        return cls(client,int(owner),allow=enabled(env),expand=expanded(env),video=video_enabled(env),seedance=seedance_enabled(env))
     def read(self,actor):
         if not self.allow or type(actor) is not int or actor!=self.owner:raise CatalogError(403)
         if self.client.me(actor).get("linked") is not True:raise CatalogError(403)
-        return intersect(self.client._call(actor,"GET","/catalog"),REVIEWED+(EXPANDED if self.expand else ())+(VIDEO_REVIEWED if self.video else ()))
+        return intersect(self.client._call(actor,"GET","/catalog"),REVIEWED+(EXPANDED if self.expand else ())+(VIDEO_REVIEWED if self.video else ())+(SEEDANCE_REVIEWED if self.seedance else ()))

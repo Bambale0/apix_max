@@ -31,7 +31,7 @@ def env(tmp_path):
     with store.transaction() as s:
         user=store.get_or_create(s,Identity(ACTOR,"Owner","",None,"ru"));uid=user.id
         user.credits_minor=1000
-    calls=[];state={"linked":True,"admit":"lost","status":"processing","account":ACCOUNT,"recover":False,"catalog_available":True,"expanded":False,"video":False,"actual":"0.645060","model":"nano-banana-2","receipt_model":None}
+    calls=[];state={"linked":True,"admit":"lost","status":"processing","account":ACCOUNT,"recover":False,"catalog_available":True,"expanded":False,"video":False,"seedance":False,"actual":"0.645060","model":"nano-banana-2","receipt_model":None}
     admitted=threading.Event()
     def handler(req):
         actor=req.headers["x-apix-actor"]
@@ -42,15 +42,15 @@ def env(tmp_path):
         if actor!=str(ACTOR):return httpx.Response(404,json={"detail":{"code":"not_found"}})
         if req.url.path=="/internal/v1/me":return httpx.Response(200,json={"linked":True,"account_id":state["account"],"credits":"125.123456","referral_balance_rub":"5.01"} if state["linked"] else {"linked":False})
         if req.url.path=="/internal/v1/catalog":
-            from test_canonical_catalog import registry,expanded_registry,video_registry
-            return httpx.Response(200,json=(video_registry() if state["video"] else expanded_registry() if state["expanded"] else registry()) if state["catalog_available"] else registry([]))
+            from test_canonical_catalog import registry,expanded_registry,video_registry,seedance_registry
+            return httpx.Response(200,json=(seedance_registry() if state["seedance"] else video_registry() if state["video"] else expanded_registry() if state["expanded"] else registry()) if state["catalog_available"] else registry([]))
         if req.url.path.endswith("/quote"):
             body=json.loads(req.content)
-            if body.get("model")=="happywan":assert body=={"model":"happywan","prompt":body["prompt"],"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}
+            if body.get("model") in ("happywan","bytedance/seedance-2-5"):assert body=={"model":body["model"],"prompt":body["prompt"],"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}
             else:assert set(body)=={"model","prompt","quality","aspect_ratio","count"} and body["model"] in ("nano-banana-2","nano-banana-2.1","nano-banana-3","nano-banana-pro") and body["quality"]=="1K" and body["aspect_ratio"]=="1:1" and body["count"]==1
-            state["model"]=body["model"];q=str(uuid4());return httpx.Response(201,json={"quote_id":q,"model":body["model"],"credits":"0.938268" if state["model"]=="happywan" else "8.50","expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
-        receipt={"job_id":JOB,"status":state["status"],"model":state["receipt_model"] or state["model"],"credits":"0.938268" if state["model"]=="happywan" else "8.50","media_path":"/internal/v1/generations/"+JOB+"/media" if state["status"]=="done" else None,"recovery_required":state["recover"]}
-        if state["model"]=="happywan":receipt["actual_credits"]=None if state["status"]=="processing" else state["actual"]
+            state["model"]=body["model"];q=str(uuid4());return httpx.Response(201,json={"quote_id":q,"model":body["model"],"credits":"0.938268" if state["model"]=="happywan" else "16.000000" if state["model"]=="bytedance/seedance-2-5" else "8.50","expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
+        receipt={"job_id":JOB,"status":state["status"],"model":state["receipt_model"] or state["model"],"credits":"0.938268" if state["model"]=="happywan" else "16.000000" if state["model"]=="bytedance/seedance-2-5" else "8.50","media_path":"/internal/v1/generations/"+JOB+"/media" if state["status"]=="done" else None,"recovery_required":state["recover"]}
+        if state["model"] in ("happywan","bytedance/seedance-2-5"):receipt["actual_credits"]=None if state["status"]=="processing" else state["actual"]
         if req.url.path.endswith("/admit"):
             body=json.loads(req.content);assert set(body)=={"quote_id","request_key"}
             if state["admit"]=="insufficient":return httpx.Response(402,json={"detail":{"code":"insufficient_funds"}})
@@ -64,7 +64,7 @@ def env(tmp_path):
         if "/by-request/" in req.url.path or req.url.path.endswith(JOB):
             if not admitted.is_set():return httpx.Response(404,json={"detail":{"code":"not_found"}})
             return httpx.Response(200,json=receipt)
-        if req.url.path.endswith("/media"):return httpx.Response(200,headers={"Content-Type":"video/mp4" if state["model"]=="happywan" else "image/jpeg"},content=VIDEO if state["model"]=="happywan" else IMAGE)
+        if req.url.path.endswith("/media"):return httpx.Response(200,headers={"Content-Type":"video/mp4" if state["model"] in ("happywan","bytedance/seedance-2-5") else "image/jpeg"},content=VIDEO if state["model"] in ("happywan","bytedance/seedance-2-5") else IMAGE)
         raise AssertionError("Unexpected remote route")
     central=CanonicalPilotClient(Config(ORIGIN,"pilot-test",KEY),httpx.Client(transport=httpx.MockTransport(handler)))
     settings=Settings(str(store.engine.url),TOKEN,"test_max_bot",SECRET)
@@ -352,3 +352,51 @@ def test_video_out_of_order_bound_and_expiry(video_env):
     assert CanonicalPilot(store,central,ACTOR).poll_once()=="idle"
     with store.transaction() as s:assert s.get(CanonicalVideoDraft,uid) is None
     assert not any(path.endswith("/quote") for _,path,_ in calls)
+
+
+@pytest.fixture
+def seedance_env(tmp_path,monkeypatch):
+    monkeypatch.setenv("APIX_MAX_CANONICAL_CATALOG_ENABLED","1")
+    monkeypatch.setenv("APIX_MAX_CANONICAL_VIDEO_PILOT_ENABLED","1")
+    monkeypatch.setenv("APIX_MAX_CANONICAL_SEEDANCE25_PILOT_ENABLED","1")
+    yield from env.__wrapped__(tmp_path)
+
+@pytest.mark.parametrize("prompt",["a"*40000,"Я"*20000],ids=["ascii40k","cyrillic20k"])
+def test_seedance_full_prompt_and_exact_success_cost(seedance_env,prompt):
+    store,uid,web,central,state,calls=seedance_env;state["seedance"]=True;base="/api/v1/canonical/generations"
+    data=web.get("/api/v1/canonical/catalog",headers=auth()).json()
+    assert {x["model_key"] for x in data["items"]}=={"nano-banana-2","happywan","bytedance/seedance-2-5"}
+    v=next(x["variants"][0] for x in data["items"] if x["model_key"]=="bytedance/seedance-2-5")
+    body={"model_key":"bytedance/seedance-2-5","prompt":prompt,"catalog_revision":data["revision"],"variant_id":v["variant_id"]}
+    def quote(value):return web.post(base+"/quote",headers={**auth(),"Content-Type":"application/json"},content=json.dumps(value,ensure_ascii=False,separators=(",",":")).encode())
+    assert quote({**body,"prompt":prompt+"a"}).status_code in (413,422)
+    q=quote(body).json();assert q["status"]=="quoted" and q["model"]=="bytedance/seedance-2-5" and q["credits"]=="16.000000"
+    assert [v["prompt"] for _,p,v in calls if p.endswith("/quote")]==[prompt]
+    path=base+"/"+q["id"];assert web.post(path+"/admit",headers=auth()).json()["status"]=="unknown"
+    state["status"]="done";state["actual"]="15.999999"
+    assert web.get(path,headers=auth()).json()["status"]=="unknown"
+    state["actual"]="16.000000"
+    done=web.get(path,headers=auth()).json();assert done["status"]=="done" and done["actual_credits"]=="16.000000"
+    assert web.get(path+"/media",headers=auth()).content==VIDEO
+    assert sum(path.endswith("/admit") for _,path,_ in calls)==1
+    with store.transaction() as s:
+        assert s.get(User,uid).credits_minor==1000
+        assert s.get(Intent,q["id"]).actual_credits=="16.000000"
+
+def test_seedance_native_ten_chunks_exact_selected_model(seedance_env):
+    from apix_max.db import CanonicalVideoDraft
+    store,uid,web,_,state,calls=seedance_env;state["seedance"]=True
+    headers={"X-Max-Bot-Api-Secret":SECRET}
+    def send(event):
+        assert web.post("/api/max/webhook",headers=headers,json=event).json()["queued"]
+        with store.transaction() as s:return s.scalars(select(BotReply).order_by(BotReply.id.desc())).first().payload
+    def button(reply,name):return next(b["payload"] for row in reply["attachments"][0]["payload"]["buttons"] for b in row if b["text"]==name)
+    menu=send(message("/video",uid=ACTOR));assert "Выберите модель" in menu["text"]
+    assert "Seedance 2.5" in send(callback(button(menu,"Seedance 2.5"),uid=ACTOR))["text"]
+    parts=[str(n)+"x"*3999 for n in range(10)]
+    for part in parts:reply=send(message(part,uid=ACTOR))
+    assert "40000/40000" in reply["text"]
+    q=send(callback(button(reply,"Готово · стоимость"),uid=ACTOR));assert "Seedance 2.5" in q["text"] and "16.000000" in q["text"]
+    assert [v for _,p,v in calls if p.endswith("/quote")]==[{"model":"bytedance/seedance-2-5","prompt":"".join(parts),"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}]
+    assert not any(path.endswith("/admit") for _,path,_ in calls)
+    with store.transaction() as s:assert s.get(CanonicalVideoDraft,uid) is None

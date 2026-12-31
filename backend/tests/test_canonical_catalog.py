@@ -150,3 +150,32 @@ def test_finite_happywan_catalog_only_when_explicit_and_no_photo_regression():
     with pytest.raises(CatalogError):snapshot.prepare("happywan",variant.id,snapshot.revision,"😀"*20000)
     value["items"][1]["variants"][0]["settings"]["generate_audio"]=True
     assert [v.local.canonical_model for v in intersect(registry(value["items"]),REVIEWED+VIDEO_REVIEWED).variants]==["nano-banana-2"]
+
+
+def seedance_registry():
+    from apix_max.canonical_catalog import SEEDANCE_REVIEWED
+    v=SEEDANCE_REVIEWED[0]
+    return registry(video_registry()["items"]+[{"model_key":v.canonical_model,"provider_model":v.provider_model,"kind":"video","contract_revision":v.contract_revision,
+      "variants":[{"mode":"text","settings":v.settings.wire(),"max_prompt_bytes":40000,"max_prompt_chars":None}]}])
+
+def test_seedance_exact_product_upstream_and_full_canonical_prompt():
+    from apix_max.canonical_catalog import SEEDANCE_REVIEWED,VIDEO_REVIEWED
+    from apix_max.omni_candidates import advanced_candidates
+    row=SEEDANCE_REVIEWED[0];_,legacy,route=advanced_candidates()[row.local_key]
+    assert route.upstream_model=="seedance-2.5" and legacy.max_prompt==4000 and row.canonical_only
+    assert {v.local.canonical_model for v in intersect(seedance_registry(),REVIEWED+VIDEO_REVIEWED).variants}=={"nano-banana-2","happywan"}
+    snapshot=intersect(seedance_registry(),REVIEWED+SEEDANCE_REVIEWED)
+    variant=next(v for v in snapshot.variants if v.local==row)
+    assert variant.max_prompt_chars==40000 and variant.max_prompt_bytes==40000
+    for prompt in ("a"*40000,"Я"*20000):
+        assert snapshot.prepare(row.canonical_model,variant.id,snapshot.revision,prompt).exact_quote_body()=={"model":"bytedance/seedance-2-5","prompt":prompt,"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}
+    with pytest.raises(CatalogError):snapshot.prepare(row.canonical_model,variant.id,snapshot.revision,"Я"*20001)
+    with pytest.raises(CatalogError):snapshot.prepare(row.canonical_model,variant.id,snapshot.revision,"a"*40001)
+
+
+def test_catalog_remote_cannot_expand_reviewed_byte_caps():
+    from apix_max.canonical_catalog import SEEDANCE_REVIEWED,VIDEO_REVIEWED
+    value=seedance_registry()
+    for row in value["items"]:row["variants"][0]["max_prompt_bytes"]=65536
+    snapshot=intersect(registry(value["items"]),REVIEWED+VIDEO_REVIEWED+SEEDANCE_REVIEWED)
+    assert {v.local.canonical_model:v.max_prompt_bytes for v in snapshot.variants}=={"nano-banana-2":16000,"happywan":60000,"bytedance/seedance-2-5":40000}
