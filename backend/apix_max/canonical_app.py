@@ -59,7 +59,7 @@ class PaymentAdmitBody(BaseModel):
     model_config=ConfigDict(extra='forbid',strict=True)
     receipt_email:str=Field(min_length=3,max_length=64)
 
-def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,payment_client=None,payment_owner=None):
+def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,payment_client=None,payment_owner=None,photo_ingress_transport=None):
     app=FastAPI(title="APIX MAX canonical read",docs_url=None,redoc_url=None,openapi_url=None)
     from .canonical_pilot import CanonicalPilot
     from .canonical_pilot_client import PilotError,valid_uuid
@@ -74,6 +74,17 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     video_drafts=VideoDrafts(pilot) if pilot is not None else None
 
     refs=CanonicalPhotoRefs(store,client,pilot_owner) if pilot is not None and photo_refs_enabled() and store.engine.dialect.name=="sqlite" else None
+    from .canonical_photo_ingress import PhotoIngress,enabled as ingress_enabled,multipart
+    ingress=None;ingress_http=None
+    if ingress_enabled():
+        if refs is None:raise ValueError("Photo ingress requires owner reference transfer")
+        if photo_ingress_transport is None:
+            import httpx
+            from .preview_reference import download_hosts
+            from .max_media import MaxMediaTransport
+            ingress_http=httpx.Client(timeout=httpx.Timeout(30,connect=5),trust_env=False,follow_redirects=False)
+            photo_ingress_transport=MaxMediaTransport(ingress_http,settings.bot_token,download_hosts=download_hosts(),enabled=True)
+        ingress=PhotoIngress(refs,photo_ingress_transport)
     from .canonical_checkout import CanonicalCheckout
     from .canonical_payment_client import CheckoutError
     checkout=CanonicalCheckout(store,payment_client,payment_owner) if payment_client is not None else None
@@ -104,6 +115,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     @app.on_event("shutdown")
     def shutdown():
         client.close()
+        if ingress_http is not None:ingress_http.close()
         if payment_client is not None and payment_client is not client:payment_client.close()
     @app.get("/health")
     @app.get("/api/v1/health")
@@ -117,7 +129,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     @app.get("/api/v1/canonical/me")
     def me(who=Depends(actor)):
         view=safe_call(client.me,who[1])
-        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"photo_refs_enabled":bool(refs and view.get("linked") and refs.allowed(who[1])),"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and checkout.allowed(who[1]))} if checkout else {})}
+        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"photo_refs_enabled":bool(refs and view.get("linked") and refs.allowed(who[1])),"photo_ingress_enabled":bool(ingress and view.get("linked") and refs.allowed(who[1])),"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and checkout.allowed(who[1]))} if checkout else {})}
     @app.post("/api/v1/canonical/links/challenges")
     def begin(who=Depends(actor)):return safe_call(client.link,who[1])
     @app.get("/api/v1/canonical/links/challenges/{ident}")
@@ -232,6 +244,14 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                     yield part
             return StreamingResponse(chunks(),media_type=mime,background=BackgroundTask(file.close),
                 headers={"Content-Length":str(size),"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"})
+    if ingress:
+        @app.post("/api/v1/canonical/photo-refs/upload",status_code=201)
+        async def upload_photo_reference(request:Request,who=Depends(actor)):
+            try:
+                account=await run_in_threadpool(refs._who,who[0],who[1])
+                return await multipart(request,lambda output:ingress.stage(who[0],who[1],account,output))
+            except PhotoMediaError as exc:raise HTTPException(exc.status,{"code":exc.code}) from None
+            except CanonicalError as exc:raise HTTPException(exc.status,{"code":"canonical_media_unavailable"}) from None
     if pilot:
         def pilot_call(fn,*args,**kwargs):
             try:return fn(*args,**kwargs)
@@ -363,6 +383,13 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     def photo_handle(cmd,who,action):
         if not pilot or not pilot.allowed(who[1]):return None
         user,actor=who[:2]
+        if ingress and cmd.name!="attachment" and action!="ref-upload":ingress.clear_arm(user)
+        if ingress and action=="ref-upload":
+            pilot.draft(user,False);video_drafts.clear(user);ingress.arm(user,actor)
+            return body("Отправьте одно фото или изображение файлом. Оригинал будет доступен для выбора, генерация не запустится.",photo=True)
+        if ingress and cmd.name=="attachment":
+            result=ingress.native(user,actor,cmd.attachments)
+            return body("Фото принято. Выберите его для переноса в общий аккаунт. Генерация не запущена.",[[button("Выбрать фото","ref-select:"+result["source_id"])]],photo=True)
         if cmd.name in ("/start","/menu"):
             pilot.draft(user,False)
             video_drafts.clear(user)
@@ -372,7 +399,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             pilot.draft(user,False)
             values=refs.sources(user,actor,limit=6);selected=refs.selected(user,actor)
             text="Фото-рефы: выберите ранее загруженное своё фото. Генерация с референсами пока закрыта.\n"
-            rows=[]
+            rows=[[button("Загрузить фото","ref-upload")]] if ingress else []
             for item in values:
                 text+=f'\n{item["filename"]} · {item["size_bytes"]//1024} КБ'
                 rows.append([button("Выбрать "+item["filename"][:45],"ref-select:"+item["id"])])
@@ -512,8 +539,8 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             try:
                 result=photo_handle(cmd,who,action)
                 if result is not None:return result
-            except PhotoMediaError:
-                return body("Фото-реф недоступен. Проверьте выбор и продолжите вручную.",photo=True)
+            except PhotoMediaError as error:
+                return body("Сначала откройте «Фото-рефы» → «Загрузить фото»." if error.code=="upload_not_armed" else "Фото-реф недоступен. Проверьте выбор и продолжите вручную.",photo=True)
             except PilotError as error:
                 message={"unlinked":"Сначала свяжите аккаунт Telegram.","active_intent":"Есть активный запуск. Проверьте его статус.","invalid_body":"Промпт или настройки не подходят. Проверьте черновик.","body_too_large":"Промпт слишком длинный.","insufficient_funds":"Недостаточно кредитов в общем аккаунте.","feed_revision_conflict":"Исходная работа изменилась или снята с публикации. Проверьте ленту.","draft_conflict":"Черновик изменился. Откройте свежий черновик или сбросьте промпт."}.get(error.code,"Запуск или общий сервис недоступен. Проверьте статус.")
                 return body(message,photo=True)

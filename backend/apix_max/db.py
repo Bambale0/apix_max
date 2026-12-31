@@ -204,6 +204,26 @@ class CanonicalPhotoReferenceTransfer(Base):
     updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
+class CanonicalPhotoIngress(Base):
+    """Private local staged original bound to the exact linked canonical account."""
+    __tablename__="max_canonical_photo_ingress"
+    __table_args__=(UniqueConstraint("user_id","account_id","sha256",name="uq_max_canonical_ingress_digest"),)
+    source_id:Mapped[str]=mapped_column(ForeignKey("max_media_objects.id"),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    size_bytes:Mapped[int]=mapped_column(Integer,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalPhotoIngressDraft(Base):
+    __tablename__="max_canonical_photo_ingress_drafts"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    active:Mapped[bool]=mapped_column(Boolean,nullable=False)
+
+
 class CanonicalPaymentIntent(Base):
     """Transport intent only: canonical TG owns invoices and wallet."""
     __tablename__="max_canonical_payment_intents"
