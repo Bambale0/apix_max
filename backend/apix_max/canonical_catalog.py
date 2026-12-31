@@ -139,6 +139,16 @@ VIDEO_REVIEWED=(LocalVariant("happywan","happywan","canonical-happywan-text-480p
 SEEDANCE_REVIEWED=(LocalVariant("bytedance/seedance-2-5","seedance-2.5","canonical-seedance25-text-480p-4s-9to16-silent-v1",
     "bytedance/seedance-2-5","canonical-only:tg-d0864cb1:seedance-2.5",VideoSettings("480p",4,"9:16",False,1),40000,True,"video"),)
 
+# Canonical-only text compatibility, with distinct source/provider identity.
+# Muse exact TG #478 and Seedream exact TG #479, legacy routes unchanged.
+EXTRA_PHOTO_REVIEWED=(
+    LocalVariant("muse-image-2","muse-image-2","canonical-muse2-text-1k-1to1-v1","muse-image-2","canonical-only:tg-5e498ad4:muse-image-2",TextSettings("1K","1:1",1),4000,True),
+    LocalVariant("seedream/5-pro-text-to-image","seedream-5.0-pro","canonical-seedream5-text-basic-1to1-v1","seedream/5-pro-text-to-image","canonical-only:tg-eea2ff77:seedream5-text",TextSettings("basic","1:1",1),5000,True),
+)
+
+def extra_photos_enabled(env=os.environ):
+    return env.get("APIX_MAX_CANONICAL_EXTRA_PHOTO_PILOT_ENABLED")=="1"
+
 def seedance_enabled(env=os.environ):
     return env.get("APIX_MAX_CANONICAL_SEEDANCE25_PILOT_ENABLED")=="1"
 
@@ -166,16 +176,26 @@ def locally_verified(local):
             and "text" in spec.modes and settings.count in spec.counts and (local==SEEDANCE_REVIEWED[0] or local.max_prompt_chars<=spec.max_prompt)
             and (local.local_key,local.local_route_version) not in NeironychOnly().routes)
     if local.canonical_only:
-        exact=EXPANDED[-1]
-        if local!=exact or local.provider_model not in public_model_ids():return False
+        if local not in (EXPANDED[-1],*EXTRA_PHOTO_REVIEWED) or local.provider_model not in public_model_ids():return False
         row=next((x for x in load_candidates() if x["key"]==local.local_key),None)
         if row is None:return False
-        spec=row["generation"]
-        return (row["upstream_model"]==local.provider_model and row["kind"]=="image"
+        spec=row["generation"];seedream=local==EXTRA_PHOTO_REVIEWED[1]
+        # Seedream source tariff 'basic' is explicitly the local display
+        # quality 1K, not a second provider model or alias. Its longer
+        # canonical-only prompt bound is evidenced by TG #479, never
+        # advertised for the unchanged local route.
+        quality="1K" if seedream else local.settings.quality
+        identity=(row["upstream_model"]==local.provider_model and row["kind"]=="image"
             and row["endpoint"]=="image" and spec["verified"] is True and "text" in spec["modes"]
-            and local.settings.quality in spec["quality"] and local.settings.aspect_ratio in spec["aspect_ratio"]
-            and local.settings.count in spec["counts"] and local.max_prompt_chars<=spec["max_prompt"]
+            and quality in spec["quality"] and local.settings.aspect_ratio in spec["aspect_ratio"]
+            and local.settings.count in spec["counts"] and (seedream or local.max_prompt_chars<=spec["max_prompt"])
             and (local.local_key,local.local_route_version) not in NeironychOnly().routes)
+        if not identity:return False
+        if local in EXTRA_PHOTO_REVIEWED:
+            legacy=NeironychOnly().routes.get((local.local_key,row["version"]))
+            if legacy is None or legacy.upstream_model!=local.provider_model or not legacy.quality_as_resolution or not {"quality","aspect_ratio"}.issubset(legacy.allowed_options):return False
+            if seedream:return row["evidence"]["1K"]["source_key"]==local.local_key+"__quality=basic" and local.settings.quality=="basic" and tuple(legacy.allowed_modes)==("text",)
+        return True
 
     route=NeironychOnly().routes.get((local.local_key,local.local_route_version))
     candidate=reviewed_image_candidates().get(local.local_key)
@@ -249,7 +269,7 @@ def intersect(value,reviewed=REVIEWED):
             local=next((v for v in locals_ if v.canonical_model==row.model_key and v.provider_model==row.provider_model
                 and v.contract_revision==row.contract_revision and v.kind==row.kind and v.settings==remote.settings),None)
             if local:
-                local_byte_cap=40000 if local==SEEDANCE_REVIEWED[0] else 60000 if local.kind=="video" else 16000
+                local_byte_cap=40000 if local==SEEDANCE_REVIEWED[0] else 60000 if local.kind=="video" else 20000 if local==EXTRA_PHOTO_REVIEWED[1] else 16000
                 approved.append(ApprovedVariant(local,min(local_byte_cap,remote.max_prompt_bytes),min(local.max_prompt_chars,remote.max_prompt_chars or local.max_prompt_chars)))
     return CatalogSnapshot(server.revision,tuple(approved))
 
@@ -258,18 +278,22 @@ def enabled(env=os.environ):
 
 class CanonicalCatalogClient:
     """Server-only signed GET and pure verified intersection. Default closed."""
-    def __init__(self,client:CanonicalClient,owner_max_id:int,*,allow=False,expand=False,video=False,seedance=False):
+    def __init__(self,client:CanonicalClient,owner_max_id:int,*,allow=False,expand=False,video=False,seedance=False,extra_photos=False):
         if type(owner_max_id) is not int or not 1<=owner_max_id<2**63:raise ValueError("Explicit catalog owner required")
-        self.client=client;self.owner=owner_max_id;self.allow=allow;self.expand=expand;self.video=video;self.seedance=seedance
+        self.client=client;self.owner=owner_max_id;self.allow=allow;self.expand=expand;self.video=video;self.seedance=seedance;self.extra_photos=extra_photos
     @property
     def any_video(self):return self.video or self.seedance
+    @property
+    def any_photo_expansion(self):return self.expand or self.extra_photos
+    @property
+    def any_long(self):return self.any_video or self.extra_photos
     @classmethod
     def from_env(cls,client,env):
         owner=env.get("APIX_MAX_CANONICAL_NB2_OWNER_MAX_ID","")
         if not re.fullmatch(r"[1-9][0-9]{0,18}",owner):raise ValueError("Explicit catalog owner required")
         if env.get("APIX_MAX_CANONICAL_READ_ENABLED")!="1" or env.get("APIX_MAX_CANONICAL_NB2_PILOT_ENABLED")!="1":raise ValueError("Catalog requires canonical owner pilot")
-        return cls(client,int(owner),allow=enabled(env),expand=expanded(env),video=video_enabled(env),seedance=seedance_enabled(env))
+        return cls(client,int(owner),allow=enabled(env),expand=expanded(env),video=video_enabled(env),seedance=seedance_enabled(env),extra_photos=extra_photos_enabled(env))
     def read(self,actor):
         if not self.allow or type(actor) is not int or actor!=self.owner:raise CatalogError(403)
         if self.client.me(actor).get("linked") is not True:raise CatalogError(403)
-        return intersect(self.client._call(actor,"GET","/catalog"),REVIEWED+(EXPANDED if self.expand else ())+(VIDEO_REVIEWED if self.video else ())+(SEEDANCE_REVIEWED if self.seedance else ()))
+        return intersect(self.client._call(actor,"GET","/catalog"),REVIEWED+(EXPANDED if self.expand else ())+(VIDEO_REVIEWED if self.video else ())+(SEEDANCE_REVIEWED if self.seedance else ())+(EXTRA_PHOTO_REVIEWED if self.extra_photos else ()))
