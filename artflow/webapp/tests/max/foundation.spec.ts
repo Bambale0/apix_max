@@ -498,10 +498,10 @@ test("MAX native top-up requires price confirmation and recovers one admitted in
   const open=()=>page.getByRole("button",{name:"Баланс — Пополнить"}).click();
   await open();
   await page.getByRole("button",{name:/15 💋.*150,50 ₽/}).click();
-  await expect(page.getByText("Подтвердите пополнение")).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Оплата",exact:true})).toBeVisible();
   expect(posts).toHaveLength(0);
   await page.getByLabel("Email для чека").fill("buyer@example.test");
-  await page.getByRole("button",{name:"Создать счёт на 150,50 ₽"}).click();
+  await page.getByRole("button",{name:"Оплатить 150,50 ₽"}).click();
   await expect(page.getByText("Ожидает оплаты")).toBeVisible();
   expect(posts).toHaveLength(1);expect(posts[0]).toMatchObject({plan_key:q.plan_key,price_rub_minor:15050,credits_minor:1500,email:"buyer@example.test",quote:q.quote});
   await expect.poll(()=>page.evaluate(()=>localStorage.getItem("apix:max:payment-intent:1"))).toBe(posts[0].request_key);
@@ -510,8 +510,8 @@ test("MAX native top-up requires price confirmation and recovers one admitted in
   await open();await expect(page.getByText("Ожидает оплаты")).toBeVisible();
   await page.getByRole("button",{name:"Перейти к оплате"}).click();
   expect(await page.evaluate(()=>(window as any).__checkout)).toBe("https://checkout.example.test/pay");
-  status="paid";await page.getByRole("button",{name:"Проверить оплату"}).click();
-  await expect(page.getByText("Оплата подтверждена")).toBeVisible();expect(posts).toHaveLength(1);
+  status="paid";await expect(page.getByRole("button",{name:"Проверить оплату"})).toHaveCount(0);
+  await expect(page.getByText("Оплата подтверждена")).toBeVisible({timeout:10000});expect(posts).toHaveLength(1);
   await expect.poll(()=>page.evaluate(()=>localStorage.getItem("apix:max:payment-intent:1"))).toBe(null);
 });
 
@@ -580,15 +580,14 @@ test("MAX payment method is provider-neutral and confirmed checkout opens once",
   await page.getByRole("button",{name:/15 💋.*Способ 2/}).click();
   await expect(page.getByText("15 💋 за 150 ₽ · Карта / СБП")).toBeVisible();
   await page.getByLabel("Email для чека").fill("buyer@example.test");
-  await page.getByRole("button",{name:"Создать счёт на 150 ₽"}).click();
+  await page.getByRole("button",{name:"Оплатить 150 ₽"}).click();
   await expect(page.getByText("Счёт в очереди на создание")).toBeVisible();
   expect(posts).toHaveLength(1);
   expect(posts[0]).toMatchObject({plan_key:tbank.plan_key,provider:"tbank",quote:tbank.quote,price_rub_minor:15000});
   expect(await page.evaluate(()=>(window as any).__checkoutCalls)).toBeUndefined();
   status="awaiting_payment";
-  await page.getByRole("button",{name:"Проверить оплату"}).click();
-  await expect.poll(()=>page.evaluate(()=>(window as any).__checkoutCalls)).toEqual(["https://checkout.example.test/pay"]);
-  await page.getByRole("button",{name:"Проверить оплату"}).click();
+  await expect(page.getByRole("button",{name:"Проверить оплату"})).toHaveCount(0);
+  await expect.poll(()=>page.evaluate(()=>(window as any).__checkoutCalls),{timeout:10000}).toEqual(["https://checkout.example.test/pay"]);
   await expect(page.getByRole("button",{name:"Перейти к оплате"})).toBeEnabled();
   expect(await page.evaluate(()=>(window as any).__checkoutCalls)).toEqual(["https://checkout.example.test/pay"]);
   expect(posts).toHaveLength(1);
@@ -1710,3 +1709,46 @@ test("MAX own publications page past 500 without another owner's feed",async({pa
   expect(calls.every(c=>c.limit===96)).toBe(true);
   await expect(page.getByText("Other public work",{exact:true})).toHaveCount(0);
 });
+
+test("MAX native amount opens exact signed payment selection and no invoice until receipt consent",async({page})=>{
+  const nativeSigned=signed+"&start_param=payment_tbank_credits_15";
+  const lava={plan_key:"credits_15",provider:"lava",label:"15",credits_minor:1500,price_rub_minor:15000,currency:"RUB",quote:"a".repeat(64)};
+  const tbank={...lava,provider:"tbank",quote:"c".repeat(64)};
+  const posts:any[]=[];const id="00000000-0000-4000-8000-000000000033";
+  let status="pending_create";const invoice=()=>({...tbank,id,status,active:true,can_cancel:status==="pending_create",expires_at:new Date(Date.now()+600000).toISOString(),checkout_url:status==="awaiting_payment"?"https://checkout.example.test/pay":null});
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}},openLink:(url:string)=>{((window as any).__checkoutCalls??=[]).push(url);}};},nativeSigned);
+  await page.route("**/api/v1/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(nativeSigned);
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:0,language:"ru",miniapp_ux2_available:true,is_admin:false}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/plans")return route.fulfill({json:[lava,tbank]});
+    if(path==="/api/v1/payments/active")return route.fulfill({json:posts.length?invoice():null});
+    if(path==="/api/v1/payments/quote"){expect(route.request().postDataJSON().provider).toBe("tbank");return route.fulfill({json:tbank});}
+    if(path==="/api/v1/payments/invoices"){posts.push(route.request().postDataJSON());return route.fulfill({status:202,json:invoice()});}
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/");await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await expect(page.getByRole("heading",{name:"Оплата",exact:true})).toBeVisible();
+  expect(posts).toHaveLength(0);
+  await expect(page.getByRole("button",{name:/15 💋.*Способ 1/})).toHaveCount(0);
+  await expect(page.getByText("15 💋 за 150 ₽ · Карта / СБП")).toBeVisible();
+  await page.getByLabel("Email для чека").fill("buyer@example.test");
+  await page.getByRole("button",{name:"Оплатить 150 ₽"}).click();
+  await expect(page.getByText("Счёт в очереди на создание")).toBeVisible();
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({plan_key:tbank.plan_key,provider:"tbank",quote:tbank.quote,price_rub_minor:15000});
+  expect(await page.evaluate(()=>(window as any).__checkoutCalls)).toBeUndefined();
+  status="awaiting_payment";
+  await expect(page.getByRole("button",{name:"Проверить оплату"})).toHaveCount(0);
+  await expect.poll(()=>page.evaluate(()=>(window as any).__checkoutCalls),{timeout:10000}).toEqual(["https://checkout.example.test/pay"]);
+  await expect(page.getByRole("button",{name:"Перейти к оплате"})).toBeEnabled();
+  expect(await page.evaluate(()=>(window as any).__checkoutCalls)).toEqual(["https://checkout.example.test/pay"]);
+  await page.getByRole("button",{name:"Перейти к оплате"}).click();
+  expect(await page.evaluate(()=>(window as any).__checkoutCalls)).toEqual(["https://checkout.example.test/pay","https://checkout.example.test/pay"]);
+  expect(posts).toHaveLength(1);
+});
+

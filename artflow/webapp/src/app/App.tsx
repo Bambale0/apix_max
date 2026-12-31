@@ -248,6 +248,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const [taskOpen, setTaskOpen] = useState(false);
   const [taskBusy, setTaskBusy] = useState(false);
   const [balanceOpen, setBalanceOpen] = useState(false);
+  const [paymentLaunch,setPaymentLaunch]=useState<{actor:number;selection:string}|null>(null);
   useLayoutEffect(() => {
     const actorId = data?.user.id;
     publishStudioTopup(mode === "live" && actorId ? {
@@ -495,6 +496,13 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       const target = parseStartTarget(raw);
       if (!target) return;
 
+      if (target.kind === "payment" || target.kind === "checkout" || (target.kind === "section" && target.value === "payment")) {
+        // Navigation only, never creates a payment. Server-authenticated catalog,
+        // amount, quote, receipt email and explicit final action remain required.
+        setPaymentLaunch({actor:bootstrap.user.id,selection:target.kind==="payment"?target.value:target.kind==="checkout"?"checkout_"+target.value:""});
+        setBalanceOpen(true);
+        return;
+      }
       if (target.kind === "section") {
         // Navigation only: a signed MAX launch authenticates separately.
         // Never use a launch hint as a role or as permission to generate.
@@ -1677,7 +1685,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         patchDraft(kind, current => ({ ...current, prompt: task.prompt!, promptId: null, sourceTitle: "" }));
         setTaskOpen(false); setActiveTab(kind === "image" ? "photo" : "video"); toast.info("Задание скопировано. Проверьте модель и исходные материалы перед запуском.");
       } : undefined} />
-      {api&&<NativeBalanceSheet key={data.user.id} open={balanceOpen} user={data.user} api={api} onOpenChange={setBalanceOpen} onPaid={()=>void refreshCore()} onHistory={()=>{setBalanceOpen(false);setActiveTab("billing");}}/>}
+      {api&&<NativeBalanceSheet key={data.user.id} open={balanceOpen} user={data.user} api={api} launchSelection={paymentLaunch?.actor===data.user.id?paymentLaunch.selection:undefined} onOpenChange={value=>{setBalanceOpen(value);if(!value)setPaymentLaunch(null);}} onPaid={()=>void refreshCore()} onHistory={()=>{setPaymentLaunch(null);setBalanceOpen(false);setActiveTab("billing");}}/>}
       <Sheet balanceUnavailableReason={submitting ? "Дождитесь проверки стоимости." : undefined} open={Boolean(videoConfirmation)} title="Стоимость видео" description="Проверьте стоимость перед запуском" onOpenChange={(open) => { if (!open) setVideoConfirmation(null); }} footer={
         <Button className="w-full" disabled={submitting || videoQuoteRefreshing || !videoConfirmation?.quote.can_run || videoConfirmation.quote.balance_credits < videoConfirmation.quote.cost_credits * videoConfirmation.count} onClick={() => { if (videoConfirmation) void submitGeneration(videoConfirmation.kind, videoConfirmation); }}>
           {submitting ? "Проверяем цену…" : `${videoConfirmation?.quote.is_reserve?"Зарезервировать":"Запустить за"} ${(videoConfirmation?.quote.cost_credits || 0) * (videoConfirmation?.count || 1)} 💋`}

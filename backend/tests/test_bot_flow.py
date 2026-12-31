@@ -125,17 +125,18 @@ def test_native_topup_bot_and_miniapp_share_one_invoice(tmp_path):
     with TestClient(create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,bot_flows_enabled=True,payments_enabled=True,payment_merchant_ref='synthetic')) as c:
         env=(store,uid,c);plans=send(env,message('/topup'))
         assert 'Выберите пакет' in plans['text']
-        chosen=send(env,callback(choose(plans,'15.00 кр. · 150.50 ₽')))
-        assert 'email' in chosen['text']
-        assert 'корректный' in send(env,message('wrong email'))['text']
-        confirmed=send(env,message('Buyer@example.test'))
-        assert 'buyer@example.test' not in confirmed['text'].lower()
-        assert 'Подтвердите' in confirmed['text']
+        plan=next(b for row in plans['attachments'][0]['payload']['buttons'] for b in row if b['text']=='15.00 кр. · 150.50 ₽')
+        assert plan=={'type':'open_app','text':'15.00 кр. · 150.50 ₽','web_app':'test_max_bot','payload':'payment_lava_pay-test'}
+        # A launch hint is navigation, never an invoice or a charge.
         with store.transaction() as s:assert s.scalar(select(func.count(PaymentInvoice.id)))==0
-        confirm=callback(choose(confirmed,'Создать счёт'))
-        assert 'Счёт в очереди' in send(env,confirm)['text']
-        assert send(env,confirm) is None
-        assert 'устарела' in send(env,callback(choose(confirmed,'Создать счёт')))['text']
+        q=c.post('/api/v1/payments/quote',headers=auth(1),json={'plan_key':'pay-test','provider':'lava'}).json()
+        payload={'plan_key':q['plan_key'],'provider':q['provider'],'quote':q['quote'],'price_rub_minor':q['price_rub_minor'],'credits_minor':q['credits_minor'],'request_key':str(uuid4()),'email':'buyer@example.test'}
+        created=c.post('/api/v1/payments/invoices',headers=auth(1),json=payload)
+        assert created.status_code in (200,201,202)
+        replay=c.post('/api/v1/payments/invoices',headers=auth(1),json=payload)
+        assert replay.json()['id']==created.json()['id']
+        waiting=send(env,message('/balance'))
+        assert waiting['attachments'][0]['payload']['buttons']==[[{'type':'open_app','text':'Продолжить оплату','web_app':'test_max_bot','payload':'checkout_'+created.json()['id']}]]
         invoice=c.get('/api/v1/payments/active',headers=auth(1)).json()
         assert invoice['status']=='pending_create' and invoice['credits_minor']==1500
         assert c.get('/api/v1/payments/invoices/'+invoice['id'],headers=auth(2)).status_code==404
@@ -156,8 +157,9 @@ def test_native_topup_bot_and_miniapp_share_one_invoice(tmp_path):
         assert 'Отменить неотправленный счёт' not in [b['text'] for row in status['attachments'][0]['payload']['buttons'] for b in row]
         adapter.result=proof(store,invoice['id'],adapter.external);due(store,invoice['id'])
         assert svc.reconcile_once(adapter)=='paid'
-        checked=send(env,callback(choose(status,'Проверить оплату')))
-        assert 'Оплата подтверждена' in checked['text'] and 'https://checkout' not in checked['text']
+        assert status['attachments'][0]['payload']['buttons']==[[link]]
+        checked=send(env,message('/balance'))
+        assert 'Выберите пакет' in checked['text'] and 'https://checkout' not in checked['text']
         assert Wallet(store).balance(uid)==1500
         assert c.get('/api/v1/payments/active',headers=auth(1)).json() is None
     store.engine.dispose()
