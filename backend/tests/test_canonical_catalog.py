@@ -127,3 +127,26 @@ def test_expanded_explicit_only_and_legacy_nb3_route_not_ratio_capable():
     for item in value["items"]:
         item["variants"][0]["settings"]["aspect_ratio"]="16:9"
     assert not intersect(registry(value["items"]),REVIEWED+EXPANDED).variants
+
+
+def video_registry():
+    from apix_max.canonical_catalog import VIDEO_REVIEWED
+    v=VIDEO_REVIEWED[0]
+    return registry([model(),{"model_key":v.canonical_model,"provider_model":v.provider_model,"kind":"video","contract_revision":v.contract_revision,
+        "variants":[{"mode":"text","settings":v.settings.wire(),"max_prompt_bytes":60000,"max_prompt_chars":20000}]}])
+
+def test_finite_happywan_catalog_only_when_explicit_and_no_photo_regression():
+    from apix_max.canonical_catalog import VIDEO_REVIEWED
+    from apix_max.model_policy import NeironychOnly
+    value=video_registry()
+    assert [v.local.canonical_model for v in intersect(value).variants]==["nano-banana-2"]
+    snapshot=intersect(value,REVIEWED+VIDEO_REVIEWED)
+    assert {v.local.canonical_model for v in snapshot.variants}=={"nano-banana-2","happywan"}
+    variant=next(v for v in snapshot.variants if v.local.kind=="video")
+    assert variant.local.canonical_only and (variant.local.local_key,variant.local.local_route_version) not in NeironychOnly().routes
+    prompt="Я"*20000
+    assert snapshot.prepare("happywan",variant.id,snapshot.revision,prompt).exact_quote_body()=={"model":"happywan","prompt":prompt,"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}
+    with pytest.raises(CatalogError):snapshot.prepare("happywan",variant.id,snapshot.revision,prompt+"Я")
+    with pytest.raises(CatalogError):snapshot.prepare("happywan",variant.id,snapshot.revision,"😀"*20000)
+    value["items"][1]["variants"][0]["settings"]["generate_audio"]=True
+    assert [v.local.canonical_model for v in intersect(registry(value["items"]),REVIEWED+VIDEO_REVIEWED).variants]==["nano-banana-2"]

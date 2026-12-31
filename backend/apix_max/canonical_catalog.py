@@ -9,6 +9,7 @@ from .model_policy import NeironychOnly
 from .image_candidates import reviewed_image_candidates
 from .model_registry import load_candidates
 from .model_policy import public_model_ids
+from .omni_candidates import happywan_candidate
 
 KEY=re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 MODEL_ID=re.compile(r"[a-z0-9][a-z0-9.-]{0,127}")
@@ -41,8 +42,25 @@ class TextSettings:
         return {"quality":self.quality,"aspect_ratio":self.aspect_ratio,"count":self.count,**({"resolution":self.resolution} if self.resolution is not None else {})}
 
 @dataclass(frozen=True)
+class VideoSettings:
+    resolution:str
+    duration:int
+    aspect_ratio:str
+    generate_audio:bool
+    count:int
+    @classmethod
+    def parse(cls,value):
+        if not isinstance(value,dict) or set(value)!={"resolution","duration","aspect_ratio","generate_audio","count"}:raise CatalogError()
+        if (not isinstance(value["resolution"],str) or not re.fullmatch(r"[1-9][0-9]{2,3}p",value["resolution"])
+            or type(value["duration"]) is not int or not 1<=value["duration"]<=60
+            or not isinstance(value["aspect_ratio"],str) or not re.fullmatch(r"[1-9][0-9]{0,2}:[1-9][0-9]{0,2}",value["aspect_ratio"])
+            or type(value["generate_audio"]) is not bool or type(value["count"]) is not int or not 1<=value["count"]<=6):raise CatalogError()
+        return cls(**value)
+    def wire(self):return {"resolution":self.resolution,"duration":self.duration,"aspect_ratio":self.aspect_ratio,"generate_audio":self.generate_audio,"count":self.count}
+
+@dataclass(frozen=True)
 class ServerVariant:
-    settings:TextSettings
+    settings:TextSettings|VideoSettings
     max_prompt_bytes:int
     max_prompt_chars:int|None
 
@@ -52,6 +70,7 @@ class ServerModel:
     provider_model:str
     contract_revision:str
     variants:tuple[ServerVariant,...]
+    kind:str
 
 @dataclass(frozen=True)
 class ServerCatalog:
@@ -67,7 +86,7 @@ class ServerCatalog:
         output=[];seen=set()
         for row in rows:
             if (not isinstance(row,dict) or set(row)!={"model_key","provider_model","kind","contract_revision","variants"}
-                or row["kind"]!="image" or not isinstance(row["model_key"],str) or not KEY.fullmatch(row["model_key"])
+                or row["kind"] not in ("image","video") or not isinstance(row["model_key"],str) or not KEY.fullmatch(row["model_key"])
                 or not isinstance(row["provider_model"],str) or not MODEL_ID.fullmatch(row["provider_model"])
                 or not isinstance(row["contract_revision"],str) or not KEY.fullmatch(row["contract_revision"])
                 or row["model_key"] in seen or not isinstance(row["variants"],list) or not 1<=len(row["variants"])<=MAX_VARIANTS):raise CatalogError()
@@ -76,10 +95,10 @@ class ServerCatalog:
                 if (not isinstance(variant,dict) or set(variant)!={"mode","settings","max_prompt_bytes","max_prompt_chars"}
                     or variant["mode"]!="text" or type(variant["max_prompt_bytes"]) is not int or not 1<=variant["max_prompt_bytes"]<=65536
                     or variant["max_prompt_chars"] is not None and (type(variant["max_prompt_chars"]) is not int or not 1<=variant["max_prompt_chars"]<=20000)):raise CatalogError()
-                settings=TextSettings.parse(variant["settings"])
+                settings=(TextSettings if row["kind"]=="image" else VideoSettings).parse(variant["settings"])
                 if settings in settings_seen:raise CatalogError()
                 settings_seen.add(settings);variants.append(ServerVariant(settings,variant["max_prompt_bytes"],variant["max_prompt_chars"]))
-            output.append(ServerModel(row["model_key"],row["provider_model"],row["contract_revision"],tuple(variants)))
+            output.append(ServerModel(row["model_key"],row["provider_model"],row["contract_revision"],tuple(variants),row["kind"]))
         return cls(value["revision"],tuple(output))
 
 @dataclass(frozen=True)
@@ -92,6 +111,7 @@ class LocalVariant:
     settings:TextSettings
     max_prompt_chars:int
     canonical_only:bool=False
+    kind:str="image"
 
 # Deliberately finite compatibility review. Do not construct combinations
 # from independent quality/ratio/count arrays, or activate just because a
@@ -110,10 +130,29 @@ EXPANDED=(
     LocalVariant("nano-banana-3","nano-banana-3","canonical-nb3-text-1k-1to1-v1","nano-banana-3","canonical-only:tg-b37c567d:nano-banana-3",TextSettings("1K","1:1",1),4000,True),
 )
 
+# Canonical-only HappyWan finite direct TG #471 contract. A local
+# existing reviewed HappyWan transport verifies exact model and supported
+# settings; no local dispatch route is selected by this mapping.
+VIDEO_REVIEWED=(LocalVariant("happywan","happywan","canonical-happywan-text-480p-4s-9to16-silent-v1",
+    "happywan","canonical-only:tg-34b1a4f4:happywan",VideoSettings("480p",4,"9:16",False,1),20000,True,"video"),)
+
+def video_enabled(env=os.environ):
+    return env.get("APIX_MAX_CANONICAL_VIDEO_PILOT_ENABLED")=="1"
+
 def expanded(env=os.environ):
     return env.get("APIX_MAX_CANONICAL_PHOTO_EXPANSION_ENABLED")=="1"
 
 def locally_verified(local):
+    if local.kind=="video":
+        if local!=VIDEO_REVIEWED[0] or local.provider_model not in public_model_ids():return False
+        spec,route=happywan_candidate(expanded=True,edit=True)
+        verified=NeironychOnly().routes.get((local.local_key,route.version));settings=local.settings
+        return (verified==route and route.kind=="video" and route.upstream_model==local.provider_model
+            and "text" in route.allowed_modes and route.generate_audio_option and route.require_billed_duration
+            and settings.duration in route.video_durations and settings.resolution in route.video_resolutions
+            and settings.aspect_ratio in route.video_ratios and settings.count==1 and settings.generate_audio is False
+            and "text" in spec.modes and settings.count in spec.counts and local.max_prompt_chars<=spec.max_prompt
+            and (local.local_key,local.local_route_version) not in NeironychOnly().routes)
     if local.canonical_only:
         exact=EXPANDED[-1]
         if local!=exact or local.provider_model not in public_model_ids():return False
@@ -162,7 +201,7 @@ class CatalogSnapshot:
         rows={}
         for variant in self.variants:
             local=variant.local
-            row=rows.setdefault(local.canonical_model,{"model_key":local.canonical_model,"kind":"image","contract_revision":local.contract_revision,"variants":[]})
+            row=rows.setdefault(local.canonical_model,{"model_key":local.canonical_model,"kind":local.kind,"contract_revision":local.contract_revision,"variants":[]})
             row["variants"].append(variant.public())
         return {"revision":self.revision,"items":list(rows.values())}
     def prepare(self,model_key,variant_id,catalog_revision,prompt):
@@ -196,7 +235,7 @@ def intersect(value,reviewed=REVIEWED):
     for row in server.items:
         for remote in row.variants:
             local=next((v for v in locals_ if v.canonical_model==row.model_key and v.provider_model==row.provider_model
-                and v.contract_revision==row.contract_revision and v.settings==remote.settings),None)
+                and v.contract_revision==row.contract_revision and v.kind==row.kind and v.settings==remote.settings),None)
             if local:
                 approved.append(ApprovedVariant(local,remote.max_prompt_bytes,min(local.max_prompt_chars,remote.max_prompt_chars or local.max_prompt_chars)))
     return CatalogSnapshot(server.revision,tuple(approved))
@@ -206,16 +245,16 @@ def enabled(env=os.environ):
 
 class CanonicalCatalogClient:
     """Server-only signed GET and pure verified intersection. Default closed."""
-    def __init__(self,client:CanonicalClient,owner_max_id:int,*,allow=False,expand=False):
+    def __init__(self,client:CanonicalClient,owner_max_id:int,*,allow=False,expand=False,video=False):
         if type(owner_max_id) is not int or not 1<=owner_max_id<2**63:raise ValueError("Explicit catalog owner required")
-        self.client=client;self.owner=owner_max_id;self.allow=allow;self.expand=expand
+        self.client=client;self.owner=owner_max_id;self.allow=allow;self.expand=expand;self.video=video
     @classmethod
     def from_env(cls,client,env):
         owner=env.get("APIX_MAX_CANONICAL_NB2_OWNER_MAX_ID","")
         if not re.fullmatch(r"[1-9][0-9]{0,18}",owner):raise ValueError("Explicit catalog owner required")
         if env.get("APIX_MAX_CANONICAL_READ_ENABLED")!="1" or env.get("APIX_MAX_CANONICAL_NB2_PILOT_ENABLED")!="1":raise ValueError("Catalog requires canonical owner pilot")
-        return cls(client,int(owner),allow=enabled(env),expand=expanded(env))
+        return cls(client,int(owner),allow=enabled(env),expand=expanded(env),video=video_enabled(env))
     def read(self,actor):
         if not self.allow or type(actor) is not int or actor!=self.owner:raise CatalogError(403)
         if self.client.me(actor).get("linked") is not True:raise CatalogError(403)
-        return intersect(self.client._call(actor,"GET","/catalog"),REVIEWED+EXPANDED if self.expand else REVIEWED)
+        return intersect(self.client._call(actor,"GET","/catalog"),REVIEWED+(EXPANDED if self.expand else ())+(VIDEO_REVIEWED if self.video else ()))

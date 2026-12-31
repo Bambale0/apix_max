@@ -1,11 +1,11 @@
 """Durable MAX transport intent; canonical TG is sole writer."""
 from datetime import datetime,timezone,timedelta
 from uuid import uuid4
-from sqlalchemy import select,update
+from sqlalchemy import select,update,delete
 from sqlalchemy.exc import IntegrityError
-from .db import User,CanonicalGenerationIntent as Intent,CanonicalPhotoDraft as Draft
+from .db import User,CanonicalGenerationIntent as Intent,CanonicalPhotoDraft as Draft,CanonicalVideoDraft
 from .canonical_client import CanonicalError
-from .canonical_pilot_client import PilotError,MODEL,MODELS,valid_uuid
+from .canonical_pilot_client import PilotError,MODEL,MODELS,VIDEO_MODEL,valid_uuid
 from . import canonical_repeat_client as repeat
 
 ACTIVE=("quoted","admitting","unknown","processing")
@@ -25,7 +25,7 @@ class CanonicalPilot:
         if account.get("linked") is not True:raise PilotError(403,"unlinked")
         return account["account_id"]
     def view(self,row):
-        return {"id":row.id,"status":row.state,"job_id":row.job_id,"model":row.model_key,
+        return {"id":row.id,"status":row.state,"job_id":row.job_id,"model":row.model_key,"kind":"video" if row.model_key==VIDEO_MODEL else "image",**({"actual_credits":row.actual_credits} if row.model_key==VIDEO_MODEL else {}),
             "credits":row.credits,"expires_at":utc(row.expires_at).isoformat(),
             "recovery_required":bool(row.recovery_required or row.state in ("admitting","unknown")),
             "error_code":row.error_code,"delivery":row.delivery,"media_available":row.state=="done",
@@ -75,8 +75,9 @@ class CanonicalPilot:
             variant_id,contract_revision=variant.id,variant.local.contract_revision
         return self._quote(user_id,actor,account,lambda:repeat.quote(self.client,actor,source,expected_revision),
                            model_key=MODEL,variant_id=variant_id,contract_revision=contract_revision,source_id=ident,source_revision=expected_revision)
-    def quote(self,user_id,actor,prompt,catalog_revision=None,variant_id=None,*,native=False,model_key=MODEL):
+    def quote(self,user_id,actor,prompt,catalog_revision=None,variant_id=None,*,native=False,model_key=MODEL,expected_account=None):
         account=self._who(user_id,actor);prepared=None
+        if expected_account is not None and account!=expected_account:raise PilotError(409,"account_conflict")
         if model_key not in MODELS:raise PilotError(422,'invalid_body')
         if self.catalog:
             snapshot,variant=self.catalog_variant(actor,model_key)
@@ -85,7 +86,8 @@ class CanonicalPilot:
             prepared=snapshot.prepare(model_key,variant_id,catalog_revision,prompt)
             prompt=prepared.prompt
         elif model_key!=MODEL or catalog_revision is not None or variant_id is not None:raise PilotError(422,'invalid_body')
-        return self._quote(user_id,actor,account,lambda:self.client.photo_quote(actor,prompt,model=model_key,prepared=prepared),
+        fetch=(lambda:self.client.video_quote(actor,prompt,prepared=prepared)) if model_key==VIDEO_MODEL else (lambda:self.client.photo_quote(actor,prompt,model=model_key,prepared=prepared))
+        return self._quote(user_id,actor,account,fetch,
                            model_key=model_key,variant_id=prepared.variant_id if prepared else None,contract_revision=prepared.contract_revision if prepared else None)
     def _quote(self,user_id,actor,account,fetch_quote,*,model_key=MODEL,variant_id=None,contract_revision=None,source_id=None,source_revision=None):
         # A previous ambiguous admission must hold the slot indefinitely.
@@ -122,10 +124,11 @@ class CanonicalPilot:
             row=self._owned(s,user_id,account,ident)
             if row.model_key!=receipt["model"] or row.credits!=receipt["credits"] or row.job_id and row.job_id!=receipt["job_id"]:raise PilotError()
             if row.state in ("done","failed"):
-                if row.state!=receipt["status"]:raise PilotError()
+                if row.state!=receipt["status"] or row.model_key==VIDEO_MODEL and row.actual_credits!=receipt.get("actual_credits"):raise PilotError()
                 return self.view(row)
             if row.state not in ("admitting","unknown","processing"):raise PilotError()
             values={"state":receipt["status"],"job_id":receipt["job_id"],"recovery_required":receipt["recovery_required"],"error_code":None,"updated_at":now()}
+            if row.model_key==VIDEO_MODEL:values["actual_credits"]=receipt["actual_credits"]
             if receipt["status"]=="done" and row.delivery=="none":values["delivery"]="pending"
             s.execute(update(Intent).where(Intent.id==ident,Intent.state.in_(("admitting","unknown","processing"))).values(**values))
             s.refresh(row);return self.view(row)
@@ -198,10 +201,14 @@ class CanonicalPilot:
         with self.store.transaction() as s:
             row=self._owned(s,user_id,account,ident)
             if row.state!="done" or not row.job_id:raise PilotError(404,"not_found")
-            job=row.job_id
-        data,mime=self.client.photo_media(actor,job)
-        if self._who(user_id,actor)!=account:raise PilotError(403,"unavailable")
-        return data,mime
+            job,model=row.job_id,row.model_key
+        data,mime=self.client.video_media(actor,job) if model==VIDEO_MODEL else self.client.photo_media(actor,job)
+        try:
+            if self._who(user_id,actor)!=account:raise PilotError(403,"unavailable")
+            return data,mime
+        except Exception:
+            if model==VIDEO_MODEL:data.close()
+            raise
     def draft(self,user_id,awaiting=None,*,model_key=MODEL,variant_id=None,catalog_revision=None):
         with self.store.transaction() as s:
             row=s.get(Draft,user_id)
@@ -218,6 +225,8 @@ class CanonicalPilot:
             return row.model_key,row.variant_id,row.catalog_revision
     def poll_once(self):
         with self.store.transaction() as s:
+            # Raw native video draft TTL; never touches legacy or money.
+            s.execute(delete(CanonicalVideoDraft).where(CanonicalVideoDraft.updated_at<=now()-timedelta(minutes=30)))
             row=s.execute(select(Intent.id,Intent.user_id,User.max_user_id).join(User,User.id==Intent.user_id).where(
                 Intent.state.in_(("admitting","unknown","processing")),User.max_user_id==self.owner,
                 User.is_blocked.is_(False)).order_by(Intent.updated_at).limit(1)).first()
@@ -239,16 +248,29 @@ class CanonicalPilot:
             obj=self._owned(s,row.user_id,account,row.id)
             claimed=s.scalar(update(Intent).where(Intent.id==obj.id,Intent.state=="done",Intent.delivery=="pending").values(delivery="sending",updated_at=now()).returning(Intent.id))
         if claimed is None:return "busy"
-        result="unknown";mid=None
+        result="unknown";mid=None;stream=None
         try:
-            from .media import Output
+            from .media import Output,StreamedOutput,MAX_VIDEO_RESULT_BYTES
             data,mime=self.media(row.user_id,row.max_user_id,row.id)
-            attachment=transport.upload("image",Output(data,"canonical-result."+{"image/jpeg":"jpg","image/png":"png","image/webp":"webp","image/gif":"gif","image/bmp":"bmp"}[mime],mime))
-            if self._who(row.user_id,row.max_user_id)!=account:raise PilotError(403,"unavailable")
-            outcome,mid=transport.deliver(row.max_user_id,"Фото готово. Результат также доступен в приложении.",attachment)
-            result=outcome if outcome in ("sent","rejected") else "unknown"
+            if isinstance(data,StreamedOutput):
+                stream=data
+                # Delivery cap is transport-specific; the paid result remains
+                # accessible via the owner-signed Mini App media endpoint.
+                if data.size_bytes>getattr(transport,"video_result_max_bytes",MAX_VIDEO_RESULT_BYTES):
+                    result="app_only"
+                    attachment=None
+                else:attachment=transport.upload("video",data)
+                label="Видео"
+            else:
+                attachment=transport.upload("image",Output(data,"canonical-result."+{"image/jpeg":"jpg","image/png":"png","image/webp":"webp","image/gif":"gif","image/bmp":"bmp"}[mime],mime));label="Фото"
+            if result!="app_only":
+                if self._who(row.user_id,row.max_user_id)!=account:raise PilotError(403,"unavailable")
+                outcome,mid=transport.deliver(row.max_user_id,label+" готово. Результат также доступен в приложении.",attachment)
+                result=outcome if outcome in ("sent","rejected") else "unknown"
         except (CanonicalError,ValueError,TypeError,KeyError,OSError):pass
         except Exception:pass  # delivery uncertainty, never automatic retry
+        finally:
+            if stream is not None:stream.close()
         with self.store.transaction() as s:
             s.execute(update(Intent).where(Intent.id==row.id,Intent.delivery=="sending").values(delivery=result,delivery_mid=mid if result=="sent" else None,updated_at=now()))
         return result

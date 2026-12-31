@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, LargeBinary, String, Index, UniqueConstraint, text, create_engine, event, select
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, LargeBinary, String, Text, Index, UniqueConstraint, text, create_engine, event, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -128,6 +128,7 @@ class CanonicalGenerationIntent(Base):
     source_id:Mapped[int|None]=mapped_column(Integer,nullable=True)
     source_revision:Mapped[int|None]=mapped_column(BigInteger,nullable=True)
     credits:Mapped[str]=mapped_column(String(64),nullable=False)
+    actual_credits:Mapped[str|None]=mapped_column(String(64),nullable=True)
     expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
     state:Mapped[str]=mapped_column(String(24),nullable=False)
     job_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
@@ -146,6 +147,22 @@ class CanonicalPhotoDraft(Base):
     model_key:Mapped[str]=mapped_column(String(64),nullable=False,default="nano-banana-2",server_default="nano-banana-2")
     variant_id:Mapped[str|None]=mapped_column(String(64),nullable=True)
     catalog_revision:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalVideoDraft(Base):
+    """Owner-scoped short-lived raw prompt buffer, never a financial record."""
+    __tablename__="max_canonical_video_drafts"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    draft_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    variant_id:Mapped[str]=mapped_column(String(64),nullable=False)
+    catalog_revision:Mapped[str]=mapped_column(String(64),nullable=False)
+    prompt:Mapped[str]=mapped_column(Text,nullable=False)
+    revision:Mapped[int]=mapped_column(Integer,nullable=False)
+    last_stamp:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    overflow:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    state:Mapped[str]=mapped_column(String(16),nullable=False)
     updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
