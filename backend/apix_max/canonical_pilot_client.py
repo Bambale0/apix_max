@@ -10,7 +10,9 @@ import httpx
 from .canonical_client import CanonicalClient,CanonicalError,DECIMAL,MAX_RESPONSE
 
 MODEL="nano-banana-2"
-PHOTO_MODELS=frozenset((MODEL,"nano-banana-2.1","nano-banana-3","nano-banana-pro"))
+MUSE_MODEL="muse-image-2"
+SEEDREAM_MODEL="seedream/5-pro-text-to-image"
+PHOTO_MODELS=frozenset((MODEL,"nano-banana-2.1","nano-banana-3","nano-banana-pro",MUSE_MODEL,SEEDREAM_MODEL))
 VIDEO_MODEL="happywan"
 SEEDANCE_MODEL="bytedance/seedance-2-5"
 VIDEO_MODELS=frozenset((VIDEO_MODEL,SEEDANCE_MODEL))
@@ -63,8 +65,10 @@ class CanonicalPilotClient(CanonicalClient):
         except (httpx.HTTPError,ValueError,TypeError):raise PilotError() from None
     def photo_quote(self,actor,prompt,*,model=MODEL,prepared=None):
         if model not in PHOTO_MODELS or not isinstance(prompt,str) or not prompt.strip() or len(prompt)>20000:raise PilotError(422,"invalid_body")
-        body={"model":model,"prompt":prompt,"quality":"1K","aspect_ratio":"1:1","count":1}
+        body={"model":model,"prompt":prompt,"quality":"basic" if model==SEEDREAM_MODEL else "1K","aspect_ratio":"1:1","count":1}
         if prepared is not None and prepared.exact_quote_body()!=body or model!=MODEL and prepared is None:raise PilotError(422,"invalid_body")
+        if model==SEEDREAM_MODEL and (len(prompt)>5000 or len(prompt.encode("utf-8"))>20000):raise PilotError(422,"invalid_body")
+        if model==MUSE_MODEL and (len(prompt)>4000 or len(prompt.encode("utf-8"))>16000):raise PilotError(422,"invalid_body")
         v=self._pilot_call(actor,"POST","/internal/v1/generations/quote",body)
         if not valid_uuid(v.get("quote_id")) or v.get("model")!=model:raise PilotError()
         return {"quote_id":v["quote_id"],"credits":price(v.get("credits")),"expires_at":parse_time(v.get("expires_at"))}

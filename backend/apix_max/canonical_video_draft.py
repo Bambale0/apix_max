@@ -1,15 +1,24 @@
-"""Short-lived native HappyWan text draft; exact paste chunks and explicit quote."""
+"""Short-lived canonical long-prompt draft; legacy video table reused.
+
+Model-bound exact paste chunks for video and long Seedream photo text.
+No migration or second prompt table is necessary.
+"""
 from datetime import timedelta
 from uuid import uuid4
 from sqlalchemy import select,update,delete
 from .db import CanonicalVideoDraft as Draft
 from .canonical_pilot import now,utc
-from .canonical_pilot_client import PilotError,VIDEO_MODEL,VIDEO_MODELS,valid_uuid
+from .canonical_pilot_client import PilotError,VIDEO_MODEL,VIDEO_MODELS,SEEDREAM_MODEL,valid_uuid
 from .canonical_catalog import canonical_json
 from .prompt_compose import compose,OVERFLOW
 
 TTL=timedelta(minutes=30)
-SETTINGS={"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}
+VIDEO_SETTINGS={"resolution":"480p","duration":4,"aspect_ratio":"9:16","generate_audio":False,"count":1}
+LONG_MODELS=VIDEO_MODELS|{SEEDREAM_MODEL}
+def settings_for(model):
+    if model==SEEDREAM_MODEL:return {"quality":"basic","aspect_ratio":"1:1","count":1}
+    if model in VIDEO_MODELS:return VIDEO_SETTINGS
+    raise PilotError(422,"invalid_body")
 
 class VideoDrafts:
     def __init__(self,pilot):
@@ -34,7 +43,7 @@ class VideoDrafts:
             self.clear(user,view["draft_id"]);return None
         return view
     def begin(self,user,actor,stamp,model=VIDEO_MODEL):
-        if model not in VIDEO_MODELS:raise PilotError(422,"invalid_body")
+        if model not in LONG_MODELS:raise PilotError(422,"invalid_body")
         account=self.pilot._who(user,actor)
         if self.pilot.active(user,actor):raise PilotError(409,"active_intent")
         snapshot,v=self.pilot.catalog_variant(actor,model)
@@ -55,7 +64,7 @@ class VideoDrafts:
             prompt=result.get("prompt",row.prompt)
             out_of_order=event.timestamp<row.last_stamp
             try:
-                overflow=(not ok and result.get("prompt_overflow",False)) or out_of_order or len(prompt.encode("utf-8"))>row.max_prompt_bytes or len(canonical_json({"model":row.model_key,"prompt":prompt,**SETTINGS}))>65536
+                overflow=(not ok and result.get("prompt_overflow",False)) or out_of_order or len(prompt.encode("utf-8"))>row.max_prompt_bytes or len(canonical_json({"model":row.model_key,"prompt":prompt,**settings_for(row.model_key)}))>65536
             except UnicodeError:overflow=True
             if overflow:prompt=row.prompt
             if not ok and not overflow:raise PilotError(422,"invalid_body")

@@ -2,7 +2,7 @@ import {useEffect,useRef,useState} from "react";
 import type {MiniAppApi} from "@/lib/api";
 import {readMaxInitData} from "@/lib/max";
 
-const names:Record<string,string>={"nano-banana-2":"Nano Banana 2","nano-banana-2.1":"Nano Banana 2.1","nano-banana-3":"Nano Banana 3","nano-banana-pro":"Nano Banana Pro","happywan":"HappyWan","bytedance/seedance-2-5":"Seedance 2.5"};
+const names:Record<string,string>={"nano-banana-2":"Nano Banana 2","nano-banana-2.1":"Nano Banana 2.1","nano-banana-3":"Nano Banana 3","nano-banana-pro":"Nano Banana Pro","happywan":"HappyWan","bytedance/seedance-2-5":"Seedance 2.5","muse-image-2":"Muse Image 2","seedream/5-pro-text-to-image":"Seedream 5 Pro"};
 type CatalogChoice={modelKey:string;kind:"image"|"video";catalogRevision:string;variantId:string;maxChars:number;maxBytes:number};
 export type CanonicalPhotoIntent={source_id?:string|null;source_revision?:number|null;admission_enabled?:boolean;model?:string;kind?:"image"|"video";actual_credits?:string|null;id:string;status:"quoted"|"admitting"|"unknown"|"processing"|"done"|"failed"|"rejected"|"expired"|"cancelled";job_id:string|null;credits:string;expires_at:string;recovery_required:boolean;delivery:string;media_available:boolean;error_code:string|null};
 type Intent=CanonicalPhotoIntent;
@@ -52,8 +52,8 @@ export function CanonicalPhoto({api,catalogMode=false,externalIntent}:{api:MiniA
       for(const row of data.items){
         if(!Object.prototype.hasOwnProperty.call(names,row.model_key))continue;
         const video=isVideo(row.model_key);if(row.kind!==(video?"video":"image"))continue;
-        const variant=row.variants.find(v=>v.mode==="text"&&v.settings.count===1&&(video?v.settings.resolution==="480p"&&v.settings.duration===4&&v.settings.aspect_ratio==="9:16"&&v.settings.generate_audio===false&&v.settings.quality===undefined:v.settings.quality==="1K"&&v.settings.aspect_ratio==="1:1"&&v.settings.resolution===undefined&&v.settings.duration===undefined&&v.settings.generate_audio===undefined));
-        if(variant&&/^[a-f0-9]{64}$/.test(data.revision)&&/^[a-f0-9]{64}$/.test(variant.variant_id)&&Number.isSafeInteger(variant.max_prompt_chars)&&variant.max_prompt_chars>0&&variant.max_prompt_chars<=(row.model_key==="bytedance/seedance-2-5"?40000:video?20000:4000)&&Number.isSafeInteger(variant.max_prompt_bytes)&&variant.max_prompt_bytes>0&&variant.max_prompt_bytes<=(row.model_key==="bytedance/seedance-2-5"?40000:video?60000:16000))approved.push({modelKey:row.model_key,kind:video?"video":"image",catalogRevision:data.revision,variantId:variant.variant_id,maxChars:variant.max_prompt_chars,maxBytes:variant.max_prompt_bytes});
+        const variant=row.variants.find(v=>v.mode==="text"&&v.settings.count===1&&(video?v.settings.resolution==="480p"&&v.settings.duration===4&&v.settings.aspect_ratio==="9:16"&&v.settings.generate_audio===false&&v.settings.quality===undefined:v.settings.quality===(row.model_key==="seedream/5-pro-text-to-image"?"basic":"1K")&&v.settings.aspect_ratio==="1:1"&&v.settings.resolution===undefined&&v.settings.duration===undefined&&v.settings.generate_audio===undefined));
+        if(variant&&/^[a-f0-9]{64}$/.test(data.revision)&&/^[a-f0-9]{64}$/.test(variant.variant_id)&&Number.isSafeInteger(variant.max_prompt_chars)&&variant.max_prompt_chars>0&&variant.max_prompt_chars<=(row.model_key==="bytedance/seedance-2-5"?40000:video?20000:row.model_key==="seedream/5-pro-text-to-image"?5000:4000)&&Number.isSafeInteger(variant.max_prompt_bytes)&&variant.max_prompt_bytes>0&&variant.max_prompt_bytes<=(row.model_key==="bytedance/seedance-2-5"?40000:video?60000:row.model_key==="seedream/5-pro-text-to-image"?20000:16000))approved.push({modelKey:row.model_key,kind:video?"video":"image",catalogRevision:data.revision,variantId:variant.variant_id,maxChars:variant.max_prompt_chars,maxBytes:variant.max_prompt_bytes});
       }
       setChoices(approved);setSelected(old=>approved.some(v=>v.modelKey===old)?old:approved.length===1?approved[0].modelKey:"");
     }catch{if(safe()&&!signal.aborted)setError("Общий каталог недоступен. Новые запуски закрыты.");}
@@ -81,7 +81,7 @@ export function CanonicalPhoto({api,catalogMode=false,externalIntent}:{api:MiniA
   const quote=()=>void run(async signal=>{
     if(activeState(currentRef.current)||!prompt.trim()||catalogMode&&!choice)return;
     if(Array.from(prompt).length>(choice?.maxChars??20000)||choice&&new TextEncoder().encode(prompt).length>choice.maxBytes){setError("Промпт превышает допустимый объём модели.");return;}
-    if(new TextEncoder().encode(JSON.stringify({model:choice?.modelKey??"nano-banana-2",prompt,...(choice?.kind==="video"?{resolution:"480p",duration:4,aspect_ratio:"9:16",generate_audio:false,count:1}:{quality:"1K",aspect_ratio:"1:1",count:1})})).length>65536){setError("Промпт превышает допустимый объём 64 КиБ.");return;}
+    if(new TextEncoder().encode(JSON.stringify({model:choice?.modelKey??"nano-banana-2",prompt,...(choice?.kind==="video"?{resolution:"480p",duration:4,aspect_ratio:"9:16",generate_audio:false,count:1} :{quality:choice?.modelKey==="seedream/5-pro-text-to-image"?"basic":"1K",aspect_ratio:"1:1",count:1})})).length>65536){setError("Промпт превышает допустимый объём 64 КиБ.");return;}
     adopt(await request<Intent>("/quote",signal,{prompt,...(catalogMode&&choice?{catalog_revision:choice.catalogRevision,variant_id:choice.variantId,...(choice.modelKey!=="nano-banana-2"?{model_key:choice.modelKey}:{})}:{})}));
   });
   const action=(operation:"admit"|"cancel")=>void run(async signal=>{
