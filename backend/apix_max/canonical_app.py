@@ -4,12 +4,12 @@ import json
 from datetime import datetime,timezone
 from pathlib import Path
 from fastapi import Depends,FastAPI,Header,HTTPException,Query,Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse,Response
 from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy import select,update
-from pydantic import BaseModel,Field
+from pydantic import BaseModel,Field,ConfigDict
 from .auth import verify_launch,InvalidLaunch
 from .bot import parse_command
 from .db import User,BotReply
@@ -18,8 +18,15 @@ from .canonical_client import CanonicalError,UUID
 class MediaRead(BaseModel):
     handle:str=Field(min_length=1,max_length=4096)
 
-def create_read_app(settings,store,client,owner_max_id=None):
+class PhotoQuote(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    prompt:str=Field(min_length=1,max_length=20000)
+
+def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
     app=FastAPI(title="APIX MAX canonical read",docs_url=None,redoc_url=None,openapi_url=None)
+    from .canonical_pilot import CanonicalPilot
+    from .canonical_pilot_client import PilotError,valid_uuid
+    pilot=CanonicalPilot(store,client,pilot_owner) if pilot_owner is not None else None
     def authorize(identity):
         if owner_max_id is not None and identity.max_user_id!=owner_max_id:raise HTTPException(403,"Доступ ограничен")
         with store.transaction() as s:
@@ -54,7 +61,7 @@ def create_read_app(settings,store,client,owner_max_id=None):
     @app.get("/api/v1/canonical/me")
     def me(who=Depends(actor)):
         view=safe_call(client.me,who[1])
-        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3]}
+        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]))} if pilot else {})}
     @app.post("/api/v1/canonical/links/challenges")
     def begin(who=Depends(actor)):return safe_call(client.link,who[1])
     @app.get("/api/v1/canonical/links/challenges/{ident}")
@@ -81,9 +88,39 @@ def create_read_app(settings,store,client,owner_max_id=None):
                 if not block:break
                 yield block
         return StreamingResponse(chunks(),media_type=mime,background=BackgroundTask(file.close),headers={"Content-Length":str(size),"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"})
+    if pilot:
+        def pilot_call(fn,*args):
+            try:return fn(*args)
+            except PilotError as exc:
+                raise HTTPException(exc.status,{"code":exc.code}) from None
+            except CanonicalError as exc:raise HTTPException(exc.status,{"code":"unavailable"}) from None
+        @app.get("/api/v1/canonical/generations/active")
+        def photo_active(who=Depends(actor)):return pilot_call(pilot.active,who[0],who[1])
+        @app.get("/api/v1/canonical/generations/history")
+        def photo_history(who=Depends(actor)):return pilot_call(pilot.history,who[0],who[1])
+        @app.post("/api/v1/canonical/generations/quote",status_code=201)
+        async def photo_quote(request:Request,who=Depends(actor)):
+            raw=bytearray()
+            async for part in request.stream():
+                raw.extend(part)
+                if len(raw)>65536:raise HTTPException(413,{"code":"body_too_large"})
+            try:q=PhotoQuote.model_validate_json(raw)
+            except ValueError:raise HTTPException(422,{"code":"invalid_body"}) from None
+            return await run_in_threadpool(pilot_call,pilot.quote,who[0],who[1],q.prompt)
+        @app.post("/api/v1/canonical/generations/{ident}/admit",status_code=202)
+        def photo_admit(ident:str,who=Depends(actor)):return pilot_call(pilot.admit,who[0],who[1],ident)
+        @app.post("/api/v1/canonical/generations/{ident}/cancel")
+        def photo_cancel(ident:str,who=Depends(actor)):return pilot_call(pilot.cancel,who[0],who[1],ident)
+        @app.get("/api/v1/canonical/generations/{ident}")
+        def photo_status(ident:str,who=Depends(actor)):return pilot_call(pilot.status,who[0],who[1],ident)
+        @app.get("/api/v1/canonical/generations/{ident}/media")
+        def photo_media(ident:str,who=Depends(actor)):
+            raw,mime=pilot_call(pilot.media,who[0],who[1],ident)
+            return Response(raw,media_type=mime,headers={"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"})
     def button(label,payload):return {"type":"callback","text":label,"payload":"apix:canonical:"+payload}
-    def body(text,rows=(),pairing=False):
+    def body(text,rows=(),pairing=False,photo=False):
         menu=[[button("Связать аккаунт","link"),button("Баланс","me")],[button("Лента","feed")],[{"type":"open_app","text":"Открыть приложение","web_app":settings.bot_username}]]
+        if photo:menu.insert(0,[button("Создать фото · Nano Banana 2","photo")])
         return {"text":text[:4000],"attachments":[{"type":"inline_keyboard","payload":{"buttons":[*rows,*menu]}}],"_canonical_reply":True,**({"_canonical_pairing":True} if pairing else {})}
     def link_body(v):
         state=v["state"];ident=v["challenge_id"];code=v.get("code")
@@ -97,10 +134,58 @@ def create_read_app(settings,store,client,owner_max_id=None):
             if state=="pending_max":rows.append([button("Подтвердить привязку","confirm:"+ident)])
             rows.append([button("Отменить привязку","cancel:"+ident)])
         return body(text,rows,pairing=bool(code))
+    def photo_body(v):
+        state=v["status"];ident=v["id"]
+        msgs={"quoted":"Nano Banana 2 · 1K · 1:1 · 1 фото. Кредиты по расчёту: "+v["credits"]+".",
+              "admitting":"Запуск проверяется. Не отправляйте запрос повторно.","unknown":"Статус запуска уточняется. Повторный запуск заблокирован.",
+              "processing":"Фото готовится. Статус можно проверить.","done":"Фото готово. Результат доступен в приложении.",
+              "failed":"Генерация не выполнена. Статус и баланс сверяются в общем аккаунте.",
+              "rejected":"Запуск отклонён. Новый запрос возможен после проверки условий.",
+              "expired":"Срок расчёта истёк.","cancelled":"Черновик закрыт."}
+        rows=[]
+        if state=="quoted":rows=[[button("Подтвердить запуск","photo_admit:"+ident)],[button("Отменить черновик","photo_cancel:"+ident)]]
+        elif state in ("admitting","unknown","processing"):rows=[[button("Проверить статус","photo_status:"+ident)]]
+        return body(msgs.get(state,"Статус проверяется."),rows,photo=True)
+    def photo_handle(cmd,who,action):
+        if not pilot or not pilot.allowed(who[1]):return None
+        user,actor=who[:2]
+        if cmd.name in ("/start","/menu"):
+            pilot.draft(user,False)
+            return None
+        if cmd.name=="/photo" or action=="photo":
+            active=pilot.active(user,actor)
+            if active:return photo_body(active)
+            pilot.draft(user,True)
+            return body("Nano Banana 2 · 1K · 1:1 · 1 фото. Пришлите текстовый промпт одним сообщением (до 4000 символов). Сначала покажем цену.",photo=True)
+        if cmd.name=="/cancel":
+            pilot.draft(user,False)
+            active=pilot.active(user,actor)
+            if active and active["status"]=="quoted":return photo_body(pilot.cancel(user,actor,active["id"]))
+            if active:return photo_body(active)
+            return body("Черновик закрыт.",photo=True)
+        if cmd.name=="text" and pilot.draft(user):
+            quote=pilot.quote(user,actor,cmd.raw_text or cmd.value)
+            pilot.draft(user,False)
+            return photo_body(quote)
+        if action.startswith(("photo_admit:","photo_status:","photo_cancel:")):
+            method,ident=action.split(":",1)
+            if not valid_uuid(ident):return body("Запрос недоступен.",photo=True)
+            fn={"photo_admit":pilot.admit,"photo_status":pilot.status,"photo_cancel":pilot.cancel}[method]
+            return photo_body(fn(user,actor,ident))
+        return None
     def handle(cmd,who):
         actor_id=who[1];name=cmd.name
         action=cmd.value.removeprefix("apix:canonical:") if name=="callback" and cmd.value.startswith("apix:canonical:") else ""
-        if name in ("/start","/menu","/help"):return body("APIX · общий аккаунт. Пока только привязка, баланс и просмотр общей ленты. Покупки и генерация закрыты. Старые MAX работы и баланс не перенесены.")
+        if pilot and pilot.allowed(actor_id):
+            try:
+                result=photo_handle(cmd,who,action)
+                if result is not None:return result
+            except PilotError as error:
+                message={"unlinked":"Сначала свяжите аккаунт Telegram.","active_intent":"Есть активный запуск. Проверьте его статус.","invalid_body":"Промпт не подходит. Пришлите текст одним сообщением.","body_too_large":"Промпт слишком длинный.","insufficient_funds":"Недостаточно кредитов в общем аккаунте."}.get(error.code,"Запуск или общий сервис недоступен. Проверьте статус.")
+                return body(message,photo=True)
+        if name in ("/start","/menu","/help"):
+            available=bool(pilot and pilot.allowed(actor_id))
+            return body("APIX · общий аккаунт. Привязка, баланс и просмотр общей ленты. "+("Пилот Nano Banana 2 доступен после привязки." if available else "Покупки и генерация закрыты.")+" Старые MAX работы и баланс не перенесены.",photo=available)
         if name=="/balance" or action=="me":
             v=client.me(actor_id)
             text="Общий аккаунт не связан." if not v["linked"] else f'Общий баланс: {v["credits"]} кредитов.\nРеферальный баланс: {v["referral_balance_rub"]} ₽.'
