@@ -1,12 +1,13 @@
 import {useEffect,useRef,useState} from "react";
-import {CanonicalPhoto} from "@/components/canonical-photo";
+import {CanonicalPhoto,type CanonicalPhotoIntent} from "@/components/canonical-photo";
+import {CanonicalRepeat} from "./canonical-repeat";
 import {CanonicalPayment} from "@/components/canonical-payment";
 import type {MiniAppApi} from "@/lib/api";
 import {readMaxInitData} from "@/lib/max";
 import {CanonicalLike,CanonicalPublication,type Work,type WorksPage} from "./canonical-feed-actions";
 import {CanonicalTrends} from "./canonical-trends";
 
-type Account={linked:boolean;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean;payment_pilot_enabled?:boolean;catalog_read_enabled?:boolean};
+type Account={linked:boolean;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean;payment_pilot_enabled?:boolean;catalog_read_enabled?:boolean;repeat_pilot_enabled?:boolean};
 type Challenge={challenge_id:string;state:"pending_tg"|"pending_max"|"linked"|"expired"|"cancelled";expires_at:string;code?:string};
 type Item={id:string;kind:"image"|"video";model:string;likes:number;shares:number;repeat_count:number;can_repeat:false;media:{handle:string;type:"image"|"video"}[]};
 type Page={items:Item[];next_cursor:string|null};
@@ -33,6 +34,7 @@ function PublicMedia({media,privateMedia=false,trendMedia=false}:{media:Item["me
   return <button className="w-full p-3 border-b" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":failed?"Не удалось открыть. Повторить":media.type==="video"?"Смотреть видео":"Показать фото"}</button>;
 }
 export function CanonicalRead({api}:{api:MiniAppApi}){
+  const [repeatIntent,setRepeatIntent]=useState<CanonicalPhotoIntent|null>(null);
   const [account,setAccount]=useState<Account|null>(null),[challenge,setChallenge]=useState<Challenge|null>(null);
   const [items,setItems]=useState<Item[]>([]),[cursor,setCursor]=useState<string|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState(""),[expired,setExpired]=useState(false);
   const [works,setWorks]=useState<Work[]>([]),[worksCursor,setWorksCursor]=useState<string|null>(null),[showWorks,setShowWorks]=useState(false),[refreshKey,setRefreshKey]=useState(0);
@@ -67,7 +69,7 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
   };
   useEffect(()=>{
     mounted.current=true;auth.current=readMaxInitData();setExpired(false);refresh();
-    const timer=window.setInterval(()=>{if(!safe()){abort.current?.abort();setAccount(null);setChallenge(null);setItems([]);setCursor(null);setWorks([]);setWorksCursor(null);setShowWorks(false);setExpired(true);}},1000);
+    const timer=window.setInterval(()=>{if(!safe()){abort.current?.abort();setAccount(null);setChallenge(null);setItems([]);setCursor(null);setWorks([]);setWorksCursor(null);setShowWorks(false);setRepeatIntent(null);setExpired(true);}},1000);
     return()=>{window.clearInterval(timer);mounted.current=false;abort.current?.abort();abort.current=null;lock.current=false;};
   },[api]);
   const link=(action:"create"|"status"|"confirm"|"cancel")=>void run(async signal=>{
@@ -81,7 +83,7 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
   const pending=challenge?.state==="pending_tg"||challenge?.state==="pending_max";
   return <main className="mx-auto max-w-3xl grid gap-4 p-4 pb-12">
     <h1 className="text-2xl font-bold">APIX · общий аккаунт</h1>
-    <p className="text-sm">{account?.feed_write_enabled?"Общая лента: реакции доступны для связанного тестового аккаунта.":"Режим просмотра."} {account?.payment_pilot_enabled?"Пополнение доступно в тестовом контуре.":"Покупки пока недоступны."} Повторы и админка пока недоступны. {account?.photo_pilot_enabled?(account.catalog_read_enabled?"Доступность моделей проверяется в общем каталоге.":"Открыт пилот фото Nano Banana 2."):"Генерации закрыты."} Старые MAX работы и баланс не перенесены.</p>
+    <p className="text-sm">{account?.feed_write_enabled?"Общая лента: реакции доступны для связанного тестового аккаунта.":"Режим просмотра."} {account?.payment_pilot_enabled?"Пополнение доступно в тестовом контуре.":"Покупки пока недоступны."} {account?.repeat_pilot_enabled?"Доступен повтор подходящих работ.":"Повторы закрыты."} Админка пока недоступна. {account?.photo_pilot_enabled?(account.catalog_read_enabled?"Доступность моделей проверяется в общем каталоге.":"Открыт пилот фото Nano Banana 2."):"Генерации закрыты."} Старые MAX работы и баланс не перенесены.</p>
     <section className="rounded-xl border p-4 grid gap-2">
       <h2 className="font-semibold">Общий баланс</h2>
       {account?account.linked?<><p>{account.credits} кредитов</p><p>Реферальный баланс: {account.referral_balance_rub} ₽</p></>:<p>Аккаунт Telegram не связан.</p>:<p>Баланс пока недоступен.</p>}
@@ -97,7 +99,7 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
       </section>}
     </section>
     {account?.linked&&account.payment_pilot_enabled&&<CanonicalPayment api={api} onPaid={()=>void run(loadAccount)}/>}
-    {account?.linked&&account.photo_pilot_enabled&&<CanonicalPhoto api={api} catalogMode={account.catalog_read_enabled===true}/>}
+    {account?.linked&&account.photo_pilot_enabled&&<CanonicalPhoto api={api} catalogMode={account.catalog_read_enabled===true} externalIntent={repeatIntent}/>}
     {account?.linked&&account.works_read_enabled&&<section className="grid gap-3">
       <h2 className="font-semibold">Мои работы</h2>
       <button className="rounded-lg border p-3" disabled={busy} onClick={toggleWorks}> {showWorks?"Обновить мои работы":"Показать мои работы"}</button>
@@ -110,11 +112,12 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
       </article>)}
       {showWorks&&worksCursor&&<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void run(signal=>loadWorks(signal,worksCursor))}>Загрузить ещё свои работы</button>}
     </section>}
-    <section className="grid gap-3"><h2 className="font-semibold">{account?.feed_write_enabled?"Общая лента":"Общая лента — только просмотр"}</h2>
+    <section className="grid gap-3"><h2 className="font-semibold">{account?.feed_write_enabled||account?.repeat_pilot_enabled?"Общая лента":"Общая лента — только просмотр"}</h2>
       <button className="rounded-lg border p-2" disabled={busy} onClick={refresh}>Обновить</button>
       {items.map(item=><article key={item.id} className="rounded-xl border overflow-hidden">
         {item.media.map((media,i)=><PublicMedia key={media.handle+":"+i} media={media}/>)}
         <p className="p-3">{item.model} · ♡ {item.likes} · Повторы: {item.repeat_count}</p>
+        {account?.linked&&account.repeat_pilot_enabled&&item.kind==="image"&&item.model==="nano-banana-2"&&<CanonicalRepeat key={"repeat:"+item.id+":"+refreshKey} api={api} id={item.id} onQuote={v=>{if(safe())setRepeatIntent(v);}}/>}
         {account?.linked&&account.feed_write_enabled&&<CanonicalLike key={item.id+":"+refreshKey} api={api} id={item.id} onCount={n=>{if(safe())setItems(old=>old.map(row=>row.id===item.id?{...row,likes:n}:row));}}/>}
       </article>)}
       {cursor&&<button className="rounded-lg border p-3" disabled={busy} onClick={()=>void run(signal=>loadFeed(signal,cursor))}>Ещё работы</button>}

@@ -103,3 +103,27 @@ def test_catalog_flag_owner_link_and_actual_signed_get():
         env={"APIX_MAX_CANONICAL_READ_ENABLED":"1","APIX_MAX_CANONICAL_NB2_PILOT_ENABLED":"1","APIX_MAX_CANONICAL_NB2_OWNER_MAX_ID":"123"}
         with pytest.raises(CatalogError):CanonicalCatalogClient.from_env(central,env).read(123)
         with pytest.raises(ValueError):CanonicalCatalogClient.from_env(central,{**env,"APIX_MAX_CANONICAL_READ_ENABLED":"0"})
+
+
+def expanded_registry():
+    from apix_max.canonical_catalog import EXPANDED
+    rows=[model()]
+    for spec in EXPANDED:
+        row=model();row.update(model_key=spec.canonical_model,provider_model=spec.provider_model,contract_revision=spec.contract_revision)
+        rows.append(row)
+    return registry(rows)
+
+def test_expanded_explicit_only_and_legacy_nb3_route_not_ratio_capable():
+    from apix_max.canonical_catalog import EXPANDED
+    from apix_max.model_policy import NeironychOnly
+    value=expanded_registry()
+    assert len(intersect(value).variants)==1
+    expanded=intersect(value,REVIEWED+EXPANDED)
+    assert len(expanded.variants)==4 and all(locally_verified(v) for v in EXPANDED)
+    nb3=EXPANDED[-1]
+    assert nb3.canonical_only and (nb3.local_key,nb3.local_route_version) not in NeironychOnly().routes
+    assert not locally_verified(replace(nb3,local_route_version="sdk-d27b658-matched-v1:nano-banana-3",canonical_only=False))
+    assert "canonical-only" not in repr(expanded.public())
+    for item in value["items"]:
+        item["variants"][0]["settings"]["aspect_ratio"]="16:9"
+    assert not intersect(registry(value["items"]),REVIEWED+EXPANDED).variants
