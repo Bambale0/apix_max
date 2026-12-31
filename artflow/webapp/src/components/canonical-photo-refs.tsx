@@ -29,7 +29,7 @@ function OriginalPreview({value}:{value:Transfer}){
   return src?<img src={src} className="w-full rounded-lg" alt="Перенесённый фото-референс"/>:<button className="rounded-lg border p-2 min-h-11" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":error?"Повторить просмотр":"Открыть перенесённое фото"}</button>;
 }
 
-export function CanonicalPhotoRefs({api,ingress=false,edit=false,onQuote}:{api:MiniAppApi;ingress?:boolean;edit?:boolean;onQuote?:(v:CanonicalPhotoIntent)=>void}){
+export function CanonicalPhotoRefs({api,ingress=false,edit=false,videoRef=false,onQuote}:{api:MiniAppApi;ingress?:boolean;edit?:boolean;videoRef?:boolean;onQuote?:(v:CanonicalPhotoIntent)=>void}){
   const [sources,setSources]=useState<Source[]>([]),[selected,setSelected]=useState<Transfer[]>([]),[opened,setOpened]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");
   const [slots,setSlots]=useState<string[]>([]),[prompt,setPrompt]=useState("");
   const actor=useRef(readMaxInitData()),mounted=useRef(false),controller=useRef<AbortController|null>(null);
@@ -91,7 +91,7 @@ export function CanonicalPhotoRefs({api,ingress=false,edit=false,onQuote}:{api:M
   });
   return <section className="rounded-xl border p-4 grid gap-3" aria-label="Фото-рефы">
     <h2 className="font-semibold">Фото-рефы</h2>
-    <p className="text-sm">Выберите ранее загруженное своё фото MAX и перенесите оригинал в общий аккаунт. {edit?"Готовые фото добавляйте в слоты редактирования Nano Banana 2.":ingress?"Генерация с референсами пока недоступна.":"Новая загрузка и генерация с референсами пока недоступны."}</p>
+    <p className="text-sm">Выберите ранее загруженное своё фото MAX и перенесите оригинал в общий аккаунт. {edit?"Готовые фото добавляйте в слоты редактирования Nano Banana 2.":videoRef?"Перенесённое фото можно выбрать для видео @Image 1.":ingress?"Генерация с референсами пока недоступна.":"Новая загрузка и генерация с референсами пока недоступны."}</p>
     {ingress&&<label className="rounded-lg border p-3">Загрузить фото<input type="file" accept="image/*" disabled={busy} className="block w-full mt-2" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)upload(file);}}/></label>}
     <button className="rounded-lg border p-3" disabled={busy} onClick={refresh}>{opened?"Обновить фото":"Показать мои фото-рефы"}</button>
     {opened&&!sources.length&&<p>Нет доступных ранее загруженных фото.</p>}

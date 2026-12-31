@@ -3,7 +3,7 @@ from datetime import datetime,timezone,timedelta
 from uuid import uuid4
 from sqlalchemy import select,update,delete
 from sqlalchemy.exc import IntegrityError
-from .db import User,CanonicalGenerationIntent as Intent,CanonicalPhotoDraft as Draft,CanonicalVideoDraft,CanonicalPhotoEditDraft
+from .db import User,CanonicalGenerationIntent as Intent,CanonicalPhotoDraft as Draft,CanonicalVideoDraft,CanonicalPhotoEditDraft,CanonicalVideoReferencePreparation as Prep
 from .canonical_client import CanonicalError
 from .canonical_pilot_client import PilotError,MODEL,MODELS,VIDEO_MODELS,GPT_MODELS,valid_uuid,EDIT_REVISION
 from . import canonical_repeat_client as repeat
@@ -14,7 +14,7 @@ def utc(v):return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v
 
 class CanonicalPilot:
     def __init__(self,store,client,owner_max_id,catalog=None,repeat_enabled=False,refs=None,edit_enabled=False):
-        self.store=store;self.client=client;self.owner=owner_max_id;self.catalog=catalog;self.repeat_enabled=repeat_enabled;self.refs=refs;self.edit_enabled=bool(edit_enabled and refs)
+        self.store=store;self.client=client;self.owner=owner_max_id;self.catalog=catalog;self.repeat_enabled=repeat_enabled;self.refs=refs;self.edit_enabled=bool(edit_enabled and refs);self.video_refs=None
     def allowed(self,actor):return type(actor) is int and actor==self.owner
     def _who(self,user_id,actor):
         if not self.allowed(actor):raise PilotError(403,"unavailable")
@@ -30,7 +30,8 @@ class CanonicalPilot:
             "recovery_required":bool(row.recovery_required or row.state in ("admitting","unknown")),
             "error_code":row.error_code,"delivery":row.delivery,"media_available":row.state=="done",
             "source_id":str(row.source_id) if row.source_id is not None else None,"source_revision":row.source_revision,
-            "admission_enabled":self.edit_enabled if row.edit_transfer_ids is not None else row.source_id is None or self.repeat_enabled,
+            "admission_enabled":bool(self.video_refs) if row.video_ref_preparation_id else self.edit_enabled if row.edit_transfer_ids is not None else row.source_id is None or self.repeat_enabled,
+            **({"video_ref":True} if row.video_ref_preparation_id else {}),
             **({"edit":True,"edit_ref_count":len(row.edit_transfer_ids)} if row.edit_transfer_ids is not None else {})}
     def _owned(self,s,user_id,account,ident):
         if not valid_uuid(ident):raise PilotError(404,"not_found")
@@ -99,7 +100,15 @@ class CanonicalPilot:
         return self._quote(user_id,actor,account,lambda:self.client.photo_edit_quote(actor,prompt,media_ids),
                            model_key=MODEL,contract_revision=EDIT_REVISION,edit_transfer_ids=list(slots),edit_media_ids=media_ids)
 
-    def _quote(self,user_id,actor,account,fetch_quote,*,model_key=MODEL,variant_id=None,contract_revision=None,source_id=None,source_revision=None,edit_transfer_ids=None,edit_media_ids=None):
+    def video_ref_quote(self,user_id,actor,ident,prompt,expected_account=None):
+        if not self.video_refs:raise PilotError(404,"not_found")
+        account=self._who(user_id,actor)
+        if expected_account is not None and account!=expected_account:raise PilotError(409,"account_conflict")
+        model,remote,media,variant,contract=self.video_refs.verified(user_id,actor,ident,account=account)
+        return self._quote(user_id,actor,account,lambda:self.video_refs.remote.quote(actor,model,media,remote,prompt),
+            model_key=model,variant_id=variant,contract_revision=contract,video_ref_preparation_id=ident)
+
+    def _quote(self,user_id,actor,account,fetch_quote,*,model_key=MODEL,variant_id=None,contract_revision=None,source_id=None,source_revision=None,edit_transfer_ids=None,edit_media_ids=None,video_ref_preparation_id=None):
         # A previous ambiguous admission must hold the slot indefinitely.
         with self.store.transaction() as s:
             prev=s.scalar(select(Intent).where(Intent.user_id==user_id,Intent.state.in_(ACTIVE)))
@@ -115,9 +124,12 @@ class CanonicalPilot:
         stamp=now();ident=str(uuid4())
         try:
             with self.store.transaction() as s:
+                if video_ref_preparation_id:
+                    s.execute(update(User).where(User.id==user_id).values(is_blocked=User.is_blocked))
+                    if not self.video_refs or not self.video_refs.matches_in(s,user_id,account,video_ref_preparation_id,model_key):raise PilotError(409,"preparation_conflict")
                 row=Intent(id=ident,user_id=user_id,account_id=account,quote_id=q["quote_id"],request_key=uuid4().hex,
                     model_key=model_key,variant_id=variant_id,contract_revision=contract_revision,
-                    source_id=source_id,source_revision=source_revision,edit_transfer_ids=edit_transfer_ids,edit_media_ids=edit_media_ids,credits=q["credits"],expires_at=q["expires_at"],state="quoted",delivery="none",created_at=stamp,updated_at=stamp)
+                    source_id=source_id,source_revision=source_revision,edit_transfer_ids=edit_transfer_ids,edit_media_ids=edit_media_ids,video_ref_preparation_id=video_ref_preparation_id,credits=q["credits"],expires_at=q["expires_at"],state="quoted",delivery="none",created_at=stamp,updated_at=stamp)
                 s.add(row);s.flush();return self.view(row)
         except IntegrityError:raise PilotError(409,"active_intent") from None
     def cancel(self,user_id,actor,ident):
@@ -141,6 +153,8 @@ class CanonicalPilot:
             if row.model_key in VIDEO_MODELS:values["actual_credits"]=receipt["actual_credits"]
             if receipt["status"]=="done" and row.delivery=="none":values["delivery"]="pending"
             s.execute(update(Intent).where(Intent.id==ident,Intent.state.in_(("admitting","unknown","processing"))).values(**values))
+            if row.video_ref_preparation_id:
+                s.execute(update(Prep).where(Prep.id==row.video_ref_preparation_id,Prep.user_id==user_id,Prep.account_id==account).values(state="consumed",recovery_required=False,updated_at=now()))
             s.refresh(row);return self.view(row)
     def admit(self,user_id,actor,ident):
         account=self._who(user_id,actor)
@@ -152,8 +166,20 @@ class CanonicalPilot:
             source,revision=initial.source_id,initial.source_revision
             model,variant_id,contract=initial.model_key,initial.variant_id,initial.contract_revision
             edit_slots,edit_media=initial.edit_transfer_ids,initial.edit_media_ids
+            video_ref=initial.video_ref_preparation_id
             quoted=initial.state=="quoted" and utc(initial.expires_at)>now()
-        if quoted and edit_slots is not None:
+        if quoted and video_ref:
+            if not self.video_refs or model not in VIDEO_MODELS or source is not None or edit_slots is not None:raise PilotError(404,"not_found")
+            try:
+                current=self.video_refs.verified(user_id,actor,video_ref,model,account=account)
+                if (current[3],current[4])!=(variant_id,contract):raise PilotError(409,"model_unavailable")
+            except PilotError as error:
+                if error.status not in (404,409,410):raise
+                with self.store.transaction() as s:
+                    row=self._owned(s,user_id,account,ident)
+                    s.execute(update(Intent).where(Intent.id==ident,Intent.state=="quoted").values(state="rejected",error_code="video_ref_changed",updated_at=now()))
+                    s.refresh(row);return self.view(row)
+        elif quoted and edit_slots is not None:
             if not self.edit_enabled or model!=MODEL or source is not None or revision is not None or contract!=EDIT_REVISION or variant_id is not None:raise PilotError(404,"not_found")
             from .canonical_photo_media_client import PhotoMediaError
             try:
@@ -181,10 +207,13 @@ class CanonicalPilot:
                     s.execute(update(Intent).where(Intent.id==ident,Intent.state=="quoted").values(state="rejected",error_code="feed_revision_conflict",updated_at=now()))
                     s.refresh(row);return self.view(row)
         with self.store.transaction() as s:
-            if edit_slots is not None and quoted:
+            if (edit_slots is not None or video_ref) and quoted:
                 # The same SQLite writer transaction serializes clear versus claim.
                 s.execute(update(User).where(User.id==user_id).values(is_blocked=User.is_blocked))
             row=self._owned(s,user_id,account,ident)
+            if row.state=="quoted" and row.video_ref_preparation_id and (not self.video_refs or not self.video_refs.matches_in(s,user_id,account,row.video_ref_preparation_id,row.model_key)):
+                s.execute(update(Intent).where(Intent.id==ident,Intent.state=="quoted").values(state="rejected",error_code="video_ref_changed",updated_at=now()))
+                s.refresh(row);return self.view(row)
             if row.state=="quoted" and row.edit_transfer_ids is not None and (not self.edit_enabled or not self.refs.matches_edit_in(s,user_id,account,row.edit_transfer_ids,row.edit_media_ids)):
                 s.execute(update(Intent).where(Intent.id==ident,Intent.state=="quoted").values(state="rejected",error_code="edit_reference_changed",updated_at=now()))
                 s.refresh(row);return self.view(row)
@@ -197,13 +226,13 @@ class CanonicalPilot:
             # Only this once-claimed explicit confirmation can submit. If
             # identity changed or transmission fails, hold; never re-POST.
             if self._who(user_id,actor)!=account:raise PilotError(409,"account_conflict")
-            receipt=self.client.photo_edit_admit(actor,q,key) if edit else repeat.admit(self.client,actor,str(source),q,key) if source is not None else self.client.photo_admit(actor,q,key,model=model)
+            receipt=self.video_refs.remote.admit(actor,model,q,key) if video_ref else self.client.photo_edit_admit(actor,q,key) if edit else repeat.admit(self.client,actor,str(source),q,key) if source is not None else self.client.photo_admit(actor,q,key,model=model)
             return self._adopt(user_id,account,ident,receipt)
         except CanonicalError as exc:
             with self.store.transaction() as s:
                 row=self._owned(s,user_id,account,ident)
                 if row.state=="admitting":
-                    definite=isinstance(exc,PilotError) and exc.definite
+                    definite=isinstance(exc,PilotError) and (exc.definite or bool(video_ref and exc.status==410 and exc.code=="preparation_expired"))
                     s.execute(update(Intent).where(Intent.id==ident,Intent.state=="admitting").values(
                         state="rejected" if definite else "unknown",error_code=exc.code if definite else None,
                         recovery_required=not definite,updated_at=now()))

@@ -26,34 +26,41 @@ class VideoDrafts:
     def _live(self,row):
         return bool(row and utc(row.updated_at)>now()-TTL)
     def _view(self,row):
-        return {"draft_id":row.draft_id,"revision":row.revision,"chars":len(row.prompt),"model_key":row.model_key,"max_prompt_chars":row.max_prompt_chars,"max_prompt_bytes":row.max_prompt_bytes,"overflow":row.overflow,"state":row.state}
+        return {"draft_id":row.draft_id,"revision":row.revision,"chars":len(row.prompt),"model_key":row.model_key,"max_prompt_chars":row.max_prompt_chars,"max_prompt_bytes":row.max_prompt_bytes,"overflow":row.overflow,"state":row.state,**({"video_ref_preparation_id":row.video_ref_preparation_id} if row.video_ref_preparation_id else {})}
     def clear(self,user,ident=None):
         with self.store.transaction() as s:
             query=delete(Draft).where(Draft.user_id==user)
             if ident is not None:query=query.where(Draft.draft_id==ident)
             return s.execute(query).rowcount>0
-    def current(self,user,actor):
+    def current(self,user,actor,*,with_account=False):
         with self.store.transaction() as s:
             row=s.get(Draft,user)
             if not self._live(row):
                 if row:s.execute(delete(Draft).where(Draft.user_id==user,Draft.draft_id==row.draft_id))
-                return None
+                return (None,None) if with_account else None
             binding=row.account_id;view=self._view(row)
         if self.pilot._who(user,actor)!=binding:
-            self.clear(user,view["draft_id"]);return None
-        return view
-    def begin(self,user,actor,stamp,model=VIDEO_MODEL):
+            self.clear(user,view["draft_id"]);return (None,None) if with_account else None
+        return (view,binding) if with_account else view
+    def begin(self,user,actor,stamp,model=VIDEO_MODEL,video_ref_preparation_id=None):
         if model not in LONG_MODELS:raise PilotError(422,"invalid_body")
         account=self.pilot._who(user,actor)
         if self.pilot.active(user,actor):raise PilotError(409,"active_intent")
         snapshot,v=self.pilot.catalog_variant(actor,model)
-        values={"draft_id":str(uuid4()),"account_id":account,"model_key":model,"max_prompt_chars":v.max_prompt_chars,"max_prompt_bytes":v.max_prompt_bytes,"variant_id":v.id,"catalog_revision":snapshot.revision,"prompt":"",
+        if video_ref_preparation_id:
+            if not self.pilot.video_refs or model not in VIDEO_MODELS:raise PilotError(404,"not_found")
+            with self.store.transaction() as s:
+                if not self.pilot.video_refs.matches_in(s,user,account,video_ref_preparation_id,model):raise PilotError(409,"preparation_conflict")
+        values={"draft_id":str(uuid4()),"account_id":account,"model_key":model,"max_prompt_chars":v.max_prompt_chars,"max_prompt_bytes":v.max_prompt_bytes,"variant_id":v.id,"catalog_revision":snapshot.revision,"video_ref_preparation_id":video_ref_preparation_id,"prompt":"",
             "revision":0,"last_stamp":stamp,"overflow":False,"state":"collecting","updated_at":now()}
         with self.store.transaction() as s:
             s.execute(self.store.insert(Draft).values(user_id=user,**values).on_conflict_do_update(index_elements=[Draft.user_id],set_=values))
             return self._view(s.get(Draft,user))
-    def append(self,user,actor,event):
-        account=self.pilot._who(user,actor)
+    def append(self,user,actor,event,*,verified_account=None):
+        # The immediately preceding current(...,with_account=True) in the same native command verifies identity.
+        # Direct callers still recheck; no cross-command caching or payment authority.
+        account=verified_account or self.pilot._who(user,actor)
+        if not self.pilot.allowed(actor):raise PilotError(403,"unavailable")
         if event.name!="text" or event.attachments:raise PilotError(422,"invalid_body")
         ident=None
         with self.store.transaction() as s:
@@ -83,14 +90,14 @@ class VideoDrafts:
             row=s.scalar(select(Draft).where(Draft.user_id==user).with_for_update())
             if not self._live(row) or row.account_id!=account or row.draft_id!=ident or row.revision!=revision or row.state!="collecting":raise PilotError(409,"draft_conflict")
             if row.overflow or not row.prompt.strip():raise PilotError(422,"invalid_body")
-            prompt,variant_id,model=row.prompt,row.variant_id,row.model_key
+            prompt,variant_id,model,video_ref=row.prompt,row.variant_id,row.model_key,row.video_ref_preparation_id
             claimed=s.scalar(update(Draft).where(Draft.user_id==user,Draft.draft_id==ident,Draft.revision==revision,Draft.state=="collecting").values(state="quoting",updated_at=now()).returning(Draft.user_id))
             if claimed is None:raise PilotError(409,"draft_conflict")
         try:
             snapshot,variant=self.pilot.catalog_variant(actor,model)
             if variant.id!=variant_id:raise PilotError(409,"model_unavailable")
             if self.pilot._who(user,actor)!=account:raise PilotError(409,"account_conflict")
-            result=self.pilot.quote(user,actor,prompt,snapshot.revision,variant_id,model_key=model,expected_account=account)
+            result=self.pilot.video_ref_quote(user,actor,video_ref,prompt,expected_account=account) if video_ref else self.pilot.quote(user,actor,prompt,snapshot.revision,variant_id,model_key=model,expected_account=account)
         except Exception:
             with self.store.transaction() as s:
                 s.execute(update(Draft).where(Draft.user_id==user,Draft.draft_id==ident,Draft.revision==revision,Draft.state=="quoting").values(state="collecting",updated_at=now()))

@@ -129,6 +129,7 @@ class CanonicalGenerationIntent(Base):
     source_revision:Mapped[int|None]=mapped_column(BigInteger,nullable=True)
     edit_transfer_ids:Mapped[list|None]=mapped_column(JSON(none_as_null=True),nullable=True)
     edit_media_ids:Mapped[list|None]=mapped_column(JSON(none_as_null=True),nullable=True)
+    video_ref_preparation_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
     credits:Mapped[str]=mapped_column(String(64),nullable=False)
     actual_credits:Mapped[str|None]=mapped_column(String(64),nullable=True)
     expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
@@ -163,11 +164,37 @@ class CanonicalVideoDraft(Base):
     max_prompt_bytes:Mapped[int]=mapped_column(Integer,nullable=False,server_default="60000")
     variant_id:Mapped[str]=mapped_column(String(64),nullable=False)
     catalog_revision:Mapped[str]=mapped_column(String(64),nullable=False)
+    video_ref_preparation_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
     prompt:Mapped[str]=mapped_column(Text,nullable=False)
     revision:Mapped[int]=mapped_column(Integer,nullable=False)
     last_stamp:Mapped[int]=mapped_column(BigInteger,nullable=False)
     overflow:Mapped[bool]=mapped_column(Boolean,nullable=False)
     state:Mapped[str]=mapped_column(String(16),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalVideoReferencePreparation(Base):
+    """Durable local preparation receipt, not a local provider job."""
+    __tablename__="max_canonical_video_ref_preparations"
+    __table_args__=(UniqueConstraint("user_id","request_key",name="uq_max_video_ref_request"),
+        Index("ix_max_video_ref_one_active","user_id",unique=True,
+            sqlite_where=text("state IN ('unknown','pending','preparing','held','prepared')"),
+            postgresql_where=text("state IN ('unknown','pending','preparing','held','prepared')")))
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    model_key:Mapped[str]=mapped_column(String(64),nullable=False)
+    transfer_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    media_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    media_sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    preparation_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    state:Mapped[str]=mapped_column(String(16),nullable=False)
+    expires_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    recovery_required:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    cancel_requested:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    error_code:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
     updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 

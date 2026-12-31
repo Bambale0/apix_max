@@ -76,6 +76,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     from .canonical_checkout import CANONICAL_PAYMENT_LIVE_VERIFIED
     from .canonical_payment_demo import demo_requested,DemoPaymentConfig
     payment_demo=demo_requested(os.environ)
+    if os.environ.get('APIX_MAX_CANONICAL_VIDEO_REF_PILOT_ENABLED')=='1' and canonical_client is None and not canonical_enabled():raise ValueError('Canonical video reference requires canonical read mode')
     if payment_demo and (canonical_payment_client is not None or canonical_payment_owner is not None):raise ValueError("DEMO payment cannot use synthetic injection")
     if payment_demo and not canonical_enabled():raise ValueError("DEMO payment requires explicit canonical read mode")
     if os.environ.get('APIX_MAX_CANONICAL_PAYMENT_PILOT_ENABLED')=='1' and not CANONICAL_PAYMENT_LIVE_VERIFIED and canonical_payment_client is None:raise ValueError('Canonical payment live runtime disabled')
