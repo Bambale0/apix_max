@@ -52,9 +52,14 @@ def ensure_commands(client, *, token, username, apply=False):
         info=request('GET','/me')
         if info.get('username')!=username or info.get('is_bot') is not True:
             raise CommandSyncError('MAX bot identity mismatch')
-        if 'commands' not in info:
-            raise CommandSyncError('MAX command profile missing')
-        return info['commands']
+        # BotInfo.commands is explicitly nullable and optional. A new
+        # profile may omit it entirely. Require the documented identity
+        # fields, not just a partial/error-shaped response.
+        bot_id=info.get('user_id')
+        first_name=info.get('first_name')
+        if type(bot_id) is not int or not 0<bot_id<2**63 or not isinstance(first_name,str) or not first_name.strip():
+            raise CommandSyncError('Malformed MAX bot identity')
+        return info.get('commands')
 
     previous=current()
     if previous==PUBLIC_COMMANDS:
