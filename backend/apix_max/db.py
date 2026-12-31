@@ -141,6 +141,30 @@ class CanonicalPhotoDraft(Base):
     updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
 
 
+class CanonicalPaymentIntent(Base):
+    """Transport intent only: canonical TG owns invoices and wallet."""
+    __tablename__="max_canonical_payment_intents"
+    __table_args__=(UniqueConstraint("user_id","request_key",name="uq_max_canonical_payment_request"),
+        Index("ix_max_canonical_payment_active","user_id",unique=True,
+            sqlite_where=text("state IN ('quoted','admitting','pending','creating','unknown','awaiting','review')"),
+            postgresql_where=text("state IN ('quoted','admitting','pending','creating','unknown','awaiting','review')")))
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    plan_key:Mapped[str]=mapped_column(String(64),nullable=False)
+    price_rub_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    credits:Mapped[str]=mapped_column(String(64),nullable=False)
+    quote_token:Mapped[str|None]=mapped_column(String(1024),nullable=True)
+    expires_at_unix:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    state:Mapped[str]=mapped_column(String(24),nullable=False)
+    invoice_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    refunded_rub_minor:Mapped[int]=mapped_column(BigInteger,nullable=False,default=0)
+    error_code:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
 class BotDispatchGate(Base):
     __tablename__="max_bot_dispatch_gates"
     max_user_id:Mapped[int]=mapped_column(BigInteger,primary_key=True)

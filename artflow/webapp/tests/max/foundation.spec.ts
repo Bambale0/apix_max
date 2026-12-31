@@ -1867,3 +1867,42 @@ test("canonical NB2 pilot uses explicit quote and durable status without legacy 
   await expect(page.getByAltText("Готовое фото Nano Banana 2")).toBeVisible();
   expect(admissions).toBe(1);expect(quotes).toBe(1);
 });
+
+test("canonical checkout native amount opens exact receipt form and one verified checkout",async({page})=>{
+  const nativeSigned=signed+"&start_param=canonical_pay_small";
+  const id="a41bda6b-1c58-4c12-9872-9ddaa51e5000";
+  let state="none",admissions=0,quotes=0;
+  const invoice=()=>({id,invoice_id:state==="quoted"?null:"00aabbcc-0000-4000-8000-000000000033",state,plan_key:"small",price_rub_minor:15050,credits:"15.000000",refunded_rub_minor:0,expires_at_unix:Math.floor(Date.now()/1000)+300,checkout_url:state==="awaiting"?"https://checkout.example.test/opaque":null,error_code:null});
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}},openLink:(url:string)=>{((window as any).__checkoutCalls??=[]).push(url);}};},nativeSigned);
+  await page.route("**/api/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot",canonical_read:true}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(nativeSigned);
+    if(path==="/api/v1/canonical/me")return route.fulfill({json:{linked:true,payment_pilot_enabled:true,credits:state==="paid"?"140.5":"125.5",referral_balance_rub:"5.01",legacy_max_credits_minor:1000,legacy_max_debt_minor:0}});
+    if(path==="/api/v1/canonical/feed")return route.fulfill({json:{items:[],next_cursor:null}});
+    if(path==="/api/v1/canonical/payments/plans")return route.fulfill({json:{items:[{plan_key:"small",label:"15",price_rub_minor:15050,credits:"15.000000"}]}});
+    if(path==="/api/v1/canonical/payments/active")return route.fulfill({json:["quoted","pending","awaiting"].includes(state)?invoice():null});
+    if(path==="/api/v1/canonical/payments/history")return route.fulfill({json:state==="none"?[]:[invoice()]});
+    if(path==="/api/v1/canonical/payments/quote"){quotes++;expect(route.request().postDataJSON()).toEqual({plan_key:"small"});state="quoted";return route.fulfill({status:201,json:invoice()});}
+    if(path==="/api/v1/canonical/payments/"+id+"/admit"){admissions++;expect(route.request().postDataJSON()).toEqual({receipt_email:"receipt@example.test"});state="pending";return route.fulfill({status:202,json:invoice()});}
+    if(path==="/api/v1/canonical/payments/"+id)return route.fulfill({json:invoice()});
+    throw Error("Unexpected legacy route "+path);
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("heading",{name:"Оплата 150,50 ₽"})).toBeVisible({timeout:15000});
+  expect(quotes).toBe(1);expect(admissions).toBe(0);
+  await page.getByLabel("Email для чека").fill("receipt@example.test");
+  await page.getByRole("button",{name:"Оплатить 150,50 ₽"}).click();
+  await expect(page.getByText("Счёт в очереди",{exact:true})).toBeVisible();expect(admissions).toBe(1);
+  await expect(page.getByRole("button",{name:/Проверить оплату|Отменить/})).toHaveCount(0);
+  state="awaiting";
+  await expect.poll(()=>page.evaluate(()=>(window as any).__checkoutCalls),{timeout:10000}).toEqual(["https://checkout.example.test/opaque"]);
+  await page.getByRole("button",{name:"Перейти к оплате"}).click();
+  expect(await page.evaluate(()=>(window as any).__checkoutCalls)).toEqual(["https://checkout.example.test/opaque","https://checkout.example.test/opaque"]);
+  state="paid";
+  await expect(page.getByRole("heading",{name:"Оплата подтверждена"})).toBeVisible({timeout:10000});
+  await expect(page.getByText("140.5 кредитов")).toBeVisible({timeout:10000});
+  expect(admissions).toBe(1);expect(quotes).toBe(1);
+});
