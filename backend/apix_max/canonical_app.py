@@ -31,6 +31,12 @@ class PhotoQuote(BaseModel):
     variant_id:str|None=Field(default=None,max_length=64)
     model_key:str=Field(default="nano-banana-2",max_length=64)
 
+class EditQuote(BaseModel):
+    model_config=ConfigDict(extra="forbid",strict=True)
+    prompt:str=Field(min_length=1,max_length=4000)
+    transfer_ids:list[str]=Field(min_length=1,max_length=3)
+
+
 class ReferenceSelect(BaseModel):
     model_config=ConfigDict(extra="forbid",strict=True)
     source_id:str=Field(min_length=36,max_length=36)
@@ -74,6 +80,11 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     video_drafts=VideoDrafts(pilot) if pilot is not None else None
 
     refs=CanonicalPhotoRefs(store,client,pilot_owner) if pilot is not None and photo_refs_enabled() and store.engine.dialect.name=="sqlite" else None
+    from .canonical_photo_edit_draft import EditDrafts,enabled as edit_enabled
+    edit_drafts=None
+    if edit_enabled():
+        if refs is None:raise ValueError("Canonical NB2 edit requires photo reference transfer")
+        pilot.refs=refs;pilot.edit_enabled=True;edit_drafts=EditDrafts(pilot)
     from .canonical_photo_ingress import PhotoIngress,enabled as ingress_enabled,multipart
     ingress=None;ingress_http=None
     if ingress_enabled():
@@ -129,7 +140,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     @app.get("/api/v1/canonical/me")
     def me(who=Depends(actor)):
         view=safe_call(client.me,who[1])
-        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"photo_refs_enabled":bool(refs and view.get("linked") and refs.allowed(who[1])),"photo_ingress_enabled":bool(ingress and view.get("linked") and refs.allowed(who[1])),"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and checkout.allowed(who[1]))} if checkout else {})}
+        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],"feed_write_enabled":feed_write and view["linked"],"works_read_enabled":works_read and view["linked"],"trends_read_enabled":trend_read,**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1])),"repeat_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]) and pilot.repeat_enabled),"photo_refs_enabled":bool(refs and view.get("linked") and refs.allowed(who[1])),"photo_ingress_enabled":bool(ingress and view.get("linked") and refs.allowed(who[1])),"photo_edit_enabled":bool(edit_drafts and view.get("linked") and refs.allowed(who[1])),"catalog_read_enabled":bool(catalog and view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and checkout.allowed(who[1]))} if checkout else {})}
     @app.post("/api/v1/canonical/links/challenges")
     def begin(who=Depends(actor)):return safe_call(client.link,who[1])
     @app.get("/api/v1/canonical/links/challenges/{ident}")
@@ -258,6 +269,11 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             except PilotError as exc:
                 raise HTTPException(exc.status,{"code":exc.code}) from None
             except CanonicalError as exc:raise HTTPException(exc.status,{"code":"unavailable"}) from None
+        if pilot.edit_enabled:
+            @app.post("/api/v1/canonical/generations/photo-edit/quote",status_code=201)
+            async def photo_edit_quote(request:Request,who=Depends(actor)):
+                q=await small_body(request,EditQuote,max_bytes=65536)
+                return await run_in_threadpool(pilot_call,pilot.edit_quote,who[0],who[1],q.prompt,q.transfer_ids)
         if pilot.repeat_enabled:
             @app.get("/api/v1/canonical/feed/{source_id}/repeat/availability")
             def repeat_availability(source_id:str,who=Depends(actor)):
@@ -367,22 +383,46 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
         if state=="quoted":
             if v.get("source_id"):
                 msgs["quoted"]=f'Повтор работы #{v["source_id"]} · Nano Banana 2. Стоимость: {v["credits"]} кредитов.'
+            if v.get("edit"):msgs["quoted"]=f'Редактирование Nano Banana 2 · референсов: {v["edit_ref_count"]}. Стоимость: {v["credits"]} кредитов.'
             if v.get("admission_enabled",True):rows.append([button("Подтвердить запуск","photo_admit:"+ident)])
-            else:msgs["quoted"]+=" Повтор временно недоступен."
+            else:msgs["quoted"]+=" Режим временно недоступен."
             rows.append([button("Отменить черновик","photo_cancel:"+ident)])
         elif state in ("admitting","unknown","processing"):rows=[[button("Проверить статус","photo_status:"+ident)]]
         return body(msgs.get(state,"Статус проверяется."),rows,photo=True)
     def ref_body(v):
         labels={"pending":"Готово к переносу","active":"Перенос продолжается","held":"Состояние уточняется; продолжите вручную","complete":"Фото перенесено","expired":"Срок загрузки истёк; выберите исходник снова","rejected":"Перенос отклонён"}
-        text=labels[v["state"]]+". Генерация с референсами пока закрыта."
+        text=labels[v["state"]]+(". Можно добавить фото в слоты редактирования." if edit_drafts and v["state"]=="complete" else ". Генерация с референсами пока закрыта." if not edit_drafts else ".")
         if v["chunk_count"] is not None:text+=f'\nПередано частей: {v["received_count"]}/{v["chunk_count"]}.'
         rows=[]
         if v["state"] in ("pending","active","held"):rows.append([button("Продолжить перенос","ref-next:"+v["id"])])
+        if edit_drafts and v["state"]=="complete":rows.append([button("Добавить в слот редактирования","edit-add:"+v["id"])])
         rows.append([button("Список фото","ref-list"),button("Очистить выбор","ref-clear")])
         return body(text,rows,photo=True)
     def photo_handle(cmd,who,action):
         if not pilot or not pilot.allowed(who[1]):return None
         user,actor=who[:2]
+        def edit_body(v):
+            slots=v["slots"]
+            rows=[[button("Ввести промпт редактирования","edit-prompt")]] if slots else []
+            rows.append([button("Выбрать фото","ref-list"),button("Очистить слоты","edit-clear")])
+            return body("Редактирование Nano Banana 2 · 1K · 1:1. Установлено слотов: "+str(len(slots))+"/3. Слоты сохраняют порядок; одно фото можно добавить повторно.",rows,photo=True)
+        if edit_drafts:
+            if ingress and action.startswith("edit-"):ingress.clear_arm(user)
+            if cmd.name in ("/start","/menu","/cancel","/photo","/video") or action in ("photo","video","video_choose","ref-clear") or action.startswith(("photo_model:","video_model:","repeat-view:","repeat-quote:")):edit_drafts.clear(user)
+            if action.startswith("ref-") and action!="ref-clear":edit_drafts.pause(user)
+            if action=="edit-slots":return edit_body(edit_drafts.current(user,actor))
+            if action=="edit-clear":edit_drafts.clear(user);return edit_body({"slots":[]})
+            if action.startswith("edit-add:"):
+                pilot.draft(user,False);video_drafts.clear(user)
+                return edit_body(edit_drafts.add(user,actor,action.split(":",1)[1]))
+            if action=="edit-prompt":
+                active=pilot.active(user,actor)
+                if active:return photo_body(active)
+                pilot.draft(user,False);video_drafts.clear(user);edit_drafts.await_prompt(user,actor)
+                return body("Введите промпт одним сообщением (до 4000 символов и 16000 байт). Сначала покажем цену.",photo=True)
+            if cmd.name=="text":
+                v=edit_drafts.consume(user,actor,cmd.raw_text or cmd.value)
+                if v is not None:return photo_body(v)
         if ingress and cmd.name!="attachment" and action!="ref-upload":ingress.clear_arm(user)
         if ingress and action=="ref-upload":
             pilot.draft(user,False);video_drafts.clear(user);ingress.arm(user,actor)
@@ -398,13 +438,16 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             video_drafts.clear(user)
             pilot.draft(user,False)
             values=refs.sources(user,actor,limit=6);selected=refs.selected(user,actor)
-            text="Фото-рефы: выберите ранее загруженное своё фото. Генерация с референсами пока закрыта.\n"
+            text="Фото-рефы: выберите ранее загруженное своё фото. Генерация с референсами пока закрыта.\n" if not edit_drafts else "Фото-рефы: выберите оригинал и добавьте готовый перенос в слоты редактирования.\n"
             rows=[[button("Загрузить фото","ref-upload")]] if ingress else []
             for item in values:
                 text+=f'\n{item["filename"]} · {item["size_bytes"]//1024} КБ'
                 rows.append([button("Выбрать "+item["filename"][:45],"ref-select:"+item["id"])])
             for item in selected:
                 if item["state"] in ("pending","active","held"):rows.append([button("Продолжить перенос","ref-next:"+item["id"])])
+                if edit_drafts and item["state"]=="complete":
+                    rows.append([button("Добавить в слот "+item["id"][:8],"edit-add:"+item["id"])])
+            if edit_drafts:rows.append([button("Слоты редактирования","edit-slots")])
             if selected:rows.append([button("Очистить выбор","ref-clear")])
             return body(text,rows,photo=True)
         if refs and action.startswith("ref-select:"):

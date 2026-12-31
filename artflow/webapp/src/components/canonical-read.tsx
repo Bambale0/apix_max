@@ -8,7 +8,7 @@ import {readMaxInitData} from "@/lib/max";
 import {CanonicalLike,CanonicalPublication,type Work,type WorksPage} from "./canonical-feed-actions";
 import {CanonicalTrends} from "./canonical-trends";
 
-type Account={linked:boolean;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean;payment_pilot_enabled?:boolean;catalog_read_enabled?:boolean;repeat_pilot_enabled?:boolean;photo_refs_enabled?:boolean;photo_ingress_enabled?:boolean};
+type Account={linked:boolean;credits?:string;referral_balance_rub?:string;legacy_max_credits_minor:number;legacy_max_debt_minor:number;feed_write_enabled?:boolean;works_read_enabled?:boolean;photo_pilot_enabled?:boolean;trends_read_enabled?:boolean;payment_pilot_enabled?:boolean;catalog_read_enabled?:boolean;repeat_pilot_enabled?:boolean;photo_refs_enabled?:boolean;photo_ingress_enabled?:boolean;photo_edit_enabled?:boolean};
 type Challenge={challenge_id:string;state:"pending_tg"|"pending_max"|"linked"|"expired"|"cancelled";expires_at:string;code?:string};
 type Item={id:string;kind:"image"|"video";model:string;likes:number;shares:number;repeat_count:number;can_repeat:false;media:{handle:string;type:"image"|"video"}[]};
 type Page={items:Item[];next_cursor:string|null};
@@ -100,7 +100,7 @@ export function CanonicalRead({api}:{api:MiniAppApi}){
       </section>}
     </section>
     {account?.linked&&account.payment_pilot_enabled&&<CanonicalPayment api={api} onPaid={()=>void run(loadAccount)}/>}
-    {account?.linked&&account.photo_refs_enabled&&<CanonicalPhotoRefs api={api} ingress={account.photo_ingress_enabled===true}/>}
+    {account?.linked&&account.photo_refs_enabled&&<CanonicalPhotoRefs api={api} ingress={account.photo_ingress_enabled===true} edit={account.photo_edit_enabled===true} onQuote={v=>{if(safe())setRepeatIntent(v);}}/>}
     {account?.linked&&account.photo_pilot_enabled&&<CanonicalPhoto api={api} catalogMode={account.catalog_read_enabled===true} externalIntent={repeatIntent}/>}
     {account?.linked&&account.works_read_enabled&&<section className="grid gap-3">
       <h2 className="font-semibold">Мои работы</h2>

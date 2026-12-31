@@ -91,6 +91,21 @@ def make(tmp_path,monkeypatch):
                 if not rest:return httpx.Response(200,json={**obj["meta"],**({"sha256":"f"*64} if state["bad_metadata"] else {})})
                 data=obj["data"] if not state["bad_download"] else b"x"*len(obj["data"])
                 return httpx.Response(200,headers={"Content-Type":"image/png","Content-Length":str(len(data))},content=data)
+            if path=="/internal/v1/generations/photo-edit/quote":
+                body=json.loads(req.content)
+                assert set(body)=={"model","mode","prompt","quality","aspect_ratio","count","media_ids"}
+                assert body["model"]=="nano-banana-2" and body["mode"]=="image" and body["quality"]=="1K" and body["aspect_ratio"]=="1:1" and body["count"]==1
+                assert all(objects[m]["account"]==account for m in body["media_ids"])
+                qid=str(uuid4());state["edit_quote"]={"quote_id":qid,"model":"nano-banana-2","credits":"2.00","expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()};state["edit_ids"]=body["media_ids"]
+                return httpx.Response(201,json=state["edit_quote"])
+            if path=="/internal/v1/generations/photo-edit/admit":
+                body=json.loads(req.content);assert set(body)=={"quote_id","request_key"} and body["quote_id"]==state["edit_quote"]["quote_id"]
+                state["edit_request"]=body["request_key"];state["edit_receipt"]={"job_id":str(uuid4()),"work_id":None,"status":"processing","model":"nano-banana-2","credits":"2.00","media_path":None,"recovery_required":False}
+                if state.get("lose_edit"):state["lose_edit"]=False;raise httpx.ReadTimeout("synthetic edit response loss")
+                return httpx.Response(202,json=state["edit_receipt"])
+            if path.startswith("/internal/v1/generations/by-request/"):
+                assert path.rsplit("/",1)[1]==state["edit_request"]
+                return httpx.Response(200,json=state["edit_receipt"])
             raise AssertionError("Unexpected remote path")
         central=CanonicalPilotClient(Config(ORIGIN,"media-test",KEY),httpx.Client(transport=httpx.MockTransport(remote)))
         settings=Settings(str(store.engine.url),TOKEN,"test_max_bot",SECRET)
@@ -283,4 +298,51 @@ def test_multipart_and_native_ingress_account_scoped_exact_original(make,monkeyp
             assert s.scalar(select(func.count(CanonicalPhotoIngress.source_id)))==2
             assert s.scalar(select(func.count(BotMediaImport.id)))==0
             assert s.get(User,uid).credits_minor==999
+            for cls in (PaymentInvoice,WalletEntry,GenerationJob):assert s.scalar(select(func.count(cls.id)))==0
+
+def test_ordered_nb2_edit_duplicate_slots_shared_active_and_get_only_recovery(make,monkeypatch):
+    from apix_max.db import CanonicalGenerationIntent,BotReply,CanonicalPhotoEditDraft
+    from test_bot_flow import message
+    monkeypatch.setenv("APIX_MAX_CANONICAL_NB2_EDIT_ENABLED","1")
+    c,store,uid,ids,state,calls,uploads,objects=make()
+    base="/api/v1/canonical/generations";h={"X-Max-Bot-Api-Secret":SECRET}
+    with c:
+        assert c.get("/api/v1/canonical/me",headers=auth()).json()["photo_edit_enabled"] is True
+        a=choose(c,ids[0]);a=advance(c,a["id"]);assert a["state"]=="complete"
+        b=choose(c,ids[1]);b=advance(c,b["id"]);assert b["state"]=="complete"
+        slots=[a["id"],b["id"],a["id"]]
+        body={"prompt":"Edit photo","transfer_ids":slots}
+        assert c.post(base+"/photo-edit/quote",headers=auth(),json={**body,"media_ids":[a["media"]["media_id"]]}).status_code==422
+        assert c.post(base+"/photo-edit/quote",headers=auth(124),json=body).status_code==403
+        assert c.post(base+"/quote",headers=auth(),json=body).status_code==422
+        quote=c.post(base+"/photo-edit/quote",headers=auth(),json=body);assert quote.status_code==201,quote.text
+        q=quote.json();assert q["edit"] and q["edit_ref_count"]==3 and q["status"]=="quoted"
+        assert state["edit_ids"]==[a["media"]["media_id"],b["media"]["media_id"],a["media"]["media_id"]]
+        assert c.post(base+"/quote",headers=auth(),json={"prompt":"another"}).status_code==409
+        assert c.post(ROOT+"/clear",headers=auth(),json={}).status_code==200
+        revoked=c.post(base+"/"+q["id"]+"/admit",headers=auth(),json={}).json()
+        assert revoked["status"]=="rejected" and revoked["error_code"]=="edit_reference_changed"
+        assert not any(m=="POST" and p.endswith("/admit") for m,p,_ in calls)
+        a=choose(c,ids[0]);b=choose(c,ids[1])
+        def send(event):
+            r=c.post("/api/max/webhook",headers=h,json=event);assert r.status_code==200,r.text
+            if not r.json()["queued"]:return None
+            with store.transaction() as s:return s.scalars(select(BotReply).order_by(BotReply.id.desc())).first().payload
+        for i,id in enumerate(slots,1):
+            notice=send(callback("apix:canonical:edit-add:"+id,uid=ACTOR));assert f"{i}/3" in notice["text"]
+        send(callback("apix:canonical:edit-prompt",uid=ACTOR))
+        prompt=send(message("Exact native edit",uid=ACTOR));assert "Редактирование Nano Banana 2" in prompt["text"] and "3" in prompt["text"]
+        active=c.get(base+"/active",headers=auth()).json();assert active["edit"] is True
+        state["lose_edit"]=True
+        unknown=c.post(base+"/"+active["id"]+"/admit",headers=auth(),json={}).json()
+        assert unknown["status"]=="unknown"
+        assert c.post(base+"/"+active["id"]+"/admit",headers=auth(),json={}).json()["status"]=="processing"
+        assert len([1 for m,p,_ in calls if m=="POST" and p.endswith("/photo-edit/admit")])==1
+        assert not any(m=="POST" and p=="/internal/v1/generations/admit" for m,p,_ in calls)
+        send(message("/start",uid=ACTOR))
+        with store.transaction() as s:
+            intents=s.scalars(select(CanonicalGenerationIntent)).all()
+            assert len(intents)==2 and any(r.state=="processing" and r.edit_transfer_ids==slots and r.edit_media_ids==state["edit_ids"] for r in intents)
+            assert s.get(CanonicalPhotoEditDraft,uid) is None
+            assert s.get(MediaObject,ids[0]).data==BYTES and s.get(User,uid).credits_minor==999
             for cls in (PaymentInvoice,WalletEntry,GenerationJob):assert s.scalar(select(func.count(cls.id)))==0

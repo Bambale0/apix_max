@@ -230,6 +230,34 @@ class CanonicalPhotoRefs:
         finally:
             if output is not None:output.close()
 
+    def matches_edit_in(self,s,user,account,slots,media_ids):
+        try:
+            values=[]
+            for ident in slots:
+                row=self._owned(s,user,account,ident)
+                if not row.selected:return False
+                values.append(self._meta(row)["media_id"])
+            return values==media_ids
+        except PhotoMediaError:return False
+
+    def resolve_edit(self,user,actor,slots):
+        if not isinstance(slots,list) or not 1<=len(slots)<=3:raise PhotoMediaError(422,"invalid_body")
+        account=self._who(user,actor)
+        spec={}
+        with self.store.transaction() as s:
+            for ident in slots:
+                row=self._owned(s,user,account,ident)
+                if not row.selected:raise PhotoMediaError(404,"not_found")
+                spec[ident]=(self._spec(row),self._meta(row))
+        for manifest,metadata in spec.values():
+            if self.client.metadata(actor,metadata["media_id"],manifest)!=metadata:raise PhotoMediaError()
+        self._current(user,actor,account)
+        with self.store.transaction() as s:
+            for ident in slots:
+                row=self._owned(s,user,account,ident)
+                if not row.selected or self._meta(row)!=spec[ident][1]:raise PhotoMediaError(404,"not_found")
+        return [spec[ident][1]["media_id"] for ident in slots]
+
     def download(self,user,actor,ident):
         account=self._who(user,actor)
         with self.store.transaction() as s:
