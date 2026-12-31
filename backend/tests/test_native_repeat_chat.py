@@ -104,8 +104,10 @@ def test_repeat_preserves_paused_draft_and_rejects_bad_reference_count(env):
                    bot_flows_enabled=True,bot_media_enabled=True,synthetic_model_catalog=True)
     with TestClient(app) as c:
         bot=store,b,c
-        send(bot,message('/photo',uid=2))
+        # Opening a repeat from a previously viewed card preserves the paused
+        # draft; a new /start deep link now deliberately clears it.
         card=send(bot,started('feedview_'+str(job['id'])))
+        send(bot,message('/photo',uid=2))
         d=send(bot,callback(choose(card,'Повторить в чате'),uid=2))
         q=send(bot,callback(choose(d,'Проверить цену'),uid=2))
         assert 'Запустить' not in str(q)
@@ -128,3 +130,22 @@ def test_miniapp_link_endpoint_checks_public_visibility(env):
         assert c.get(route).status_code==401
         feed.remove(a,job['id'])
         assert c.get(route,headers=auth(2)).status_code==404
+
+
+def test_start_deep_links_clear_old_state_before_public_card(env):
+    url,store,svc,w,a,b=env
+    job=svc.submit(a,'image',payload())
+    assert svc.run_once(MockProvider(ProviderOutcome('done',media=(Output(SAMPLE,'out.png','image/png'),))))
+    FeedService(store,enabled=True).publish(a,job['id'])
+    app=create_app(Settings(url,TOKEN,'test_max_bot',SECRET),store,generation_enabled=True,publication_enabled=True,repeat_enabled=True,
+                   bot_flows_enabled=True,bot_media_enabled=True,synthetic_model_catalog=True)
+    from apix_max.db import BotFlowState
+    with TestClient(app) as c:
+        bot=store,b,c
+        for native_start in (True,False):
+            send(bot,message('/photo',uid=2))
+            event=started('feedview_'+str(job['id'])) if native_start else message('/start feedview_'+str(job['id']),uid=2)
+            card=send(bot,event)
+            assert 'Повторить в чате' in str(card)
+            with store.transaction() as s:assert s.get(BotFlowState,b).data=={}
+        assert w.balance(b)==1000
