@@ -30,7 +30,7 @@ def env(tmp_path):
     with store.transaction() as s:
         user=store.get_or_create(s,Identity(ACTOR,"Owner","",None,"ru"));uid=user.id
         user.credits_minor=1000
-    calls=[];state={"linked":True,"admit":"lost","status":"processing","account":ACCOUNT,"recover":False}
+    calls=[];state={"linked":True,"admit":"lost","status":"processing","account":ACCOUNT,"recover":False,"catalog_available":True}
     admitted=threading.Event()
     def handler(req):
         actor=req.headers["x-apix-actor"]
@@ -40,6 +40,9 @@ def env(tmp_path):
         calls.append((req.method,req.url.path,json.loads(req.content) if req.content else None))
         if actor!=str(ACTOR):return httpx.Response(404,json={"detail":{"code":"not_found"}})
         if req.url.path=="/internal/v1/me":return httpx.Response(200,json={"linked":True,"account_id":state["account"],"credits":"125.123456","referral_balance_rub":"5.01"} if state["linked"] else {"linked":False})
+        if req.url.path=="/internal/v1/catalog":
+            from test_canonical_catalog import registry
+            return httpx.Response(200,json=registry() if state["catalog_available"] else registry([]))
         if req.url.path.endswith("/quote"):
             body=json.loads(req.content);assert set(body)=={"model","prompt","quality","aspect_ratio","count"} and body["model"]=="nano-banana-2" and body["quality"]=="1K" and body["aspect_ratio"]=="1:1" and body["count"]==1
             q=str(uuid4());return httpx.Response(201,json={"quote_id":q,"model":"nano-banana-2","credits":"8.50","expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
@@ -149,3 +152,35 @@ def test_additive_migration_keeps_legacy_data(tmp_path):
         with Operations.context(MigrationContext.configure(conn)):module.downgrade()
         assert conn.execute(text("select credits_minor from max_users")).scalar_one()==1000
     store.engine.dispose()
+
+@pytest.fixture
+def catalog_env(tmp_path,monkeypatch):
+    monkeypatch.setenv("APIX_MAX_CANONICAL_CATALOG_ENABLED","1")
+    yield from env.__wrapped__(tmp_path)
+
+def test_catalog_gate_authoritative_new_quote_and_existing_status(catalog_env):
+    _,_,web,_,state,calls=catalog_env;base="/api/v1/canonical/generations"
+    data=web.get("/api/v1/canonical/catalog",headers=auth()).json()
+    assert len(data["items"])==1 and "provider_model" not in repr(data)
+    assert web.get("/api/v1/canonical/catalog",headers=auth(124)).status_code==403
+    variant=data["items"][0]["variants"][0]
+    assert web.post(base+"/quote",headers=auth(),json={"prompt":"test"}).status_code==422
+    body={"prompt":"🍌"*4000,"catalog_revision":data["revision"],"variant_id":variant["variant_id"]}
+    assert web.post(base+"/quote",headers=auth(),json={**body,"catalog_revision":"a"*64}).status_code==409
+    assert web.post(base+"/quote",headers=auth(),json={**body,"prompt":"🍌"*4001}).status_code==422
+    q=web.post(base+"/quote",headers=auth(),json=body).json()
+    assert q["status"]=="quoted"
+    posted=next(data for method,path,data in calls if path.endswith("/quote"))
+    assert posted["prompt"]=="🍌"*4000 and "catalog_revision" not in posted
+    state["catalog_available"]=False
+    assert web.get("/api/v1/canonical/catalog",headers=auth()).json()["items"]==[]
+    path=base+"/"+q["id"]+"/admit"
+    assert web.post(path,headers=auth()).status_code==404
+    assert not any(path.endswith("/admit") for _,path,_ in calls)
+    state["catalog_available"]=True
+    assert web.post(path,headers=auth()).json()["status"]=="unknown"
+    state["catalog_available"]=False
+    assert web.get(base+"/"+q["id"],headers=auth()).json()["status"]=="processing"
+    state["status"]="done"
+    assert web.get(base+"/"+q["id"],headers=auth()).json()["status"]=="done"
+    assert sum(path.endswith("/admit") for _,path,_ in calls)==1

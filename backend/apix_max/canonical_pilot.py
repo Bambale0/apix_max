@@ -12,8 +12,8 @@ def now():return datetime.now(timezone.utc)
 def utc(v):return v.replace(tzinfo=timezone.utc) if v.tzinfo is None else v
 
 class CanonicalPilot:
-    def __init__(self,store,client,owner_max_id):
-        self.store=store;self.client=client;self.owner=owner_max_id
+    def __init__(self,store,client,owner_max_id,catalog=None):
+        self.store=store;self.client=client;self.owner=owner_max_id;self.catalog=catalog
     def allowed(self,actor):return type(actor) is int and actor==self.owner
     def _who(self,user_id,actor):
         if not self.allowed(actor):raise PilotError(403,"unavailable")
@@ -48,8 +48,20 @@ class CanonicalPilot:
         account=self._who(user_id,actor)
         with self.store.transaction() as s:
             return [self.view(row) for row in s.scalars(select(Intent).where(Intent.user_id==user_id,Intent.account_id==account).order_by(Intent.created_at.desc()).limit(30))]
-    def quote(self,user_id,actor,prompt):
+    def catalog_variant(self,actor):
+        if self.catalog is None:raise PilotError(404,'model_unavailable')
+        snapshot=self.catalog.read(actor)
+        variants=[v for v in snapshot.variants if v.local.canonical_model==MODEL]
+        if len(variants)!=1:raise PilotError(404,'model_unavailable')
+        return snapshot,variants[0]
+    def quote(self,user_id,actor,prompt,catalog_revision=None,variant_id=None,*,native=False):
         account=self._who(user_id,actor)
+        if self.catalog:
+            snapshot,variant=self.catalog_variant(actor)
+            if native:catalog_revision,variant_id=snapshot.revision,variant.id
+            if catalog_revision is None or variant_id is None:raise PilotError(422,'invalid_body')
+            prompt=snapshot.prepare(MODEL,variant_id,catalog_revision,prompt).prompt
+        elif catalog_revision is not None or variant_id is not None:raise PilotError(422,'invalid_body')
         # A previous ambiguous admission must hold the slot indefinitely.
         with self.store.transaction() as s:
             prev=s.scalar(select(Intent).where(Intent.user_id==user_id,Intent.state.in_(ACTIVE)))
@@ -92,6 +104,9 @@ class CanonicalPilot:
             s.refresh(row);return self.view(row)
     def admit(self,user_id,actor,ident):
         account=self._who(user_id,actor)
+        if self.catalog:
+            with self.store.transaction() as s:needs_catalog=self._owned(s,user_id,account,ident).state=='quoted'
+            if needs_catalog:self.catalog_variant(actor)
         with self.store.transaction() as s:
             row=self._owned(s,user_id,account,ident)
             if row.state=="quoted" and utc(row.expires_at)<=now():
