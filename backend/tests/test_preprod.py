@@ -312,8 +312,7 @@ def test_large_original_8k_image_uses_native_file_fallback(tmp_path,env):
     page=send(bot,message('/photo'))
     labels=[b['text'] for row in page['attachments'][0]['payload']['buttons'] for b in row]
     page=press(page,next(x for x in labels if 'Nano Banana 3' in x))
-    quote=press(send(bot,message('Нейтральное изображение')),'Проверить цену')
-    assert 'принята' in press(quote,'Запустить')['text']
+    assert 'принята' in send(bot,message('Нейтральное изображение'))['text']
     with store.transaction() as s:
         row=s.scalar(select(GenerationJob));jid=row.id;cost=row.cost_minor
     submitted=[]
@@ -710,3 +709,79 @@ def test_native_video_official_rotating_max_variant_preserves_bytes_and_measured
         assert row.source=={'variant':'max_mp4'} and obj.data==data and obj.sha256==hashlib.sha256(data).hexdigest()
         assert obj.duration_us==measured and obj.user_id==uid and job.payload['reference_ids']==[obj.id]
         assert job.payload['billable_duration_us']==expected
+
+
+def _select_native_photo(bot):
+    page=send(bot,message('/photo'))
+    labels=[b['text'] for row in page['attachments'][0]['payload']['buttons'] for b in row]
+    return send(bot,callback(choose(page,next(x for x in labels if 'Nano Banana 3' in x))))
+
+
+def test_native_photo_prompt_admits_once_with_selected_options(env):
+    store,uid,c,ctx=env;bot=store,uid,c
+    Wallet(store).credit(uid,'synthetic',1000)
+    page=_select_native_photo(bot)
+    page=send(bot,callback(choose(page,'📐 Формат')))
+    page=send(bot,callback(choose(page,'16:9')))
+    event=message('Синтетическое фото')
+    result=send(bot,event)
+    assert 'принята' in result['text']
+    assert send(bot,event) is None
+    with store.transaction() as s:
+        row=s.scalar(select(GenerationJob));assert row.model_key=='nano-banana-3'
+        assert row.payload['prompt']=='Синтетическое фото' and row.payload['aspect_ratio']=='16:9'
+        assert s.scalar(select(func.count()).select_from(GenerationJob))==1
+        cost=row.cost_minor
+    assert Wallet(store).balance(uid)==1000-cost
+
+
+def test_native_photo_prompt_insufficient_balance_does_not_admit(env):
+    store,uid,c,ctx=env;bot=store,uid,c
+    _select_native_photo(bot)
+    result=send(bot,message('Нейтральное описание'))
+    assert 'Пополнить баланс' in [b['text'] for row in result['attachments'][0]['payload']['buttons'] for b in row]
+    with store.transaction() as s:assert s.scalar(select(func.count()).select_from(GenerationJob))==0
+    assert Wallet(store).balance(uid)==0
+
+
+def test_native_photo_pending_reference_never_submits_then_ready_prompt_launches(env):
+    store,uid,c,ctx=env;bot=store,uid,c
+    Wallet(store).credit(uid,'synthetic',1000)
+    _select_native_photo(bot)
+    page=send(bot,message('',attachments=[{'type':'image','payload':{'url':'https://i.oneme.ru/photo'}}]))
+    assert 'Файлы приняты' in page['text']
+    page=send(bot,message('Добавь цвет'))
+    with store.transaction() as s:assert s.scalar(select(func.count()).select_from(GenerationJob))==0
+    with httpx.Client(transport=httpx.MockTransport(lambda req:httpx.Response(200,headers={'Content-Type':'image/png'},content=PNG))) as client:
+        assert import_once(store,MaxMediaTransport(client,'synthetic',download_hosts=['i.oneme.ru'],enabled=True),enabled=True)=='done'
+    # Resume or importing a reference never admits a paid job. Explicit new text does.
+    page=send(bot,message('/resume'))
+    with store.transaction() as s:assert s.scalar(select(func.count()).select_from(GenerationJob))==0
+    page=send(bot,callback(choose(page,'✏️ Изменить промпт')))
+    page=send(bot,message('Сделай синим'))
+    assert 'принята' in page['text']
+    with store.transaction() as s:
+        row=s.scalar(select(GenerationJob));assert row.payload['prompt']=='Сделай синим'
+        assert row.payload['mode']=='image' and len(row.payload['reference_ids'])==1
+
+
+def test_native_photo_insufficient_balance_opens_payment_without_invoice(env):
+    from apix_max.db import BotFlowState,CreditPlan,PaymentBinding,PaymentInvoice
+    store,uid,c,ctx=env
+    with store.transaction() as s:
+        s.add(CreditPlan(key='pay-test',label='15',credits_minor=1500,price_rub_minor=15050,enabled=True,position=1));s.flush()
+        s.add(PaymentBinding(plan_key='pay-test',provider='lava',merchant_ref='synthetic',offer_id=str(uuid4()),
+            product_name='Synthetic product',offer_name='Synthetic offer',enabled=True))
+    with TestClient(create_app(Settings(str(store.engine.url),TOKEN,'test_max_bot',SECRET),store,
+            generation_enabled=True,bot_flows_enabled=True,bot_media_enabled=True,preprod_context=ctx,
+            manual_credit_test_enabled=True,preview_reference_hosts=('i.oneme.ru',),payments_enabled=True,payment_merchant_ref='synthetic')) as pay_client:
+        bot=store,uid,pay_client
+        _select_native_photo(bot)
+        result=send(bot,message('Нейтральное описание'))
+        assert 'Недостаточно средств' in result['text'] and 'Выберите пакет' in result['text']
+        with store.transaction() as s:
+            state=s.get(BotFlowState,uid).data
+            assert state['step']=='payment' and state['resume']['prompt']=='Нейтральное описание'
+            assert s.scalar(select(func.count()).select_from(PaymentInvoice))==0
+            assert s.scalar(select(func.count()).select_from(GenerationJob))==0
+        assert Wallet(store).balance(uid)==0
