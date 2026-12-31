@@ -30,7 +30,7 @@ def env(tmp_path):
     with store.transaction() as s:
         user=store.get_or_create(s,Identity(ACTOR,"Owner","",None,"ru"));uid=user.id
         user.credits_minor=1000
-    calls=[];state={"linked":True,"admit":"lost","status":"processing","account":ACCOUNT,"recover":False,"catalog_available":True}
+    calls=[];state={"linked":True,"admit":"lost","status":"processing","account":ACCOUNT,"recover":False,"catalog_available":True,"expanded":False,"model":"nano-banana-2","receipt_model":None}
     admitted=threading.Event()
     def handler(req):
         actor=req.headers["x-apix-actor"]
@@ -41,12 +41,12 @@ def env(tmp_path):
         if actor!=str(ACTOR):return httpx.Response(404,json={"detail":{"code":"not_found"}})
         if req.url.path=="/internal/v1/me":return httpx.Response(200,json={"linked":True,"account_id":state["account"],"credits":"125.123456","referral_balance_rub":"5.01"} if state["linked"] else {"linked":False})
         if req.url.path=="/internal/v1/catalog":
-            from test_canonical_catalog import registry
-            return httpx.Response(200,json=registry() if state["catalog_available"] else registry([]))
+            from test_canonical_catalog import registry,expanded_registry
+            return httpx.Response(200,json=(expanded_registry() if state["expanded"] else registry()) if state["catalog_available"] else registry([]))
         if req.url.path.endswith("/quote"):
-            body=json.loads(req.content);assert set(body)=={"model","prompt","quality","aspect_ratio","count"} and body["model"]=="nano-banana-2" and body["quality"]=="1K" and body["aspect_ratio"]=="1:1" and body["count"]==1
-            q=str(uuid4());return httpx.Response(201,json={"quote_id":q,"model":"nano-banana-2","credits":"8.50","expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
-        receipt={"job_id":JOB,"status":state["status"],"model":"nano-banana-2","credits":"8.50","media_path":"/internal/v1/generations/"+JOB+"/media" if state["status"]=="done" else None,"recovery_required":state["recover"]}
+            body=json.loads(req.content);assert set(body)=={"model","prompt","quality","aspect_ratio","count"} and body["model"] in ("nano-banana-2","nano-banana-2.1","nano-banana-3","nano-banana-pro") and body["quality"]=="1K" and body["aspect_ratio"]=="1:1" and body["count"]==1
+            state["model"]=body["model"];q=str(uuid4());return httpx.Response(201,json={"quote_id":q,"model":body["model"],"credits":"8.50","expires_at":(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()})
+        receipt={"job_id":JOB,"status":state["status"],"model":state["receipt_model"] or state["model"],"credits":"8.50","media_path":"/internal/v1/generations/"+JOB+"/media" if state["status"]=="done" else None,"recovery_required":state["recover"]}
         if req.url.path.endswith("/admit"):
             body=json.loads(req.content);assert set(body)=={"quote_id","request_key"}
             if state["admit"]=="insufficient":return httpx.Response(402,json={"detail":{"code":"insufficient_funds"}})
@@ -184,3 +184,67 @@ def test_catalog_gate_authoritative_new_quote_and_existing_status(catalog_env):
     state["status"]="done"
     assert web.get(base+"/"+q["id"],headers=auth()).json()["status"]=="done"
     assert sum(path.endswith("/admit") for _,path,_ in calls)==1
+
+
+@pytest.fixture
+def expanded_env(tmp_path,monkeypatch):
+    monkeypatch.setenv("APIX_MAX_CANONICAL_CATALOG_ENABLED","1")
+    monkeypatch.setenv("APIX_MAX_CANONICAL_PHOTO_EXPANSION_ENABLED","1")
+    yield from env.__wrapped__(tmp_path)
+
+@pytest.mark.parametrize("model",["nano-banana-2.1","nano-banana-3","nano-banana-pro"])
+def test_expanded_quote_model_fenced_and_recovered(expanded_env,model):
+    store,uid,web,central,state,calls=expanded_env;state["expanded"]=True;base="/api/v1/canonical/generations"
+    data=web.get("/api/v1/canonical/catalog",headers=auth()).json()
+    assert len(data["items"])==4
+    variant=next(row["variants"][0] for row in data["items"] if row["model_key"]==model)
+    body={"prompt":"🍌"*4000,"model_key":model,"catalog_revision":data["revision"],"variant_id":variant["variant_id"]}
+    assert web.post(base+"/quote",headers=auth(),json={**body,"model_key":"unknown"}).status_code==422
+    q=web.post(base+"/quote",headers=auth(),json=body).json()
+    assert q["status"]=="quoted" and q["model"]==model
+    assert [v for _,p,v in calls if p.endswith("/quote")]==[{"model":model,"prompt":body["prompt"],"quality":"1K","aspect_ratio":"1:1","count":1}]
+    path=base+"/"+q["id"]+"/admit";assert web.post(path,headers=auth()).json()["status"]=="unknown"
+    state["catalog_available"]=False;state["receipt_model"]="nano-banana-2"
+    assert web.get(base+"/"+q["id"],headers=auth()).json()["status"]=="unknown"
+    state["receipt_model"]=None;state["status"]="done"
+    assert web.get(base+"/"+q["id"],headers=auth()).json()["status"]=="done"
+    assert web.get(base+"/"+q["id"]+"/media",headers=auth()).content==IMAGE
+    assert sum(path.endswith("/admit") for _,path,_ in calls)==1
+    with store.transaction() as s:
+        row=s.get(Intent,q["id"]);assert row.model_key==model and row.variant_id==variant["variant_id"] and row.contract_revision
+        assert s.get(User,uid).credits_minor==1000
+        for table in (GenerationJob,WalletEntry,PaymentInvoice):assert s.scalar(select(func.count()).select_from(table))==0
+
+def test_expanded_native_explicit_model_selection_reset(expanded_env):
+    store,uid,web,_,state,calls=expanded_env;state["expanded"]=True
+    headers={"X-Max-Bot-Api-Secret":SECRET}
+    def send(event):
+        assert web.post("/api/max/webhook",headers=headers,json=event).json()["queued"]
+        with store.transaction() as s:return s.scalars(select(BotReply).order_by(BotReply.id.desc())).first().payload
+    menu=send(message("/photo",uid=ACTOR));buttons=[b for row in menu["attachments"][0]["payload"]["buttons"] for b in row]
+    action=next(b["payload"] for b in buttons if b["text"]=="Nano Banana 3")
+    assert "Пришлите" in send(callback(action,uid=ACTOR))["text"]
+    send(message("/start",uid=ACTOR));send(message("not a photo prompt",uid=ACTOR))
+    assert not any(path.endswith("/quote") for _,path,_ in calls)
+    send(message("/photo",uid=ACTOR));send(callback(action,uid=ACTOR))
+    quote=send(message("synthetic native NB3",uid=ACTOR))
+    assert "Nano Banana 3" in quote["text"] and "8.50" in quote["text"]
+    assert sum(path.endswith("/quote") for _,path,_ in calls)==1
+    assert not any(path.endswith("/admit") for _,path,_ in calls)
+
+def test_expansion_migration_keeps_legacy_and_refuses_receipt_downgrade(tmp_path):
+    import importlib
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import inspect,text
+    store=Store("sqlite:///"+str(tmp_path/"expansion.db"));store.initialize_local_schema()
+    module=importlib.import_module("migrations.versions.0038_max_canonical_photo_models")
+    with store.transaction() as s:
+        user=store.get_or_create(s,Identity(ACTOR,"Owner","",None,"ru"));user.credits_minor=1000
+    with store.engine.begin() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.downgrade();module.upgrade()
+        assert conn.execute(text("select credits_minor from max_users")).scalar_one()==1000
+        cols={x["name"] for x in inspect(conn).get_columns("max_canonical_generation_intents")}
+        assert {"model_key","variant_id","contract_revision"}<=cols
+    store.engine.dispose()

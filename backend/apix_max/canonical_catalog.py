@@ -7,6 +7,8 @@ import re
 from .canonical_client import CanonicalClient,CanonicalError
 from .model_policy import NeironychOnly
 from .image_candidates import reviewed_image_candidates
+from .model_registry import load_candidates
+from .model_policy import public_model_ids
 
 KEY=re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
 MODEL_ID=re.compile(r"[a-z0-9][a-z0-9.-]{0,127}")
@@ -89,6 +91,7 @@ class LocalVariant:
     local_route_version:str
     settings:TextSettings
     max_prompt_chars:int
+    canonical_only:bool=False
 
 # Deliberately finite compatibility review. Do not construct combinations
 # from independent quality/ratio/count arrays, or activate just because a
@@ -98,7 +101,31 @@ class LocalVariant:
 REVIEWED=(LocalVariant("nano-banana-2","nano-banana-2","canonical-nb2-text-1k-1to1-v1",
     "nano-banana-2","sdk-d27b658-image-edit-v2:nano-banana-2",TextSettings("1K","1:1",1),4000),)
 
+EXPANDED=(
+    LocalVariant("nano-banana-2.1","nano-banana-2.1","canonical-nb21-text-1k-1to1-v1","nano-banana-2.1","sdk-d27b658-image-edit-v2:nano-banana-2.1",TextSettings("1K","1:1",1),4000),
+    LocalVariant("nano-banana-pro","nano-banana-pro","canonical-nbpro-text-1k-1to1-v1","nano-banana-pro","sdk-d27b658-image-edit-v2:nano-banana-pro",TextSettings("1K","1:1",1),4000),
+    # Central TG #469 b37c567d uses core.neironych_nano3_contract.build_payload
+    # and tests exact aspect_ratio/resolution/n, provider response recovery.
+    # This marker is NOT a local legacy Route or an enabled dispatch contract.
+    LocalVariant("nano-banana-3","nano-banana-3","canonical-nb3-text-1k-1to1-v1","nano-banana-3","canonical-only:tg-b37c567d:nano-banana-3",TextSettings("1K","1:1",1),4000,True),
+)
+
+def expanded(env=os.environ):
+    return env.get("APIX_MAX_CANONICAL_PHOTO_EXPANSION_ENABLED")=="1"
+
 def locally_verified(local):
+    if local.canonical_only:
+        exact=EXPANDED[-1]
+        if local!=exact or local.provider_model not in public_model_ids():return False
+        row=next((x for x in load_candidates() if x["key"]==local.local_key),None)
+        if row is None:return False
+        spec=row["generation"]
+        return (row["upstream_model"]==local.provider_model and row["kind"]=="image"
+            and row["endpoint"]=="image" and spec["verified"] is True and "text" in spec["modes"]
+            and local.settings.quality in spec["quality"] and local.settings.aspect_ratio in spec["aspect_ratio"]
+            and local.settings.count in spec["counts"] and local.max_prompt_chars<=spec["max_prompt"]
+            and (local.local_key,local.local_route_version) not in NeironychOnly().routes)
+
     route=NeironychOnly().routes.get((local.local_key,local.local_route_version))
     candidate=reviewed_image_candidates().get(local.local_key)
     if route is None or candidate is None:return False
@@ -179,16 +206,16 @@ def enabled(env=os.environ):
 
 class CanonicalCatalogClient:
     """Server-only signed GET and pure verified intersection. Default closed."""
-    def __init__(self,client:CanonicalClient,owner_max_id:int,*,allow=False):
+    def __init__(self,client:CanonicalClient,owner_max_id:int,*,allow=False,expand=False):
         if type(owner_max_id) is not int or not 1<=owner_max_id<2**63:raise ValueError("Explicit catalog owner required")
-        self.client=client;self.owner=owner_max_id;self.allow=allow
+        self.client=client;self.owner=owner_max_id;self.allow=allow;self.expand=expand
     @classmethod
     def from_env(cls,client,env):
         owner=env.get("APIX_MAX_CANONICAL_NB2_OWNER_MAX_ID","")
         if not re.fullmatch(r"[1-9][0-9]{0,18}",owner):raise ValueError("Explicit catalog owner required")
         if env.get("APIX_MAX_CANONICAL_READ_ENABLED")!="1" or env.get("APIX_MAX_CANONICAL_NB2_PILOT_ENABLED")!="1":raise ValueError("Catalog requires canonical owner pilot")
-        return cls(client,int(owner),allow=enabled(env))
+        return cls(client,int(owner),allow=enabled(env),expand=expanded(env))
     def read(self,actor):
         if not self.allow or type(actor) is not int or actor!=self.owner:raise CatalogError(403)
         if self.client.me(actor).get("linked") is not True:raise CatalogError(403)
-        return intersect(self.client._call(actor,"GET","/catalog"))
+        return intersect(self.client._call(actor,"GET","/catalog"),REVIEWED+EXPANDED if self.expand else REVIEWED)
