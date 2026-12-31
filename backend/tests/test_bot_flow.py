@@ -142,6 +142,11 @@ def test_native_topup_bot_and_miniapp_share_one_invoice(tmp_path):
         with store.transaction() as s:
             state=s.get(BotFlowState,uid).data
             assert 'email' not in state and s.scalar(select(func.count(PaymentInvoice.id)))==1
+        # /start abandons payment conversation, never the canonical invoice.
+        reset=send(env,message('/start'))
+        assert '✨ Создать' in str(reset)
+        assert c.get('/api/v1/payments/active',headers=auth(1)).json()['id']==invoice['id']
+        with store.transaction() as s:assert s.get(BotFlowState,uid).data=={}
         svc=PaymentService(store,enabled=True,merchant_ref='synthetic');adapter=Adapter()
         assert svc.create_once(adapter)=='awaiting_payment'
         status=send(env,message('/balance'))
