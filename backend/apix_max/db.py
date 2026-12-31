@@ -122,6 +122,8 @@ class CanonicalGenerationIntent(Base):
     account_id:Mapped[str]=mapped_column(String(36),nullable=False)
     quote_id:Mapped[str]=mapped_column(String(36),nullable=False)
     request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    source_id:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    source_revision:Mapped[int|None]=mapped_column(BigInteger,nullable=True)
     credits:Mapped[str]=mapped_column(String(64),nullable=False)
     expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
     state:Mapped[str]=mapped_column(String(24),nullable=False)
