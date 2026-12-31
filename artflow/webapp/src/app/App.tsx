@@ -602,7 +602,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     setErrorMessage("");
 
     const authProbe = new MiniAppApi("");
-    const configPromise=authProbe.getAuthConfig().catch(()=>null);
+    const configPromise=authProbe.getAuthConfig().then(config=>{setBotUsername(config.bot_username||"");return config;}).catch(()=>null);
 
     try {
       const initData = await waitForMaxInitData(8_000);
@@ -612,7 +612,6 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       }
       const client = new MiniAppApi(initData);
       const config=await configPromise;
-      if(config)setBotUsername(config.bot_username||"");
       if(config?.canonical_read===true){setApi(client);setData(null);setMode("canonical");return;}
       const bootstrap = await client.bootstrap();
       client.enableNativeMedia([...bootstrap.imageModels,...bootstrap.videoModels]);
