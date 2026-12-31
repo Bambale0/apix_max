@@ -22,11 +22,22 @@ class PhotoQuote(BaseModel):
     model_config=ConfigDict(extra='forbid')
     prompt:str=Field(min_length=1,max_length=20000)
 
-def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
+class PaymentQuoteBody(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    plan_key:str=Field(min_length=1,max_length=64)
+
+class PaymentAdmitBody(BaseModel):
+    model_config=ConfigDict(extra='forbid',strict=True)
+    receipt_email:str=Field(min_length=3,max_length=64)
+
+def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,payment_client=None,payment_owner=None):
     app=FastAPI(title="APIX MAX canonical read",docs_url=None,redoc_url=None,openapi_url=None)
     from .canonical_pilot import CanonicalPilot
     from .canonical_pilot_client import PilotError,valid_uuid
     pilot=CanonicalPilot(store,client,pilot_owner) if pilot_owner is not None else None
+    from .canonical_checkout import CanonicalCheckout
+    from .canonical_payment_client import CheckoutError
+    checkout=CanonicalCheckout(store,payment_client,payment_owner) if payment_client is not None else None
     def authorize(identity):
         if owner_max_id is not None and identity.max_user_id!=owner_max_id:raise HTTPException(403,"Доступ ограничен")
         with store.transaction() as s:
@@ -48,7 +59,9 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
             result.headers["Referrer-Policy"]="no-referrer"
         return result
     @app.on_event("shutdown")
-    def shutdown():client.close()
+    def shutdown():
+        client.close()
+        if payment_client is not None and payment_client is not client:payment_client.close()
     @app.get("/health")
     @app.get("/api/v1/health")
     def health():
@@ -61,7 +74,7 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
     @app.get("/api/v1/canonical/me")
     def me(who=Depends(actor)):
         view=safe_call(client.me,who[1])
-        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]))} if pilot else {})}
+        return {**view,"mode":"canonical_read","legacy_max_credits_minor":who[2],"legacy_max_debt_minor":who[3],**({"photo_pilot_enabled":bool(view.get("linked") and pilot.allowed(who[1]))} if pilot else {}),**({"payment_pilot_enabled":bool(view.get("linked") and checkout.allowed(who[1]))} if checkout else {})}
     @app.post("/api/v1/canonical/links/challenges")
     def begin(who=Depends(actor)):return safe_call(client.link,who[1])
     @app.get("/api/v1/canonical/links/challenges/{ident}")
@@ -117,10 +130,43 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
         def photo_media(ident:str,who=Depends(actor)):
             raw,mime=pilot_call(pilot.media,who[0],who[1],ident)
             return Response(raw,media_type=mime,headers={"X-Content-Type-Options":"nosniff","Content-Security-Policy":"default-src 'none'; sandbox"})
+    if checkout:
+        def payment_call(fn,*args):
+            try:return fn(*args)
+            except CheckoutError as exc:raise HTTPException(exc.status,{"code":exc.code}) from None
+            except CanonicalError as exc:raise HTTPException(exc.status,{"code":"unavailable"}) from None
+        async def payment_body(request,model):
+            raw=bytearray()
+            async for part in request.stream():
+                raw.extend(part)
+                if len(raw)>1024:raise HTTPException(413,{"code":"invalid_body"})
+            def pairs(values):
+                result=dict(values)
+                if len(result)!=len(values):raise ValueError("Duplicate")
+                return result
+            try:return model.model_validate(json.loads(raw,object_pairs_hook=pairs))
+            except (ValueError,TypeError,RecursionError):raise HTTPException(422,{"code":"invalid_body"}) from None
+        @app.get("/api/v1/canonical/payments/plans")
+        def payment_plans(who=Depends(actor)):return {"items":payment_call(checkout.plans,who[0],who[1])}
+        @app.get("/api/v1/canonical/payments/active")
+        def payment_active(who=Depends(actor)):return payment_call(checkout.active,who[0],who[1])
+        @app.get("/api/v1/canonical/payments/history")
+        def payment_history(who=Depends(actor)):return payment_call(checkout.history,who[0],who[1])
+        @app.post("/api/v1/canonical/payments/quote",status_code=201)
+        async def payment_quote(request:Request,who=Depends(actor)):
+            body=await payment_body(request,PaymentQuoteBody)
+            return await run_in_threadpool(payment_call,checkout.quote,who[0],who[1],body.plan_key)
+        @app.post("/api/v1/canonical/payments/{ident}/admit",status_code=202)
+        async def payment_admit(ident:str,request:Request,who=Depends(actor)):
+            body=await payment_body(request,PaymentAdmitBody)
+            return await run_in_threadpool(payment_call,checkout.admit,who[0],who[1],ident,body.receipt_email)
+        @app.get("/api/v1/canonical/payments/{ident}")
+        def payment_status(ident:str,who=Depends(actor)):return payment_call(checkout.status,who[0],who[1],ident)
     def button(label,payload):return {"type":"callback","text":label,"payload":"apix:canonical:"+payload}
-    def body(text,rows=(),pairing=False,photo=False):
+    def body(text,rows=(),pairing=False,photo=False,payment=False):
         menu=[[button("Связать аккаунт","link"),button("Баланс","me")],[button("Лента","feed")],[{"type":"open_app","text":"Открыть приложение","web_app":settings.bot_username}]]
         if photo:menu.insert(0,[button("Создать фото · Nano Banana 2","photo")])
+        if payment:menu.insert(0,[button("Пополнить баланс","payment")])
         return {"text":text[:4000],"attachments":[{"type":"inline_keyboard","payload":{"buttons":[*rows,*menu]}}],"_canonical_reply":True,**({"_canonical_pairing":True} if pairing else {})}
     def link_body(v):
         state=v["state"];ident=v["challenge_id"];code=v.get("code")
@@ -173,9 +219,26 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
             fn={"photo_admit":pilot.admit,"photo_status":pilot.status,"photo_cancel":pilot.cancel}[method]
             return photo_body(fn(user,actor,ident))
         return None
+    def payment_native(who):
+        active=checkout.active(who[0],who[1])
+        if active:
+            if active["checkout_url"]:
+                rows=[[{"type":"link","text":"Оплатить","url":active["checkout_url"]}]]
+            else:
+                rows=[[{"type":"open_app","text":"Продолжить оплату","web_app":settings.bot_username,"payload":"canonical_payment_"+active["id"]}]]
+            return {"text":"Продолжите пополнение. Новый счёт автоматически не создаётся.","attachments":[{"type":"inline_keyboard","payload":{"buttons":rows}}],"_canonical_reply":True}
+        plans=checkout.plans(who[0],who[1])
+        if not plans:return body("Пополнение пока недоступно.",payment=True)
+        rows=[[{"type":"open_app","text":f'{plan["credits"]} кр. · {plan["price_rub_minor"]//100}.{plan["price_rub_minor"]%100:02d} ₽',"web_app":settings.bot_username,"payload":"canonical_pay_"+plan["plan_key"]}] for plan in plans[:20]]
+        return body("Выберите пакет, чтобы открыть форму оплаты.",rows)
     def handle(cmd,who):
         actor_id=who[1];name=cmd.name
         action=cmd.value.removeprefix("apix:canonical:") if name=="callback" and cmd.value.startswith("apix:canonical:") else ""
+        payment_available=bool(checkout and checkout.allowed(actor_id))
+        if payment_available and (name=="/topup" or action=="payment"):
+            try:return payment_native(who)
+            except CheckoutError as error:
+                return body("Пополнение недоступно. "+("Старый счёт MAX ещё не сверён." if error.code=="legacy_invoice_unresolved" else "Новый счёт не создаётся."),payment=True)
         if pilot and pilot.allowed(actor_id):
             try:
                 result=photo_handle(cmd,who,action)
@@ -185,11 +248,11 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None):
                 return body(message,photo=True)
         if name in ("/start","/menu","/help"):
             available=bool(pilot and pilot.allowed(actor_id))
-            return body("APIX · общий аккаунт. Привязка, баланс и просмотр общей ленты. "+("Пилот Nano Banana 2 доступен после привязки." if available else "Покупки и генерация закрыты.")+" Старые MAX работы и баланс не перенесены.",photo=available)
+            return body("APIX · общий аккаунт. Привязка, баланс и просмотр общей ленты. "+("Пилот Nano Banana 2 доступен после привязки." if available else "Генерация закрыта.")+(" Тестовое пополнение доступно." if payment_available else " Покупки закрыты.")+" Старые MAX работы и баланс не перенесены.",photo=available,payment=payment_available)
         if name=="/balance" or action=="me":
             v=client.me(actor_id)
             text="Общий аккаунт не связан." if not v["linked"] else f'Общий баланс: {v["credits"]} кредитов.\nРеферальный баланс: {v["referral_balance_rub"]} ₽.'
-            return body(text+f"\nСтарый баланс MAX (отдельно, не перенесён): {who[2]//100}.{who[2]%100:02d} кредитов. Только просмотр.")
+            return body(text+f"\nСтарый баланс MAX (отдельно, не перенесён): {who[2]//100}.{who[2]%100:02d} кредитов. Только просмотр.",payment=payment_available)
         if name=="/linkmax" or action=="link":return link_body(client.link(actor_id))
         if action and ":" in action:
             method,ident=action.split(":",1)
