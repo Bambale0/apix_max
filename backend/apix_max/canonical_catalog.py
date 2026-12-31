@@ -1,0 +1,194 @@
+"""Finite, reviewed canonical catalog intersection. No generic admission."""
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+import re
+from .canonical_client import CanonicalClient,CanonicalError
+from .model_policy import NeironychOnly
+from .image_candidates import reviewed_image_candidates
+
+KEY=re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}")
+MODEL_ID=re.compile(r"[a-z0-9][a-z0-9.-]{0,127}")
+REVISION=re.compile(r"[a-f0-9]{64}")
+MAX_ITEMS=64
+MAX_VARIANTS=256
+
+class CatalogError(CanonicalError):
+    def __init__(self,status=503):super().__init__(status)
+
+def canonical_json(value):
+    return json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode("utf-8")
+
+@dataclass(frozen=True)
+class TextSettings:
+    quality:str
+    aspect_ratio:str
+    count:int
+    resolution:str|None=None
+    @classmethod
+    def parse(cls,value):
+        if not isinstance(value,dict) or set(value) not in ({"quality","aspect_ratio","count"},{"quality","aspect_ratio","count","resolution"}):raise CatalogError()
+        if (not isinstance(value["quality"],str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,24}",value["quality"])
+            or not isinstance(value["aspect_ratio"],str) or not re.fullmatch(r"[1-9][0-9]{0,2}:[1-9][0-9]{0,2}",value["aspect_ratio"])
+            or type(value["count"]) is not int or not 1<=value["count"]<=6):raise CatalogError()
+        resolution=value.get("resolution")
+        if "resolution" in value and (not isinstance(resolution,str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,24}",resolution)):raise CatalogError()
+        return cls(value["quality"],value["aspect_ratio"],value["count"],resolution)
+    def wire(self):
+        return {"quality":self.quality,"aspect_ratio":self.aspect_ratio,"count":self.count,**({"resolution":self.resolution} if self.resolution is not None else {})}
+
+@dataclass(frozen=True)
+class ServerVariant:
+    settings:TextSettings
+    max_prompt_bytes:int
+    max_prompt_chars:int|None
+
+@dataclass(frozen=True)
+class ServerModel:
+    model_key:str
+    provider_model:str
+    contract_revision:str
+    variants:tuple[ServerVariant,...]
+
+@dataclass(frozen=True)
+class ServerCatalog:
+    revision:str
+    items:tuple[ServerModel,...]
+    @classmethod
+    def parse(cls,value):
+        if not isinstance(value,dict) or set(value)!={"revision","items"} or not isinstance(value["revision"],str) or not REVISION.fullmatch(value["revision"]):raise CatalogError()
+        rows=value["items"]
+        if not isinstance(rows,list) or len(rows)>MAX_ITEMS:raise CatalogError()
+        # The registry digest covers the exact emitted list (including order).
+        if hashlib.sha256(canonical_json(rows)).hexdigest()!=value["revision"]:raise CatalogError()
+        output=[];seen=set()
+        for row in rows:
+            if (not isinstance(row,dict) or set(row)!={"model_key","provider_model","kind","contract_revision","variants"}
+                or row["kind"]!="image" or not isinstance(row["model_key"],str) or not KEY.fullmatch(row["model_key"])
+                or not isinstance(row["provider_model"],str) or not MODEL_ID.fullmatch(row["provider_model"])
+                or not isinstance(row["contract_revision"],str) or not KEY.fullmatch(row["contract_revision"])
+                or row["model_key"] in seen or not isinstance(row["variants"],list) or not 1<=len(row["variants"])<=MAX_VARIANTS):raise CatalogError()
+            seen.add(row["model_key"]);variants=[];settings_seen=set()
+            for variant in row["variants"]:
+                if (not isinstance(variant,dict) or set(variant)!={"mode","settings","max_prompt_bytes","max_prompt_chars"}
+                    or variant["mode"]!="text" or type(variant["max_prompt_bytes"]) is not int or not 1<=variant["max_prompt_bytes"]<=65536
+                    or variant["max_prompt_chars"] is not None and (type(variant["max_prompt_chars"]) is not int or not 1<=variant["max_prompt_chars"]<=20000)):raise CatalogError()
+                settings=TextSettings.parse(variant["settings"])
+                if settings in settings_seen:raise CatalogError()
+                settings_seen.add(settings);variants.append(ServerVariant(settings,variant["max_prompt_bytes"],variant["max_prompt_chars"]))
+            output.append(ServerModel(row["model_key"],row["provider_model"],row["contract_revision"],tuple(variants)))
+        return cls(value["revision"],tuple(output))
+
+@dataclass(frozen=True)
+class LocalVariant:
+    canonical_model:str
+    provider_model:str
+    contract_revision:str
+    local_key:str
+    local_route_version:str
+    settings:TextSettings
+    max_prompt_chars:int
+
+# Deliberately finite compatibility review. Do not construct combinations
+# from independent quality/ratio/count arrays, or activate just because a
+# model is present in the upstream public snapshot. The matched-v1 route
+# has no explicit aspect ratio option; only explicit image-edit-v2 text
+# route is compatible with this canonical finite text variant.
+REVIEWED=(LocalVariant("nano-banana-2","nano-banana-2","canonical-nb2-text-1k-1to1-v1",
+    "nano-banana-2","sdk-d27b658-image-edit-v2:nano-banana-2",TextSettings("1K","1:1",1),4000),)
+
+def locally_verified(local):
+    route=NeironychOnly().routes.get((local.local_key,local.local_route_version))
+    candidate=reviewed_image_candidates().get(local.local_key)
+    if route is None or candidate is None:return False
+    _,spec,verified_route=candidate
+    settings=local.settings
+    # Explicit reviewed route and positive shape, not similarity to a
+    # provider alias or the union of independently available options.
+    return (route==verified_route and route.upstream_model==local.provider_model and route.kind=="image"
+        and route.endpoint=="image" and "text" in route.allowed_modes and route.quality_as_resolution
+        and settings.resolution is None and settings.aspect_ratio in route.image_ratios
+        and settings.quality.lower() in route.image_resolutions and settings.count==route.image_max_outputs==1
+        and spec.verified is True and "text" in spec.modes and settings.quality in spec.quality
+        and settings.aspect_ratio in spec.aspect_ratio and settings.count in spec.counts
+        and 1<=local.max_prompt_chars<=spec.max_prompt)
+
+@dataclass(frozen=True)
+class ApprovedVariant:
+    local:LocalVariant
+    max_prompt_bytes:int
+    max_prompt_chars:int
+    @property
+    def id(self):
+        return hashlib.sha256(canonical_json({"model":self.local.canonical_model,"contract_revision":self.local.contract_revision,
+            "settings":self.local.settings.wire()})).hexdigest()
+    def public(self):
+        return {"variant_id":self.id,"mode":"text","settings":self.local.settings.wire(),
+            "max_prompt_bytes":self.max_prompt_bytes,"max_prompt_chars":self.max_prompt_chars}
+
+@dataclass(frozen=True)
+class CatalogSnapshot:
+    revision:str
+    variants:tuple[ApprovedVariant,...]
+    def public(self):
+        rows={}
+        for variant in self.variants:
+            local=variant.local
+            row=rows.setdefault(local.canonical_model,{"model_key":local.canonical_model,"kind":"image","contract_revision":local.contract_revision,"variants":[]})
+            row["variants"].append(variant.public())
+        return {"revision":self.revision,"items":list(rows.values())}
+    def prepare(self,model_key,variant_id,catalog_revision,prompt):
+        if catalog_revision!=self.revision:raise CatalogError(409)
+        chosen=next((v for v in self.variants if v.local.canonical_model==model_key and v.id==variant_id),None)
+        if chosen is None:raise CatalogError(404)
+        if not isinstance(prompt,str) or not prompt.strip() or len(prompt)>chosen.max_prompt_chars:raise CatalogError(422)
+        try:
+            if len(prompt.encode("utf-8"))>chosen.max_prompt_bytes:raise CatalogError(413)
+            data={"model":model_key,"prompt":prompt,**chosen.local.settings.wire()}
+            if len(canonical_json(data))>65536:raise CatalogError(413)
+        except UnicodeError:raise CatalogError(422) from None
+        return PreparedPhoto(self.revision,chosen.local.contract_revision,chosen.local.local_route_version,chosen.id,prompt,chosen.local.settings,model_key)
+
+@dataclass(frozen=True,repr=False)
+class PreparedPhoto:
+    catalog_revision:str
+    contract_revision:str
+    local_route_version:str
+    variant_id:str
+    prompt:str
+    settings:TextSettings
+    model_key:str
+    def exact_quote_body(self):
+        """Pure transport preparation only; future adapters own admission."""
+        return {"model":self.model_key,"prompt":self.prompt,**self.settings.wire()}
+
+def intersect(value,reviewed=REVIEWED):
+    server=ServerCatalog.parse(value);approved=[]
+    locals_=[local for local in reviewed if locally_verified(local)]
+    for row in server.items:
+        for remote in row.variants:
+            local=next((v for v in locals_ if v.canonical_model==row.model_key and v.provider_model==row.provider_model
+                and v.contract_revision==row.contract_revision and v.settings==remote.settings),None)
+            if local:
+                approved.append(ApprovedVariant(local,remote.max_prompt_bytes,min(local.max_prompt_chars,remote.max_prompt_chars or local.max_prompt_chars)))
+    return CatalogSnapshot(server.revision,tuple(approved))
+
+def enabled(env=os.environ):
+    return env.get("APIX_MAX_CANONICAL_CATALOG_ENABLED")=="1"
+
+class CanonicalCatalogClient:
+    """Server-only signed GET and pure verified intersection. Default closed."""
+    def __init__(self,client:CanonicalClient,owner_max_id:int,*,allow=False):
+        if type(owner_max_id) is not int or not 1<=owner_max_id<2**63:raise ValueError("Explicit catalog owner required")
+        self.client=client;self.owner=owner_max_id;self.allow=allow
+    @classmethod
+    def from_env(cls,client,env):
+        owner=env.get("APIX_MAX_CANONICAL_NB2_OWNER_MAX_ID","")
+        if not re.fullmatch(r"[1-9][0-9]{0,18}",owner):raise ValueError("Explicit catalog owner required")
+        if env.get("APIX_MAX_CANONICAL_READ_ENABLED")!="1" or env.get("APIX_MAX_CANONICAL_NB2_PILOT_ENABLED")!="1":raise ValueError("Catalog requires canonical owner pilot")
+        return cls(client,int(owner),allow=enabled(env))
+    def read(self,actor):
+        if not self.allow or type(actor) is not int or actor!=self.owner:raise CatalogError(403)
+        if self.client.me(actor).get("linked") is not True:raise CatalogError(403)
+        return intersect(self.client._call(actor,"GET","/catalog"))

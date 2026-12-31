@@ -1,0 +1,105 @@
+import hashlib
+import hmac
+from dataclasses import replace
+import httpx
+import pytest
+from apix_max.canonical_catalog import (
+    CanonicalCatalogClient,CatalogError,REVIEWED,canonical_json,intersect,locally_verified,
+)
+from apix_max.canonical_client import CanonicalClient,Config
+
+ORIGIN="https://canonical.example.test"
+KEY=b"offline-test-catalog-key-32-bytes-minimum"
+ACCOUNT="49cddbc0-cb17-4de6-b3ac-bd6acac31000"
+
+def model():
+    return {"model_key":"nano-banana-2","provider_model":"nano-banana-2","kind":"image",
+        "contract_revision":"canonical-nb2-text-1k-1to1-v1","variants":[{"mode":"text",
+        "settings":{"quality":"1K","aspect_ratio":"1:1","count":1},"max_prompt_bytes":16000,"max_prompt_chars":None}]}
+
+def registry(items=None):
+    rows=[model()] if items is None else items
+    return {"revision":hashlib.sha256(canonical_json(rows)).hexdigest(),"items":rows}
+
+def test_exact_finite_intersection_and_no_provider_leak():
+    actual=registry()
+    snapshot=intersect(actual)
+    assert len(snapshot.variants)==1
+    assert locally_verified(REVIEWED[0])
+    assert not locally_verified(replace(REVIEWED[0],local_route_version="sdk-d27b658-matched-v1:nano-banana-2"))
+    public=snapshot.public()
+    assert public["revision"]==actual["revision"]
+    row=public["items"][0];v=row["variants"][0]
+    assert set(row)=={"model_key","kind","contract_revision","variants"}
+    assert "provider_model" not in repr(public) and "sdk-d27b658" not in repr(public)
+    assert v["settings"]=={"quality":"1K","aspect_ratio":"1:1","count":1}
+    assert v["max_prompt_bytes"]==16000 and v["max_prompt_chars"]==4000
+    prompt="🍌"*4000
+    prepare=snapshot.prepare("nano-banana-2",v["variant_id"],public["revision"],prompt)
+    assert prepare.local_route_version=="sdk-d27b658-image-edit-v2:nano-banana-2"
+    assert prepare.exact_quote_body()=={"model":"nano-banana-2","prompt":prompt,"quality":"1K","aspect_ratio":"1:1","count":1}
+    assert prompt not in repr(prepare)
+    with pytest.raises(CatalogError) as err:snapshot.prepare("nano-banana-2",v["variant_id"],public["revision"],prompt+"🍌")
+    assert err.value.status==422
+    with pytest.raises(CatalogError) as err:snapshot.prepare("nano-banana-2",v["variant_id"],"a"*64,prompt)
+    assert err.value.status==409
+    with pytest.raises(CatalogError) as err:snapshot.prepare("nano-banana-2","a"*64,public["revision"],prompt)
+    assert err.value.status==404
+
+def test_no_cartesian_or_unreviewed_provider_variant_advertisement():
+    row=model();extra=row["variants"][0].copy()
+    extra["settings"]={"quality":"2K","aspect_ratio":"16:9","count":1}
+    row["variants"].append(extra)
+    snapshot=intersect(registry([row]))
+    assert len(snapshot.variants)==1
+    for changes in ({"model_key":"nano-banana-3","provider_model":"nano-banana-3"},
+                    {"provider_model":"another-provider"},{"contract_revision":"canonical-nb2-text-v2"}):
+        row=model();row.update(changes)
+        assert intersect(registry([row])).public()["items"]==[]
+    row=model();row["variants"][0]["settings"]["resolution"]="1024"
+    assert intersect(registry([row])).public()["items"]==[]
+    row=model();row["variants"][0]["max_prompt_bytes"]=3
+    narrow=intersect(registry([row]))
+    v=narrow.variants[0]
+    with pytest.raises(CatalogError) as err:narrow.prepare("nano-banana-2",v.id,narrow.revision,"🍌")
+    assert err.value.status==413
+
+@pytest.mark.parametrize("mutate",[
+    lambda data:data.update(revision="0"*64),
+    lambda data:data["items"][0].update(unknown=True),
+    lambda data:data["items"][0]["variants"][0]["settings"].update(count=True),
+    lambda data:data["items"][0]["variants"][0].update(mode="edit"),
+    lambda data:data["items"][0]["variants"][0].update(max_prompt_bytes=0),
+    lambda data:data["items"][0]["variants"][0].update(max_prompt_chars=True),
+    lambda data:data["items"][0]["variants"].append(data["items"][0]["variants"][0]),
+])
+def test_malformed_catalog_never_falls_back(mutate):
+    d=registry();mutate(d)
+    if d["revision"]!="0"*64:d["revision"]=hashlib.sha256(canonical_json(d["items"])).hexdigest()
+    with pytest.raises(CatalogError):intersect(d)
+
+def test_catalog_flag_owner_link_and_actual_signed_get():
+    calls=[];state={"linked":False}
+    def remote(req):
+        calls.append(req.url.path)
+        raw="\n".join(("apix-internal-v1",req.method,req.url.raw_path.decode(),"catalog-test",req.headers["x-apix-actor"],req.headers["x-apix-timestamp"],req.headers["x-apix-nonce"],hashlib.sha256(req.content).hexdigest())).encode()
+        assert req.headers["x-apix-signature"]==hmac.new(KEY,raw,hashlib.sha256).hexdigest()
+        assert req.method=="GET" and not req.content and req.headers.get("x-max-init-data") is None
+        if req.url.path=="/internal/v1/me":return httpx.Response(200,json={"linked":True,"account_id":ACCOUNT,"credits":"1.0","referral_balance_rub":"0"} if state["linked"] else {"linked":False})
+        if req.url.path=="/internal/v1/catalog":return httpx.Response(200,json=registry())
+        raise AssertionError("Unexpected network path")
+    with httpx.Client(transport=httpx.MockTransport(remote)) as transport:
+        central=CanonicalClient(Config(ORIGIN,"catalog-test",KEY),transport)
+        disabled=CanonicalCatalogClient(central,123)
+        with pytest.raises(CatalogError):disabled.read(123)
+        live=CanonicalCatalogClient(central,123,allow=True)
+        with pytest.raises(CatalogError):live.read(124)
+        assert calls==[]
+        with pytest.raises(CatalogError):live.read(123)
+        assert calls==["/internal/v1/me"]
+        state["linked"]=True
+        assert len(live.read(123).variants)==1
+        assert calls==["/internal/v1/me","/internal/v1/me","/internal/v1/catalog"]
+        env={"APIX_MAX_CANONICAL_READ_ENABLED":"1","APIX_MAX_CANONICAL_NB2_PILOT_ENABLED":"1","APIX_MAX_CANONICAL_NB2_OWNER_MAX_ID":"123"}
+        with pytest.raises(CatalogError):CanonicalCatalogClient.from_env(central,env).read(123)
+        with pytest.raises(ValueError):CanonicalCatalogClient.from_env(central,{**env,"APIX_MAX_CANONICAL_READ_ENABLED":"0"})
