@@ -6,8 +6,8 @@ const next={...photo,id:"103",model:"nano-banana-2.1",media:[{handle:"next.synth
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1sAAAAASUVORK5CYII=","base64");
 test("shared gallery previews without linking, pages safely, and shows home sample",async({page})=>{
   const media:string[]=[], writes:string[]=[];
-  const raw=new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)),user:JSON.stringify({id:123}),hash:"a".repeat(64)}).toString();
-  await page.addInitScript(raw=>{Object.defineProperty(window,"WebApp",{value:{initData:raw,BackButton:{onClick(){},offClick(){}}},configurable:true});},raw);
+  const raw=new URLSearchParams({auth_date:String(Math.floor(Date.now()/1000)),query_id:"shared-gallery-qa",user:JSON.stringify({id:123}),hash:"a".repeat(64)}).toString();
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},raw);
   await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
   await page.route("**/api/v1/**",async route=>{
     const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
@@ -27,7 +27,8 @@ test("shared gallery previews without linking, pages safely, and shows home samp
     if(path.endsWith("/theme/winter"))return route.fulfill({json:{enabled:true}});
     return route.fulfill({json:[]});
   });
-  await page.goto("/app/?ux=3#WebAppData="+encodeURIComponent(raw));
+  await page.goto("/app/?startapp=section_feed&ux=3");
+  await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
   await expect(page.getByRole("heading",{name:"Лента",exact:true})).toBeVisible();
   await expect(page.locator("article").filter({hasText:"nano-banana-pro"}).locator("img")).toBeVisible();
   expect(media).toContain("photo.synthetic");
