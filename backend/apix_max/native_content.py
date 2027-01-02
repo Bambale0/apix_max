@@ -48,8 +48,8 @@ def nav(prefix,offset,previous,more,*,stride=1):
 
 
 class NativeContent:
-    def __init__(self,username,feed,trends,library,*,previews_enabled=False):
-        self.username=username;self.feed=feed;self.trends=trends;self.library=library;self.previews_enabled=previews_enabled
+    def __init__(self,username,feed,trends,library,*,previews_enabled=False,canonical_preview_owner=None):
+        self.username=username;self.feed=feed;self.trends=trends;self.library=library;self.previews_enabled=previews_enabled;self.canonical_preview_owner=canonical_preview_owner
         self.sections=frozenset(name for name,service in [('feed',feed),('trends',trends),('library',library)] if service.enabled)
 
     def start(self,s,user,section):
@@ -66,8 +66,9 @@ class NativeContent:
     def _base(self,section):
         return [[app_button(self.username,'Открыть в приложении',section)],[home_button()]]
 
-    def _feed_filters(self):
-        return [[button(SOURCES[key],f'apix:content:feed:{key}:0') for key in ('recent','top_day')],
+    def _feed_filters(self,user):
+        pilot=[[app_button(self.username,'🌐 Общая лента','commonfeed')]] if self.canonical_preview_owner is not None and user.max_user_id==self.canonical_preview_owner else []
+        return pilot+[[button(SOURCES[key],f'apix:content:feed:{key}:0') for key in ('recent','top_day')],
                 [button(SOURCES['mine'],'apix:content:feed:mine:0')]]
 
     def feed_page(self,s,user,source,offset,*,exact=None,notice=''):
@@ -75,7 +76,7 @@ class NativeContent:
         rows=self.feed.list_in(s,user.id,'recent' if source=='mine' else source,2,mine=source=='mine',offset=offset)
         if not rows and exact is None and offset>0:return self.feed_page(s,user,source,0,notice='Лента изменилась. Показываю начало.')
         if not rows and exact is None:
-            return body((notice+'\n\n' if notice else '')+SOURCES[source]+'\n\nПока нет готовых публичных работ. Самое время создать первый пост.',self._feed_filters()+[[button('🎨 Создать изображение','apix:menu:image')]]+([[button('📚 Библиотека промптов','apix:menu:library')]] if self.library.enabled else [])+self._base('feed'),self.username,append_app=False)
+            return body((notice+'\n\n' if notice else '')+SOURCES[source]+'\n\nПока нет готовых публичных работ. Самое время создать первый пост.',self._feed_filters(user)+[[button('🎨 Создать изображение','apix:menu:image')]]+([[button('📚 Библиотека промптов','apix:menu:library')]] if self.library.enabled else [])+self._base('feed'),self.username,append_app=False)
         item=exact or rows[0]
         if source=='mine' and not item['is_mine']:raise ValueError('Публикация недоступна')
         # No prompt, private reference or untrusted media URL is put in a bot reply.
@@ -93,7 +94,7 @@ class NativeContent:
             actions.append([button('Повторить в чате',f"apix:repeat:feed:{item['id']}")])
             actions.append([hint(self.username,'💫 Повторить','remix',item['id'])])
         else:text+='\nПовтор пока недоступен.'
-        payload=body(text,self._feed_filters()+nav(f'apix:content:feed:{source}',offset,offset>0,len(rows)>1)+actions+([[button('📚 Библиотека промптов','apix:menu:library')]] if self.library.enabled else [])+self._base('feed'),self.username,append_app=False)
+        payload=body(text,self._feed_filters(user)+nav(f'apix:content:feed:{source}',offset,offset>0,len(rows)>1)+actions+([[button('📚 Библиотека промптов','apix:menu:library')]] if self.library.enabled else [])+self._base('feed'),self.username,append_app=False)
         match=re.fullmatch(r'/api/v1/feed-media/([a-f0-9-]{36})/0',item['result_url'])
         if self.previews_enabled and match:return attach_marker(self.feed.store,s,user.id,payload,'feed',match[1])
         return payload

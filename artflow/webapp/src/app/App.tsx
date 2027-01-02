@@ -216,6 +216,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   }, [api]);
   const [data, setData] = useState<BootstrapData | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>("feed");
+  const [canonicalPreviewOwner, setCanonicalPreviewOwner] = useState<number | null>(null);
   const [ux2, setUx2] = useState(false);
   const [lilac, setLilac] = useState(false);
   const winter = lilac && winterEnabled;
@@ -599,6 +600,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const initialize = useCallback(async () => {
     setRetrying(true);
     setMode("booting");
+    setCanonicalPreviewOwner(null);
     setErrorMessage("");
 
     const authProbe = new MiniAppApi("");
@@ -628,6 +630,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       try { savedPreview = tabStorage()?.getItem(previewKey(bootstrap.user.id)) || null; } catch { /* Storage is optional. */ }
       let admitted = false;
       const launch = parseStartTarget(readStartParam());
+      if (bootstrap.user.canonical_feed_preview === true && launch?.kind === "section" && launch.value === "commonfeed") setCanonicalPreviewOwner(bootstrap.user.id);
       const wantsStudioSection = launch?.kind === "section" && ["studio","library","owner"].includes(launch.value);
       if (lilacRequested(bootstrap.user, window.location.search) || (wantsStudioSection && bootstrap.user.miniapp_ux2_available === true)) {
         try { const admission = await client.request<{ allowed: boolean; ui_version: number }>("/studio/preview", { cache: "no-store" }); admitted = admission.allowed === true && admission.ui_version === 3; }
@@ -1348,6 +1351,8 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     return <LockedScreen message={errorMessage} botUsername={botUsername} retrying={retrying} onRetry={() => void initialize()} />;
   }
 
+  if (api && data.user.canonical_feed_preview === true && canonicalPreviewOwner === data.user.id) return <CanonicalRead key={data.user.id} api={api} onBack={() => {setCanonicalPreviewOwner(null);setActiveTab("feed");}}/>;
+
   const testPreviews=data.user.test_model_previews;
   const ownerPreview=previewDrafts?.owner===data.user.id?previewDrafts:null;
   const setTestDraft=(kind:"image"|"video",draft:PreviewDraft)=>{
@@ -1458,6 +1463,8 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     if (ux2 && activeTab === "works") return studioWorks;
     if (showFeed) {
       return (
+        <>
+        {data.user.canonical_feed_preview === true && api && <Button className="w-full mb-3" onClick={() => setCanonicalPreviewOwner(data.user.id)}>🌐 Общая лента</Button>}
         <FeedScreen
           key={data.user.id}
           items={data.feed}
@@ -1478,6 +1485,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
           onLike={(item) => void likeFeed(item)}
           onRemix={(item, sourceMediaUrl) => void remixFeed(item, sourceMediaUrl)}
         />
+        </>
       );
     }
     if (testPreviews!==undefined && (activeTab==="photo"||activeTab==="video")) {
