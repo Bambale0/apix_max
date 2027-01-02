@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from .app import Settings
 from .db import BotReply, BotDispatchGate, Store, User
 from .card_preview import prepare, revalidate, unavailable
+from .canonical_native_payment import NOTICE, WAIT, BACKOFF, NoticeHeld, prepare_waiting, render_notice, demo_checkout, scrub
 
 MAX_API = "https://platform-api2.max.ru"
 REPLY_TTL = timedelta(minutes=5)
@@ -19,9 +20,10 @@ class ExpiredReply(RuntimeError):pass
 class CancelledReply(RuntimeError):pass
 
 
-def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool = False, preview_transport=None, canonical_only=False) -> str:
+def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool = False, preview_transport=None, canonical_only=False, canonical_checkout=None) -> str:
     if not enabled:
         return "disabled"
+    if canonical_only and canonical_checkout is not None:prepare_waiting(store,canonical_checkout)
     with store.transaction() as session:
         query=select(BotReply).where(BotReply.status == "pending")
         if canonical_only:query=query.where(BotReply.payload["_canonical_reply"].as_boolean().is_(True))
@@ -52,6 +54,7 @@ def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool 
         # A visible short-lived link code is scrubbed from durable storage at claim,
         # even if the send is subsequently ambiguous or expires.
         pairing=payload.pop("_canonical_pairing",False);payload.pop("_canonical_reply",None)
+        payment_notice=payload.pop(NOTICE,None)
         if pairing:session.execute(update(BotReply).where(BotReply.id==reply_id).values(payload={"redacted":True,"_canonical_reply":True}))
     if state != "sending":
         return state
@@ -67,6 +70,10 @@ def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool 
         if datetime.now(timezone.utc)>expires:raise ExpiredReply()
         with store.transaction() as s:
             if s.scalar(select(User.id).where(User.max_user_id==uid,User.is_blocked.is_(False))) is None:raise CancelledReply()
+        if payment_notice is not None:
+            if not canonical_only:raise CancelledReply()
+            out=render_notice(store,canonical_checkout,uid,payment_notice)
+            if out is None:raise CancelledReply()
         if callback_id:
             return client.post(MAX_API+"/answers",params={"callback_id":callback_id},headers={"Authorization":token},json={"message":out},follow_redirects=False)
         return client.post(MAX_API+"/messages",params={"user_id":uid},headers={"Authorization":token},json=out,follow_redirects=False)
@@ -115,6 +122,7 @@ def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool 
                         final_state="sent"
             elif 400<=response.status_code<500 and response.status_code not in (408,429):
                 final_state="rejected"
+    except NoticeHeld:final_state=WAIT
     except ExpiredReply:final_state="expired"
     except CancelledReply:final_state="cancelled"
     except (httpx.HTTPError,ValueError):
@@ -122,7 +130,7 @@ def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool 
     with store.transaction() as session:
         session.execute(update(BotReply).where(
             BotReply.id == reply_id, BotReply.status == "sending"
-        ).values(status=final_state))
+        ).values(**({"status":WAIT,"created_at":datetime.now(timezone.utc)+BACKOFF} if final_state==WAIT else {"status":final_state})))
     return final_state
 
 
@@ -134,7 +142,12 @@ def main():
     store = Store(settings.database_url)
     with httpx.Client(timeout=httpx.Timeout(10.0, connect=3.0), follow_redirects=False) as client:
         from .canonical_client import enabled
-        print(drain_once(store, client, token=settings.bot_token, enabled=True,canonical_only=enabled()))
+        canonical=enabled();checkout=demo_checkout(store,os.environ) if canonical else None
+        try:
+            if checkout is not None:scrub(store)
+            print(drain_once(store, client, token=settings.bot_token, enabled=True,canonical_only=canonical,canonical_checkout=checkout))
+        finally:
+            if checkout is not None:checkout.client.close()
 
 
 if __name__ == "__main__":

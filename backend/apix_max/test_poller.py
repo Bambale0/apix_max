@@ -17,6 +17,7 @@ from .app import Settings
 from .bot import parse_command
 from .db import Store
 from .worker import MAX_API, drain_once
+from .canonical_native_payment import demo_checkout, scrub
 from .card_preview import UPLOAD_HOSTS
 from .max_results import MaxResultTransport, materialize_once, drain_result_once
 from .max_media import MaxMediaTransport, import_once
@@ -94,7 +95,7 @@ def bounded_json(client, method, url, *, limit, **kwargs):
 class TestPoller:
     __test__ = False
 
-    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False, reference_worker=None, preprod_results=False,canonical_only=False):
+    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False, reference_worker=None, preprod_results=False,canonical_only=False,canonical_checkout=None):
         if local_api not in (LOCAL_API, 'http://127.0.0.1:8000'):
             raise ValueError('Local webhook must use the dedicated service or loopback')
         self.settings, self.store, self.client, self.cursor = settings, store, client, cursor
@@ -102,6 +103,7 @@ class TestPoller:
         self.auth = {'Authorization': settings.bot_token}
         self.marker = read_marker(cursor)
         self.canonical_only=canonical_only
+        self.canonical_checkout=canonical_checkout if canonical_only else None
         self.reference_worker=None if canonical_only else reference_worker
         self.reference_future=None
         self.preprod_results=preprod_results and not canonical_only
@@ -171,8 +173,9 @@ class TestPoller:
                 raise PollHeld('Local admission not acknowledged')
         persist_marker(self.cursor, next_marker)
         self.marker = next_marker
+        if self.canonical_checkout is not None:scrub(self.store)
         for _ in range(40):
-            state = drain_once(self.store, self.client, token=self.settings.bot_token, enabled=True,preview_transport=self.card_preview_transport,canonical_only=self.canonical_only)
+            state = drain_once(self.store, self.client, token=self.settings.bot_token, enabled=True,preview_transport=self.card_preview_transport,canonical_only=self.canonical_only,canonical_checkout=self.canonical_checkout)
             if state == 'idle':
                 break
             if state in ('rate_limited', 'busy'):
@@ -211,8 +214,9 @@ def main():
         from .model_policy import NeironychOnly
         store=Store(settings.database_url);store.model_policy=NeironychOnly()
         from .canonical_client import enabled
+        canonical=enabled();checkout=demo_checkout(store,os.environ) if canonical else None
         poller = TestPoller(settings, store, client, cursor,
-                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True,reference_worker=reference_worker,preprod_results=os.environ.get("MAX_DEDICATED_PREPROD")=="1",canonical_only=enabled())
+                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True,reference_worker=reference_worker,preprod_results=os.environ.get("MAX_DEDICATED_PREPROD")=="1",canonical_only=canonical,canonical_checkout=checkout)
         last_check = None
         while True:
             try:

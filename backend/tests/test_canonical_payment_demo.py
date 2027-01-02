@@ -100,6 +100,12 @@ def test_demo_constructor_native_and_signed_miniapp_fences(fixture):
             response=web.get(BASE+"/plans",headers=auth())
             assert response.status_code==403
             assert not any("/payments/" in p for _,p in calls[start:])
+            start=len(calls)
+            assert web.post("/api/max/webhook",headers={"X-Max-Bot-Api-Secret":SECRET},json=message("/topup",uid=ACTOR)).json()["queued"]
+            with store.transaction() as s:
+                payload=s.scalars(select(BotReply).order_by(BotReply.id.desc())).first().payload
+                assert "Пополнение недоступно" in payload["text"] and "open_app" not in repr(payload)
+            assert not any("/payments/" in p for _,p in calls[start:])
         state.update(mode="telegram_linked",linked=True)
         assert web.get(BASE+"/plans",headers=auth()).status_code==503
         headers={"X-Max-Bot-Api-Secret":SECRET}
