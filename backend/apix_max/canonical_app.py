@@ -130,6 +130,8 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
     from .canonical_checkout import CanonicalCheckout
     from .canonical_payment_client import CheckoutError
     checkout=CanonicalCheckout(store,payment_client,payment_owner,require_account_mode=payment_demo) if payment_client is not None else None
+    from .canonical_native_payment import NativeCheckout, body as payment_body_reply
+    native_checkout=NativeCheckout(store,checkout) if checkout else None
     feed_write,works_read=flags(owner_max_id)
     interactions=FeedInteractions(client,feed_write,works_read)
     trend_read=trends_enabled()
@@ -792,19 +794,6 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
             fn={"photo_admit":pilot.admit,"photo_status":pilot.status,"photo_cancel":pilot.cancel}[method]
             return photo_body(fn(user,actor,ident))
         return None
-    def payment_native(who):
-        if payment_demo:checkout.purchase_guard(who[0],who[1])
-        active=checkout.active(who[0],who[1])
-        if active:
-            if active["checkout_url"]:
-                rows=[[{"type":"link","text":"Оплатить","url":active["checkout_url"]}]]
-            else:
-                rows=[[{"type":"open_app","text":"Продолжить оплату","web_app":settings.bot_username,"payload":"canonical_payment_"+active["id"]}]]
-            return {"text":"Продолжите пополнение. Новый счёт автоматически не создаётся.","attachments":[{"type":"inline_keyboard","payload":{"buttons":rows}}],"_canonical_reply":True}
-        plans=checkout.plans(who[0],who[1])
-        if not plans:return body("Пополнение пока недоступно.",payment=True)
-        rows=[[{"type":"open_app","text":f'{plan["credits"]} кр. · {plan["price_rub_minor"]//100}.{plan["price_rub_minor"]%100:02d} ₽',"web_app":settings.bot_username,"payload":"canonical_pay_"+plan["plan_key"]}] for plan in plans[:20]]
-        return body("Выберите пакет, чтобы открыть форму оплаты.",rows)
     def handle(cmd,who):
         actor_id=who[1];name=cmd.name
         action=cmd.value.removeprefix("apix:canonical:") if name=="callback" and cmd.value.startswith("apix:canonical:") else ""
@@ -825,11 +814,14 @@ def create_read_app(settings,store,client,owner_max_id=None,pilot_owner=None,pay
                 return body("Создать отдельный аккаунт APIX с нулевым балансом? Старый MAX баланс и Telegram аккаунт не переносятся. Если у вас есть APIX в Telegram, отмените и выберите привязку.",[[button("Подтвердить создание","register-confirm:"+ident)],[button("Проверить статус","register-status:"+ident),button("Отменить","register-cancel:"+ident)]],registration_mode="none",registration_enabled=True)
             return body("Запрос создания отменён или истёк.",registration_mode=registration_mode)
 
-        if (name=="/topup" or action=="payment") and checkout:
-            if not payment_available:return body("Пополнение недоступно для этого аккаунта. Новый счёт не создаётся.")
-            try:return payment_native(who)
+        if native_checkout:
+            try:
+                native_result=native_checkout.handle(cmd,who,action,payment_available)
+                if native_result is not None:return native_result
             except CanonicalError as error:
-                return body("Пополнение недоступно. "+("Старый счёт MAX ещё не сверён." if getattr(error,"code",None)=="legacy_invoice_unresolved" else "Новый счёт не создаётся."),payment=True)
+                return payment_body_reply("Пополнение недоступно. "+("Старый счёт MAX ещё не сверён." if getattr(error,"code",None)=="legacy_invoice_unresolved" else "Новый счёт не создаётся."))
+        elif name=="/topup" or action=="payment" or action.startswith("payment-"):
+            return payment_body_reply("Пополнение недоступно для этого аккаунта. Новый счёт не создаётся.")
         if pilot and pilot.allowed(actor_id):
             try:
                 result=photo_handle(cmd,who,action)

@@ -14,7 +14,7 @@ from apix_max.db import Store,User,CanonicalPaymentIntent as Intent,WalletEntry,
 from apix_max.canonical_client import Config
 from apix_max.canonical_payment_client import CanonicalPaymentClient
 from test_foundation import TOKEN,SECRET,auth
-from test_bot_flow import message
+from test_bot_flow import message,callback
 
 ACTOR=123
 KEY=b"offline-test-payment-key-32-bytes-minimum"
@@ -94,20 +94,122 @@ def test_checkout_lost_response_exact_key_owner_and_no_local_money(env):
         assert s.get(User,uid).credits_minor==1000
         for model in (GenerationJob,WalletEntry,PaymentInvoice):assert s.scalar(select(func.count(model.id)))==0
 
-def test_native_amount_open_exact_form_single_payment_action(env):
-    store,uid,web,_,state,calls=env;headers={"X-Max-Bot-Api-Secret":SECRET};base="/api/v1/canonical/payments"
-    def send():
-        assert web.post("/api/max/webhook",headers=headers,json=message("/topup",uid=ACTOR)).json()["queued"]
-        with store.transaction() as s:return s.scalars(select(BotReply).order_by(BotReply.id.desc())).first().payload
-    payload=send();rows=payload["attachments"][0]["payload"]["buttons"]
-    assert rows[0]==[{"type":"open_app","text":"15.000000 кр. · 150.50 ₽","web_app":"test_max_bot","payload":"canonical_pay_small"}]
+def test_native_amount_direct_checkout_and_durable_status_only_recovery(env):
+    from datetime import timedelta
+    from apix_max.bot import parse_command
+    from apix_max.db import BotFlowState,BotDispatchGate
+    from apix_max.canonical_checkout import CanonicalCheckout
+    from apix_max.canonical_native_payment import DRAFT,NOTICE,WAIT,now
+    from apix_max.worker import drain_once
+    store,uid,web,payment,state,calls=env
+    checkout=CanonicalCheckout(store,payment,ACTOR)
+    headers={"X-Max-Bot-Api-Secret":SECRET}
+    def send(event):
+        response=web.post("/api/max/webhook",headers=headers,json=event)
+        assert response.status_code==200
+        if not response.json()["queued"]:return None
+        key=parse_command(event,native=True,canonical=True).event_key
+        with store.transaction() as s:return s.scalar(select(BotReply).where(BotReply.event_key==key)).payload
+    def rows(payload):
+        return [v for a in payload.get("attachments",[]) for row in a["payload"]["buttons"] for v in row]
+    def choose(payload,label):return next(v["payload"] for v in rows(payload) if v["text"]==label)
+    payload=send(message("/topup",uid=ACTOR))
+    assert rows(payload)[0]=={"type":"callback","text":"15.000000 кр. · 150.50 ₽","payload":"apix:canonical:payment-plan:small"}
+    assert "open_app" not in repr(payload)
     assert not any(path.endswith("/quote") or path.endswith("/admit") for _,path in calls)
-    quote=web.post(base+"/quote",headers=auth(),json={"plan_key":"small"}).json();state["lose"]=False;state["phase"]="awaiting"
-    assert web.post(base+"/"+quote["id"]+"/admit",headers=auth(),json={"receipt_email":EMAIL}).json()["checkout_url"]==CHECKOUT
-    payload=send()
-    assert payload["attachments"][0]["payload"]["buttons"]==[[{"type":"link","text":"Оплатить","url":CHECKOUT}]]
-    assert "Проверить" not in str(payload) and "Отменить" not in str(payload)
+    quote=send(callback(choose(payload,"15.000000 кр. · 150.50 ₽"),uid=ACTOR))
+    assert "email" in quote["text"] and "open_app" not in repr(quote)
+    assert "корректный" in send(message("invalid",uid=ACTOR))["text"]
+    consent=send(message(EMAIL,uid=ACTOR))
+    assert EMAIL not in repr(consent) and "open_app" not in repr(consent)
+    pay=choose(consent,"Перейти к оплате")
+    assert "недоступно" in send(callback(pay,uid=ACTOR+1))["text"]
+    event=callback(pay,uid=ACTOR)
+    pending=send(event)
+    assert "Ссылку" in pending["text"] and not rows(pending)
+    assert send(event) is None
+    assert "устарела" in send(callback(pay,uid=ACTOR))["text"]
+    with store.transaction() as s:
+        intent=s.scalar(select(Intent));ident=intent.id
+        assert intent.state=="unknown" and intent.quote_token is None
+        assert DRAFT not in s.get(BotFlowState,uid).data
+        assert s.scalar(select(func.count(BotReply.id)).where(BotReply.status==WAIT))==2
+        assert EMAIL not in repr([b.payload for b in s.scalars(select(BotReply))])
     assert calls.count(("POST","/internal/v1/payments/admit"))==1
+    send(message("/start",uid=ACTOR))  # durable payment survives conversation reset
+    sent=[]
+    def transport(req):
+        value=json.loads(req.content)
+        public=value["message"] if req.url.path=="/answers" else value
+        assert NOTICE not in public and "_canonical_reply" not in public
+        sent.append((req.url.path,public))
+        if req.url.path=="/answers":return httpx.Response(200,json={"success":True})
+        if any(v.get("url")==CHECKOUT for v in rows(public)):
+            assert req.url.params["user_id"]==str(ACTOR)
+        return httpx.Response(200,json={"message":{"body":{"mid":"synthetic"},"recipient":{"user_id":int(req.url.params["user_id"]),"chat_type":"dialog"}}})
+    def drain():
+        with store.transaction() as s:
+            for reply in s.scalars(select(BotReply).where(BotReply.status==WAIT)):reply.created_at=now()-timedelta(seconds=1)
+        with httpx.Client(transport=httpx.MockTransport(transport)) as max_client:
+            for _ in range(50):
+                with store.transaction() as s:
+                    for gate in s.scalars(select(BotDispatchGate)):gate.not_before=now()-timedelta(seconds=1)
+                result=drain_once(store,max_client,token="synthetic",enabled=True,canonical_only=True,canonical_checkout=checkout)
+                if result=="idle":return
+                assert result in ("sent","cancelled","expired",WAIT)
+        pytest.fail("outbox did not drain")
+    before=len(calls)
+    with httpx.Client(transport=httpx.MockTransport(transport)) as max_client:
+        assert drain_once(store,max_client,token="synthetic",enabled=True,canonical_only=True,canonical_checkout=checkout)=="sent"
+    # Ordinary user acknowledgement is not delayed by a remote status read.
+    assert len(calls)==before
+    drain();sent.clear()
+    state["phase"]="awaiting";state["bad_url"]=True
+    drain();assert sent==[]
+    state["bad_url"]=False
+    drain()
+    assert len(sent)==1 and rows(sent[0][1])==[{"type":"link","text":"Оплатить","url":CHECKOUT}]
+    assert sent[0][0]=="/messages";sent.clear()
+    drain();assert sent==[]
+    state["phase"]="paid";drain()
+    assert len(sent)==1 and "Оплата подтверждена" in sent[0][1]["text"] and not rows(sent[0][1])
+    drain();assert len(sent)==1
+    with store.transaction() as s:
+        assert s.get(Intent,ident).state=="paid" and s.get(User,uid).credits_minor==1000
+        assert CHECKOUT not in repr([b.payload for b in s.scalars(select(BotReply))])
+        for model in (GenerationJob,WalletEntry,PaymentInvoice):assert s.scalar(select(func.count(model.id)))==0
+    assert calls.count(("POST","/internal/v1/payments/admit"))==1
+
+
+def test_native_checkout_direct_reopen_and_expired_email(env):
+    from datetime import timedelta
+    from apix_max.bot import parse_command
+    from apix_max.db import BotFlowState
+    from apix_max.canonical_native_payment import DRAFT,NOTICE,scrub
+    store,uid,web,_,state,calls=env
+    headers={"X-Max-Bot-Api-Secret":SECRET};base="/api/v1/canonical/payments"
+    def send(event):
+        assert web.post("/api/max/webhook",headers=headers,json=event).json()["queued"]
+        key=parse_command(event,native=True,canonical=True).event_key
+        with store.transaction() as s:return s.scalar(select(BotReply).where(BotReply.event_key==key)).payload
+    plans=send(message("/topup",uid=ACTOR))
+    send(callback(plans["attachments"][0]["payload"]["buttons"][0][0]["payload"],uid=ACTOR))
+    consent=send(message(EMAIL,uid=ACTOR))
+    with store.transaction() as s:
+        row=s.get(BotFlowState,uid);row.data={**row.data,DRAFT:{**row.data[DRAFT],"expires":int(time.time())-1}}
+    assert scrub(store)==1
+    with store.transaction() as s:assert DRAFT not in s.get(BotFlowState,uid).data
+    pay=consent["attachments"][0]["payload"]["buttons"][0][0]["payload"]
+    assert "устарела" in send(callback(pay,uid=ACTOR))["text"]
+    assert calls.count(("POST","/internal/v1/payments/admit"))==0
+    quote=web.post(base+"/quote",headers=auth(),json={"plan_key":"small"}).json()
+    state["lose"]=False;state["phase"]="awaiting"
+    assert web.post(base+"/"+quote["id"]+"/admit",headers=auth(),json={"receipt_email":EMAIL}).json()["checkout_url"]==CHECKOUT
+    payload=send(message("/topup",uid=ACTOR))
+    assert payload[NOTICE]=={"id":quote["id"],"kind":"checkout","direct":True}
+    assert CHECKOUT not in repr(payload) and "open_app" not in repr(payload)
+    assert calls.count(("POST","/internal/v1/payments/admit"))==1
+
 
 def test_payment_live_constructor_hard_closed(tmp_path,monkeypatch):
     from apix_max.canonical_checkout import CANONICAL_PAYMENT_LIVE_VERIFIED
