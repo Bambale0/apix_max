@@ -211,7 +211,7 @@ class NativeCheckout:
 def _owned(store,actor,ident):
     if not valid_uuid(ident):return None
     with store.transaction() as s:
-        return s.execute(select(Intent.user_id,Intent.state,Intent.expires_at_unix).join(User,User.id==Intent.user_id)
+        return s.execute(select(Intent.user_id,Intent.state,Intent.expires_at_unix,Intent.created_at).join(User,User.id==Intent.user_id)
             .where(Intent.id==ident,User.max_user_id==actor,User.is_blocked.is_(False))).first()
 
 
@@ -229,7 +229,13 @@ def prepare_waiting(store,checkout):
             .values(status=READING,created_at=stamp+READ_LEASE).returning(BotReply.id)) is None:return
         rid=candidate.id
     status=WAIT
+    delay=BACKOFF
     owned=_owned(store,actor,ident)
+    if owned is not None:
+        born=owned.created_at if owned.created_at.tzinfo else owned.created_at.replace(tzinfo=timezone.utc)
+        age=stamp-born
+        if age>timedelta(days=1):delay=timedelta(hours=1)
+        elif age>timedelta(minutes=30):delay=timedelta(minutes=5)
     if owned is None:status="cancelled"
     elif owned.state in FINAL and kind=="checkout":status="ignored"
     elif owned.state=="quoted" and owned.expires_at_unix<=int(time.time()):status="ignored"
@@ -243,7 +249,7 @@ def prepare_waiting(store,checkout):
         except CanonicalError:pass
     with store.transaction() as s:
         s.execute(update(BotReply).where(BotReply.id==rid,BotReply.status==READING,BotReply.created_at==stamp+READ_LEASE)
-            .values(status=status,created_at=now()+(BACKOFF if status==WAIT else timedelta())))
+            .values(status=status,created_at=now()+(delay if status==WAIT else timedelta())))
 
 
 def render_notice(store,checkout,actor,marker):

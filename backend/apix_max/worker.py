@@ -23,7 +23,12 @@ class CancelledReply(RuntimeError):pass
 def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool = False, preview_transport=None, canonical_only=False, canonical_checkout=None) -> str:
     if not enabled:
         return "disabled"
-    if canonical_only and canonical_checkout is not None:prepare_waiting(store,canonical_checkout)
+    if canonical_only and canonical_checkout is not None:
+        # Do not make a signed status read delay an ordinary user-requested
+        # reply (particularly the immediate payment/email acknowledgement).
+        with store.transaction() as s:
+            pending=s.scalar(select(BotReply.id).where(BotReply.status=="pending",BotReply.payload["_canonical_reply"].as_boolean().is_(True)).limit(1))
+        if pending is None:prepare_waiting(store,canonical_checkout)
     with store.transaction() as session:
         query=select(BotReply).where(BotReply.status == "pending")
         if canonical_only:query=query.where(BotReply.payload["_canonical_reply"].as_boolean().is_(True))

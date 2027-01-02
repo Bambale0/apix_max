@@ -158,6 +158,11 @@ def test_native_amount_direct_checkout_and_durable_status_only_recovery(env):
                 if result=="idle":return
                 assert result in ("sent","cancelled","expired",WAIT)
         pytest.fail("outbox did not drain")
+    before=len(calls)
+    with httpx.Client(transport=httpx.MockTransport(transport)) as max_client:
+        assert drain_once(store,max_client,token="synthetic",enabled=True,canonical_only=True,canonical_checkout=checkout)=="sent"
+    # Ordinary user acknowledgement is not delayed by a remote status read.
+    assert len(calls)==before
     drain();sent.clear()
     state["phase"]="awaiting";state["bad_url"]=True
     drain();assert sent==[]
