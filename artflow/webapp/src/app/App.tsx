@@ -1,3 +1,4 @@
+import { CanonicalRead } from "@/components/canonical-read";
 import {ownRecipeDraft,ownPhotoVideoDraft,type OwnRecipe} from "@/lib/own-recipe";
 import {typedCount,typedReferenceIssue} from "@/lib/typed-video-references";
 import { NativeTrendManager } from "@/features/lilac/native-trend-manager";
@@ -215,6 +216,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   }, [api]);
   const [data, setData] = useState<BootstrapData | null>(null);
   const [activeTab, setActiveTab] = useState<AppTab>("feed");
+  const [canonicalPreviewOwner, setCanonicalPreviewOwner] = useState<number | null>(null);
   const [ux2, setUx2] = useState(false);
   const [lilac, setLilac] = useState(false);
   const winter = lilac && winterEnabled;
@@ -514,6 +516,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         if (section === "library") { setLibraryTarget(null); setActiveTab(bootstrap.user.native_library_enabled ? "library" : "ideas"); return; }
         if (section === "studio") { setActiveTab("home"); return; }
         if(section==="pinterest"){setActiveTab("services");if(bootstrap.user.pinterest_preview)openPinterestService();return;}
+        if (section === "commonfeed" && bootstrap.user.canonical_feed_shared === true) { setActiveTab("feed"); return; }
         if (section === "feed" || section === "trends" || section === "settings") setActiveTab(section);
         return;
       }
@@ -598,10 +601,11 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
   const initialize = useCallback(async () => {
     setRetrying(true);
     setMode("booting");
+    setCanonicalPreviewOwner(null);
     setErrorMessage("");
 
     const authProbe = new MiniAppApi("");
-    authProbe.getAuthConfig().then((config) => setBotUsername(config.bot_username || "")).catch(() => undefined);
+    const configPromise=authProbe.getAuthConfig().then(config=>{setBotUsername(config.bot_username||"");return config;}).catch(()=>null);
 
     try {
       const initData = await waitForMaxInitData(8_000);
@@ -610,6 +614,8 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         return;
       }
       const client = new MiniAppApi(initData);
+      const config=await configPromise;
+      if(config?.canonical_read===true){setApi(client);setData(null);setMode("canonical");return;}
       const bootstrap = await client.bootstrap();
       client.enableNativeMedia([...bootstrap.imageModels,...bootstrap.videoModels]);
       setApi(client);
@@ -625,6 +631,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       try { savedPreview = tabStorage()?.getItem(previewKey(bootstrap.user.id)) || null; } catch { /* Storage is optional. */ }
       let admitted = false;
       const launch = parseStartTarget(readStartParam());
+      if (bootstrap.user.canonical_feed_preview === true && launch?.kind === "section" && launch.value === "commonfeed") setCanonicalPreviewOwner(bootstrap.user.id);
       const wantsStudioSection = launch?.kind === "section" && ["studio","library","owner"].includes(launch.value);
       if (lilacRequested(bootstrap.user, window.location.search) || (wantsStudioSection && bootstrap.user.miniapp_ux2_available === true)) {
         try { const admission = await client.request<{ allowed: boolean; ui_version: number }>("/studio/preview", { cache: "no-store" }); admitted = admission.allowed === true && admission.ui_version === 3; }
@@ -637,6 +644,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       setLilac(admitted);
       setUx2(preview);
       if (admitted) setActiveTab("home");
+      if (bootstrap.user.canonical_feed_shared === true && !launch) setActiveTab("feed");
       hydrateDraftDefaults(bootstrap, preview);
       setMode("live");
       await processStartParam(client, bootstrap);
@@ -1340,9 +1348,12 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     );
   }
 
+  if (mode === "canonical" && api) return <CanonicalRead api={api}/>;
   if (mode === "locked" || mode === "error" || !data) {
     return <LockedScreen message={errorMessage} botUsername={botUsername} retrying={retrying} onRetry={() => void initialize()} />;
   }
+
+  if (api && data.user.canonical_feed_preview === true && canonicalPreviewOwner === data.user.id) return <CanonicalRead key={data.user.id} api={api} onBack={() => {setCanonicalPreviewOwner(null);setActiveTab("feed");}}/>;
 
   const testPreviews=data.user.test_model_previews;
   const ownerPreview=previewDrafts?.owner===data.user.id?previewDrafts:null;
@@ -1453,7 +1464,10 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     }
     if (ux2 && activeTab === "works") return studioWorks;
     if (showFeed) {
+      if (api && data.user.canonical_feed_shared === true) return <CanonicalRead key={data.user.id} api={api} embedded/>;
       return (
+        <>
+        {data.user.canonical_feed_preview === true && api && <Button className="w-full mb-3" onClick={() => setCanonicalPreviewOwner(data.user.id)}>🌐 Общая лента</Button>}
         <FeedScreen
           key={data.user.id}
           items={data.feed}
@@ -1474,6 +1488,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
           onLike={(item) => void likeFeed(item)}
           onRemix={(item, sourceMediaUrl) => void remixFeed(item, sourceMediaUrl)}
         />
+        </>
       );
     }
     if (testPreviews!==undefined && (activeTab==="photo"||activeTab==="video")) {

@@ -680,10 +680,10 @@ export class MiniAppApi {
     }, signal);
   }
 
-  getAuthConfig(): Promise<{ bot_username?: string }> {
+  getAuthConfig(): Promise<{ bot_username?: string; canonical_read?: boolean }> {
     return fetch(`${API_BASE}/auth/config`).then(async (response) => {
       if (!response.ok) throw await readApiError(response);
-      return (await response.json()) as { bot_username?: string };
+      return (await response.json()) as { bot_username?: string; canonical_read?: boolean };
     });
   }
 }

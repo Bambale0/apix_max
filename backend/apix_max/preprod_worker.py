@@ -11,6 +11,10 @@ from .upload_tickets import UploadTicketTransport
 
 
 def main():
+    from .canonical_client import enabled
+    if enabled():
+        print('Legacy worker disabled in canonical-read mode',flush=True)
+        return
     store=Store(os.environ['APIX_MAX_DATABASE_URL'])
     cfg=configuration(store,os.environ)
     video_cap=native_video_result_limit();image_cap=native_image_result_limit()

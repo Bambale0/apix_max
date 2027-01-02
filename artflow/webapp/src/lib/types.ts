@@ -1,4 +1,4 @@
-export type AppMode = "booting" | "live" | "locked" | "error";
+export type AppMode = "booting" | "live" | "locked" | "error" | "canonical";
 
 export type AppTab =
   | "home"
@@ -58,6 +58,8 @@ export interface UserProfile {
   operations_admin?:boolean;
   manual_credit_admin?:boolean;
   preprod_owner?:boolean;
+  canonical_feed_preview?:boolean;
+  canonical_feed_shared?:boolean;
   finance_admin?:boolean;
   credit_debt_minor?: number;
   native_referrals_enabled?:boolean;
