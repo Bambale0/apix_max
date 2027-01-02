@@ -2,6 +2,8 @@
 import os
 import httpx
 from .db import Store
+from .native_payment_delivery import publish_ready
+from .payment_worker import scrub_expired_bot_emails
 from .payments import PaymentService
 from .payment_runtime import TbankRuntime
 from .tbank import TbankAdapter
@@ -10,10 +12,12 @@ from .tbank_tls import acquiring_tls_context
 
 def run_once(store,config,adapter):
     if not config.worker_enabled:return {"status":"disabled"}
+    scrubbed=scrub_expired_bot_emails(store)
     service=PaymentService(store,enabled=True,provider="tbank",merchant_ref=config.merchant_ref,
         provider_context=config.context,checkout_hosts=config.checkout_hosts)
     created=service.create_once(adapter) if config.create_enabled else "disabled"
-    return {"status":"checked","created":created,"reconciled":service.reconcile_once(adapter)}
+    reconciled=service.reconcile_once(adapter)
+    return {"status":"checked","created":created,"reconciled":reconciled,"scrubbed":scrubbed,"notices":publish_ready(store,service)}
 
 
 def main():
