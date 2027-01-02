@@ -1,0 +1,16 @@
+# Optional overlay for the existing dedicated MAX Compose project.
+# Merge with the operator's base Compose; this file is not a standalone service.
+# Only reviewed, nonsecret delivery context. No admission, worker or bank credentials.
+services:
+  poll:
+    environment:
+      MAX_PAYMENT_TBANK_MERCHANT_REF: "${MAX_PAYMENT_TBANK_MERCHANT_REF:-}"
+      MAX_PAYMENT_TBANK_CHECKOUT_HOSTS: "${MAX_PAYMENT_TBANK_CHECKOUT_HOSTS:-}"
+      MAX_PAYMENT_TBANK_TERMINAL_HASH: "${MAX_PAYMENT_TBANK_TERMINAL_HASH:-}"
+      MAX_PAYMENT_TBANK_TAXATION: "${MAX_PAYMENT_TBANK_TAXATION:-}"
+      MAX_PAYMENT_TBANK_TAX: "${MAX_PAYMENT_TBANK_TAX:-}"
+      MAX_PAYMENT_TBANK_PAYMENT_OBJECT: "${MAX_PAYMENT_TBANK_PAYMENT_OBJECT:-}"
+      MAX_PAYMENT_TBANK_PAYMENT_METHOD: "${MAX_PAYMENT_TBANK_PAYMENT_METHOD:-}"
+      MAX_PAYMENT_TBANK_FFD: "${MAX_PAYMENT_TBANK_FFD:-}"
+      MAX_PAYMENT_TBANK_REVIEWED: "${MAX_PAYMENT_TBANK_REVIEWED:-0}"
+      MAX_PAYMENT_TBANK_FISCAL_REVIEWED: "${MAX_PAYMENT_TBANK_FISCAL_REVIEWED:-0}"

@@ -298,3 +298,127 @@ def test_tbank_current_runtime_subset_rechecked_before_native_delivery(native_en
     legacy=TbankRuntime("mock-bank",frozenset({"securepayments.tinkoff.ru"}),CONTEXT,True,True,True,False)
     drain_all(store,sent,tbank_runtime=legacy)
     assert sent==[] and Wallet(store).balance(uid)==0
+
+
+@pytest.mark.parametrize("missing_first", [False, True])
+def test_poller_requires_only_reviewed_delivery_context_and_reopens_same_invoice(native_env, tmp_path, monkeypatch, missing_first):
+    """Actual polling path: config-only recovery without another bank Init."""
+    import os
+    from apix_max.test_poller import TestPoller
+
+    store, uid, other, web, tconf, _ = native_env
+    invoice_id = start_payment(native_env, "tbank")
+    drain_all(store, [])
+    bank_calls = []
+
+    def bank(req):
+        bank_calls.append(req.url.path)
+        assert req.url.path == "/v2/Init"
+        return httpx.Response(200, json={**raw(invoice_id, status="NEW"), "PaymentURL": TBANK_CHECKOUT})
+
+    with httpx.Client(transport=httpx.MockTransport(bank)) as client:
+        adapter = TbankAdapter(client, terminal_key=TERMINAL, password=PASSWORD, merchant_ref="mock-bank",
+            context=CONTEXT, checkout_hosts=TBANK_HOSTS, enabled=True)
+        assert bank_tick(store, tconf, adapter)["notices"] == 1
+
+    # Simulate the independent poll service, not the fully configured API or
+    # payment worker. In particular no terminal/webhook secret or admission.
+    for key in list(os.environ):
+        if key.startswith("MAX_PAYMENT_"):
+            monkeypatch.delenv(key)
+    assert not TbankRuntime.from_env(os.environ).checkout_hosts
+    sent = []
+    updates = []
+    marker = 0
+
+    def transport(req):
+        nonlocal marker
+        if req.url.path == "/updates":
+            assert req.method == "GET"
+            marker += 1
+            batch = updates[:]
+            updates.clear()
+            return httpx.Response(200, json={"updates": batch, "marker": marker})
+        if req.url.path == "/api/max/webhook":
+            assert req.url.host == "api"
+            ack = web.post("/api/max/webhook",
+                headers={"X-Max-Bot-Api-Secret": req.headers["X-Max-Bot-Api-Secret"]},
+                json=json.loads(req.content))
+            assert ack.status_code == 200 and ack.json()["ok"]
+            return httpx.Response(200, json=ack.json())
+        assert req.url.path in ("/messages", "/answers")
+        value = json.loads(req.content)
+        body = value["message"] if req.url.path == "/answers" else value
+        assert MARKER not in body
+        sent.append((req.url.path, dict(req.url.params), body))
+        if req.url.path == "/answers":
+            return httpx.Response(200, json={"success": True})
+        return httpx.Response(200, json={"message": {"body": {"mid": uuid4().hex},
+            "recipient": {"user_id": int(req.url.params["user_id"]), "chat_type": "dialog"}}})
+
+    with httpx.Client(transport=httpx.MockTransport(transport)) as max_client:
+        poller = TestPoller(Settings(str(store.engine.url), TOKEN, "test_max_bot", SECRET),
+            store, max_client, tmp_path / "payment-poll-marker.json")
+
+        def cycle(*events):
+            # Move only the synthetic per-user send gate; no sleep or real clock.
+            with store.transaction() as s:
+                for gate in s.scalars(select(BotDispatchGate)):
+                    gate.not_before = now() - timedelta(seconds=1)
+            updates.extend(events)
+            poller.poll_once()
+
+        if missing_first:
+            cycle()
+            assert sent == []
+            with store.transaction() as s:
+                row = s.get(PaymentInvoice, invoice_id)
+                assert row.active and row.status == "awaiting_payment" and row.checkout_url == TBANK_CHECKOUT
+                notice = next(x for x in s.scalars(select(BotReply)) if x.payload.get(MARKER, {}).get("kind") == "checkout")
+                assert notice.status == "cancelled"
+
+        # Operator copies exactly these nonsecret fields to poll.environment.
+        delivery_env = {
+            "MAX_PAYMENT_TBANK_MERCHANT_REF": tconf.merchant_ref,
+            "MAX_PAYMENT_TBANK_CHECKOUT_HOSTS": ",".join(sorted(tconf.checkout_hosts)),
+            "MAX_PAYMENT_TBANK_REVIEWED": "1",
+            "MAX_PAYMENT_TBANK_FISCAL_REVIEWED": "1",
+            **{"MAX_PAYMENT_TBANK_" + key.upper(): value for key, value in CONTEXT.items()},
+        }
+        for key, value in delivery_env.items():
+            monkeypatch.setenv(key, value)
+        assert {k for k in os.environ if k.startswith("MAX_PAYMENT_")} == set(delivery_env)
+        current = TbankRuntime.from_env(os.environ)
+        assert current.merchant_ref == tconf.merchant_ref and current.checkout_hosts == TBANK_HOSTS
+        assert current.context == CONTEXT
+        assert not any((current.worker_enabled, current.create_enabled, current.admission_enabled, current.admin_enabled))
+
+        # Restart the sender with the same persisted poll marker and database.
+        poller = TestPoller(Settings(str(store.engine.url), TOKEN, "test_max_bot", SECRET),
+            store, max_client, tmp_path / "payment-poll-marker.json")
+        cycle()
+        if missing_first:
+            assert sent == []  # never silently resend a cancelled outbox claim
+        else:
+            assert len(sent) == 1 and sent[0][0] == "/messages"
+            assert sent[0][1]["user_id"] == "1"
+            assert flatten(sent[0][2]) == [{"type": "link", "text": "Оплатить", "url": TBANK_CHECKOUT}]
+        cycle(message("/start"))
+        home = sent[-1][2]
+        assert all(b.get("url") != TBANK_CHECKOUT for b in flatten(home))
+        cycle(callback(choose(home, "💳 Пополнить")))
+        assert sent[-1][0] == "/answers"
+        assert flatten(sent[-1][2]) == [{"type": "link", "text": "Оплатить", "url": TBANK_CHECKOUT}]
+        cycle(message("/topup"))
+        assert sent[-1][0] == "/messages" and sent[-1][1]["user_id"] == "1"
+        assert flatten(sent[-1][2]) == [{"type": "link", "text": "Оплатить", "url": TBANK_CHECKOUT}]
+        cycle(message("/topup", uid=2))
+        assert sent[-1][1]["user_id"] == "2"
+        assert all(b.get("url") != TBANK_CHECKOUT for b in flatten(sent[-1][2]))
+
+    with store.transaction() as s:
+        row = s.get(PaymentInvoice, invoice_id)
+        assert row.active and row.status == "awaiting_payment" and row.checkout_url == TBANK_CHECKOUT
+        assert s.scalar(select(func.count(PaymentInvoice.id))) == 1
+    assert bank_calls == ["/v2/Init"]
+    assert Wallet(store).balance(uid) == Wallet(store).balance(other) == 0

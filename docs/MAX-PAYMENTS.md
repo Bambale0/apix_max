@@ -206,3 +206,49 @@ payment admission. No real payment or bank terminal setup was performed.
 On 2027-01-02 a signed DEMO Init returned a form at `pay.tbank-online.com` (confirmed by the sanitized hostname digest; HTTPS root returned the T-Bank payment-page title). The official developer portal is also at https://developer.tbank-online.com/eacq/scenarios/payments/nonPCI/. The API endpoint remains `https://securepay.tinkoff.ru`. Review the explicit merchant checkout subset and include `pay.tbank-online.com` if approved for this terminal; do not broaden to wildcard domains or guess a replacement URL. Existing documented/previous reviewed origins remain exact and available as explicit configuration options. A rejected historical Init whose original URL was discarded cannot be reconstructed by payment ID. A bank-proven terminal failure releases that invoice; the next user-requested invoice is separate.
 
 In the native MAX conversation, the callback is labelled «Создать счёт». Only the ready, verified URL button is labelled «Оплатить» and uses MAX's external `link` button type. The bot cannot force the MAX client to open an external site without a user click. Consent, receipt, exact amount and one-Init guarantees stay intact.
+
+
+### Native reply sender deployment contract
+
+The isolated Compose `poll` service runs `apix_max.test_poller` and sends
+the durable reply outbox. It rechecks current T-Bank merchant and reviewed
+checkout origins immediately before delivering every payment link. Supplying
+reviewed configuration only to `api` and `tbank` is insufficient: an accepted
+invoice remains active and a valid ready link can be withheld by the sender.
+
+Merge the optional [poller configuration overlay](../deploy/poll-payment-delivery.compose.yaml)
+with the existing operator-owned Compose file, from the same authorized
+configuration source used by the API and payment worker:
+
+```bash
+docker compose --env-file /path/to/authorized-config.env -f /path/to/existing-compose.yml -f deploy/poll-payment-delivery.compose.yaml config --quiet
+```
+
+This is a validation command, not a deployment. If the base Compose injects
+values directly into `api.environment`, use the exact same reviewed values in
+the interpolation source for the overlay; do not expose a rendered Compose
+configuration with secrets. Merge only the `poll.environment` mapping into
+the effective deployment. The exact nonsecret fields are
+`MAX_PAYMENT_TBANK_MERCHANT_REF`, `MAX_PAYMENT_TBANK_CHECKOUT_HOSTS`,
+`MAX_PAYMENT_TBANK_TERMINAL_HASH`, `MAX_PAYMENT_TBANK_TAXATION`,
+`MAX_PAYMENT_TBANK_TAX`, `MAX_PAYMENT_TBANK_PAYMENT_OBJECT`,
+`MAX_PAYMENT_TBANK_PAYMENT_METHOD`, `MAX_PAYMENT_TBANK_FFD`,
+`MAX_PAYMENT_TBANK_REVIEWED` and `MAX_PAYMENT_TBANK_FISCAL_REVIEWED`.
+Default review flags remain zero. Never give the poller terminal key/password,
+bearer token, webhook password, worker/create/admission/admin/refund gates, or
+an unreviewed host. The sender needs no bank access and must not run a payment
+worker. Ordinary one-shot reply senders have the same delivery-context contract.
+
+For the approved dedicated test deployment, recreate only the poll service
+after configuration review, preserving the existing SQLite database, persistent
+poll cursor and application image. Confirm the sender's effective merchant
+and exact reviewed origin subset agree with the API/worker; report only booleans
+and reviewed hostnames, no checkout URLs, credential values, or raw env.
+Do not reset the outbox or recreate the invoice. If an earlier delivery was
+rejected before the MAX send, the user can run `/start` and tap «💳 Пополнить»
+(or use `/topup`) to retrieve the same active, unexpired, owner-bound invoice's
+verified native «Оплатить» link. `/start` itself resets conversation drafts
+and displays the menu. No new Init, no duplicate charge, and no retry of an
+ambiguous MAX network send. An expired or terminal invoice follows the normal
+reconciliation path. Verify the outlet through the actual poller with mocked
+MAX and bank transports before any permitted live checkout test.
