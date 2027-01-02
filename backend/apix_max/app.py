@@ -71,7 +71,61 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, tbank_callback_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False, pinterest_enabled:bool=False, pinterest_private_recipe:str|None=None, native_card_previews_enabled:bool=False, preview_reference_hosts:tuple=(), preprod_context=None, channel_share_enabled:bool=False) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, tbank_callback_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False, pinterest_enabled:bool=False, pinterest_private_recipe:str|None=None, native_card_previews_enabled:bool=False, preview_reference_hosts:tuple=(), preprod_context=None, channel_share_enabled:bool=False, canonical_client=None,canonical_pilot_owner=None,canonical_payment_client=None,canonical_payment_owner=None) -> FastAPI:
+    from .canonical_client import enabled as canonical_enabled,CanonicalClient,Config
+    from .canonical_checkout import CANONICAL_PAYMENT_LIVE_VERIFIED
+    from .canonical_payment_demo import demo_requested,DemoPaymentConfig
+    payment_demo=demo_requested(os.environ)
+    if os.environ.get('APIX_MAX_CANONICAL_VIDEO_REF_PILOT_ENABLED')=='1' and canonical_client is None and not canonical_enabled():raise ValueError('Canonical video reference requires canonical read mode')
+    if payment_demo and (canonical_payment_client is not None or canonical_payment_owner is not None):raise ValueError("DEMO payment cannot use synthetic injection")
+    if payment_demo and not canonical_enabled():raise ValueError("DEMO payment requires explicit canonical read mode")
+    if os.environ.get('APIX_MAX_CANONICAL_PAYMENT_PILOT_ENABLED')=='1' and not CANONICAL_PAYMENT_LIVE_VERIFIED and canonical_payment_client is None:raise ValueError('Canonical payment live runtime disabled')
+    if (canonical_payment_client is None)!=(canonical_payment_owner is None):raise ValueError('Explicit synthetic payment owner and client required')
+    if canonical_payment_client is not None and canonical_client is None:raise ValueError('Synthetic payment requires canonical read test client')
+    pilot_requested=os.environ.get('APIX_MAX_CANONICAL_NB2_PILOT_ENABLED')=='1' or canonical_pilot_owner is not None
+    if pilot_requested and canonical_client is None and not canonical_enabled():raise ValueError('Canonical pilot requires canonical read mode')
+    registration_requested=os.environ.get('APIX_MAX_CANONICAL_REGISTRATION_ENABLED')=='1'
+    mode_requested=os.environ.get('APIX_MAX_CANONICAL_ACCOUNT_MODE_ENABLED')=='1'
+    if (registration_requested or mode_requested) and canonical_client is None and not canonical_enabled():raise ValueError('Canonical registration/account mode requires canonical read mode')
+    if canonical_client is not None or canonical_enabled():
+        from .canonical_app import create_read_app
+        settings = settings or Settings.from_env()
+        store = store or Store(settings.database_url)
+        owner = preprod_context.owner_max_id if preprod_context is not None else None
+        if os.environ.get('MAX_DEDICATED_PREPROD')=='1':
+            value=os.environ.get('MAX_PREPROD_OWNER_MAX_ID','')
+            if not re.fullmatch(r'[1-9][0-9]{0,18}',value) or not 1<=int(value)<2**63:raise ValueError('Explicit tester identity required')
+            if owner is not None and owner!=int(value):raise ValueError('Conflicting owner scope')
+            owner=int(value)
+        registration_owner=None
+        if registration_requested:
+            value=os.environ.get('APIX_MAX_CANONICAL_REGISTRATION_OWNER_MAX_ID','')
+            if not re.fullmatch(r'[1-9][0-9]{0,18}',value) or not 1<=int(value)<2**63:raise ValueError('Explicit registration pilot owner required')
+            registration_owner=int(value)
+            if owner is not None and owner!=registration_owner:raise ValueError('Conflicting registration owner scope')
+        account_mode_owner=registration_owner
+        if mode_requested:
+            value=os.environ.get('APIX_MAX_CANONICAL_ACCOUNT_MODE_OWNER_MAX_ID','')
+            if not re.fullmatch(r'[1-9][0-9]{0,18}',value) or not 1<=int(value)<2**63:raise ValueError('Explicit account-mode owner required')
+            account_mode_owner=int(value)
+            if owner is not None and owner!=account_mode_owner:raise ValueError('Conflicting account-mode owner scope')
+            if registration_owner is not None and registration_owner!=account_mode_owner:raise ValueError('Conflicting registration/account-mode owner scope')
+        if payment_demo:
+            demo_config=DemoPaymentConfig.from_env(os.environ,owner,account_mode_owner)
+            if canonical_client is not None and canonical_client.config!=demo_config.canonical:raise ValueError('Conflicting DEMO canonical configuration')
+            canonical_payment_client=demo_config.client()
+            canonical_payment_owner=demo_config.owner
+        elif canonical_payment_client is not None:
+            if store.engine.dialect.name!='sqlite' or type(canonical_payment_owner) is not int or not 1<=canonical_payment_owner<2**63:raise ValueError('Synthetic payment requires isolated SQLite owner')
+            if owner is not None and owner!=canonical_payment_owner:raise ValueError('Conflicting payment owner scope')
+        if pilot_requested:
+            from .canonical_pilot_client import CanonicalPilotClient
+            value=canonical_pilot_owner if canonical_pilot_owner is not None else os.environ.get('APIX_MAX_CANONICAL_NB2_OWNER_MAX_ID','')
+            if not re.fullmatch(r'[1-9][0-9]{0,18}',str(value)) or not 1<=int(value)<2**63:raise ValueError('Explicit NB2 pilot owner required')
+            pilot_owner=int(value)
+            if owner is not None and owner!=pilot_owner:raise ValueError('Conflicting pilot owner scope')
+            return create_read_app(settings,store,canonical_client or CanonicalPilotClient(Config.from_env(os.environ)),owner,pilot_owner,canonical_payment_client,canonical_payment_owner,registration_owner=registration_owner,account_mode_owner=account_mode_owner,payment_demo=payment_demo)
+        return create_read_app(settings,store,canonical_client or CanonicalClient(Config.from_env(os.environ)),owner,None,canonical_payment_client,canonical_payment_owner,registration_owner=registration_owner,account_mode_owner=account_mode_owner,payment_demo=payment_demo)
     if channel_share_enabled and (not synthetic_model_catalog or not publication_enabled or not bot_flows_enabled or settings is None or store is None or store.engine.dialect.name!="sqlite"):
         raise ValueError("Channel posting is verified only in explicit synthetic local tests")
     if native_card_previews_enabled and (not bot_flows_enabled or settings is None or store is None or store.engine.dialect.name!="sqlite"):

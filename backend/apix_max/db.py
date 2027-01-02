@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, LargeBinary, String, Index, UniqueConstraint, text, create_engine, event, select
+from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Integer, JSON, LargeBinary, String, Text, Index, UniqueConstraint, text, create_engine, event, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -108,6 +108,246 @@ class BotFlowState(Base):
     user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
     data:Mapped[dict]=mapped_column(JSON,nullable=False)
     updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+class CanonicalGenerationIntent(Base):
+    """Transport ledger only. Canonical TG owns all funds, jobs and media."""
+    __tablename__="max_canonical_generation_intents"
+    __table_args__=(UniqueConstraint("user_id","request_key",name="uq_max_canonical_request"),
+        UniqueConstraint("user_id","quote_id",name="uq_max_canonical_quote"),
+        Index("ix_max_canonical_one_active","user_id",unique=True,
+            sqlite_where=text("state IN ('quoted','admitting','unknown','processing')"),
+            postgresql_where=text("state IN ('quoted','admitting','unknown','processing')")))
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    model_key:Mapped[str]=mapped_column(String(64),nullable=False,default="nano-banana-2",server_default="nano-banana-2")
+    variant_id:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    contract_revision:Mapped[str|None]=mapped_column(String(128),nullable=True)
+    quote_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    source_id:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    source_revision:Mapped[int|None]=mapped_column(BigInteger,nullable=True)
+    edit_transfer_ids:Mapped[list|None]=mapped_column(JSON(none_as_null=True),nullable=True)
+    edit_media_ids:Mapped[list|None]=mapped_column(JSON(none_as_null=True),nullable=True)
+    video_ref_preparation_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    credits:Mapped[str]=mapped_column(String(64),nullable=False)
+    actual_credits:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    state:Mapped[str]=mapped_column(String(24),nullable=False)
+    job_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    recovery_required:Mapped[bool]=mapped_column(Boolean,nullable=False,default=False)
+    error_code:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    delivery:Mapped[str]=mapped_column(String(24),nullable=False,default="none")
+    delivery_mid:Mapped[str|None]=mapped_column(String(256),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalPhotoDraft(Base):
+    __tablename__="max_canonical_photo_drafts"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    awaiting_prompt:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    model_key:Mapped[str]=mapped_column(String(64),nullable=False,default="nano-banana-2",server_default="nano-banana-2")
+    variant_id:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    catalog_revision:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalVideoDraft(Base):
+    """Owner-scoped short-lived raw prompt buffer, never a financial record."""
+    __tablename__="max_canonical_video_drafts"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    draft_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    model_key:Mapped[str]=mapped_column(String(64),nullable=False,server_default="happywan")
+    max_prompt_chars:Mapped[int]=mapped_column(Integer,nullable=False,server_default="20000")
+    max_prompt_bytes:Mapped[int]=mapped_column(Integer,nullable=False,server_default="60000")
+    variant_id:Mapped[str]=mapped_column(String(64),nullable=False)
+    catalog_revision:Mapped[str]=mapped_column(String(64),nullable=False)
+    video_ref_preparation_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    prompt:Mapped[str]=mapped_column(Text,nullable=False)
+    revision:Mapped[int]=mapped_column(Integer,nullable=False)
+    last_stamp:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    overflow:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    state:Mapped[str]=mapped_column(String(16),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalVideoReferencePreparation(Base):
+    """Durable local preparation receipt, not a local provider job."""
+    __tablename__="max_canonical_video_ref_preparations"
+    __table_args__=(UniqueConstraint("user_id","request_key",name="uq_max_video_ref_request"),
+        Index("ix_max_video_ref_one_active","user_id",unique=True,
+            sqlite_where=text("state IN ('unknown','pending','preparing','held','prepared')"),
+            postgresql_where=text("state IN ('unknown','pending','preparing','held','prepared')")))
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    model_key:Mapped[str]=mapped_column(String(64),nullable=False)
+    transfer_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    media_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    media_sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    preparation_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    state:Mapped[str]=mapped_column(String(16),nullable=False)
+    expires_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    recovery_required:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    cancel_requested:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    error_code:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalPhotoReferenceTransfer(Base):
+    """Owner/account-bound original-media transport receipt, not provider draft state."""
+    __tablename__="max_canonical_photo_reference_transfers"
+    __table_args__=(
+        UniqueConstraint("user_id","account_id","source_id","sha256",name="uq_max_canonical_ref_source"),
+        UniqueConstraint("user_id","account_id","request_key",name="uq_max_canonical_ref_request"),
+        Index("ix_max_canonical_ref_active","user_id","account_id",unique=True,
+            sqlite_where=text("selected = 1 AND state IN ('pending','active','held')"),
+            postgresql_where=text("selected IS TRUE AND state IN ('pending','active','held')")),
+    )
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    source_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    mime:Mapped[str]=mapped_column(String(128),nullable=False)
+    size_bytes:Mapped[int]=mapped_column(Integer,nullable=False)
+    request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    upload_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    media_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    media_mime:Mapped[str|None]=mapped_column(String(128),nullable=True)
+    width:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    height:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    chunk_bytes:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    received_count:Mapped[int]=mapped_column(Integer,nullable=False,default=0)
+    expires_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    state:Mapped[str]=mapped_column(String(16),nullable=False)
+    selected:Mapped[bool]=mapped_column(Boolean,nullable=False,default=True)
+    claim_token:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    claimed_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    error_code:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalAVReferenceTransfer(Base):
+    """Owner/account-bound original AV transfer receipt, not provider state."""
+    __tablename__="max_canonical_av_reference_transfers"
+    __table_args__=(
+        UniqueConstraint("user_id","account_id","source_id","sha256",name="uq_max_canonical_av_ref_source"),
+        UniqueConstraint("user_id","account_id","request_key",name="uq_max_canonical_av_ref_request"),
+        Index("ix_max_canonical_av_ref_active","user_id","account_id","kind",unique=True,
+            sqlite_where=text("selected = 1 AND state IN ('pending','active','held')"),
+            postgresql_where=text("selected IS TRUE AND state IN ('pending','active','held')")),
+    )
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    source_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    kind:Mapped[str]=mapped_column(String(8),nullable=False)
+    mime:Mapped[str]=mapped_column(String(128),nullable=False)
+    size_bytes:Mapped[int]=mapped_column(Integer,nullable=False)
+    request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    upload_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    media_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    media_mime:Mapped[str|None]=mapped_column(String(128),nullable=True)
+    width:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    height:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    duration_ms:Mapped[int|None]=mapped_column(BigInteger,nullable=True)
+    metadata_version:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    chunk_bytes:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    received_count:Mapped[int]=mapped_column(Integer,nullable=False,default=0)
+    expires_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    state:Mapped[str]=mapped_column(String(16),nullable=False)
+    selected:Mapped[bool]=mapped_column(Boolean,nullable=False,default=True)
+    claim_token:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    claimed_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    error_code:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalPhotoEditDraft(Base):
+    """Explicit ordered local selected transfer slots; holds no raw prompt."""
+    __tablename__="max_canonical_photo_edit_drafts"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    slots:Mapped[list]=mapped_column(JSON,nullable=False)
+    awaiting:Mapped[bool]=mapped_column(Boolean,nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalPhotoIngress(Base):
+    """Private local staged original bound to the exact linked canonical account."""
+    __tablename__="max_canonical_photo_ingress"
+    __table_args__=(UniqueConstraint("user_id","account_id","sha256",name="uq_max_canonical_ingress_digest"),)
+    source_id:Mapped[str]=mapped_column(ForeignKey("max_media_objects.id"),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    size_bytes:Mapped[int]=mapped_column(Integer,nullable=False)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalAVIngress(Base):
+    __tablename__="max_canonical_av_ingress"
+    __table_args__=(UniqueConstraint("user_id","account_id","kind","sha256",name="uq_max_canonical_av_ingress_digest"),)
+    source_id:Mapped[str]=mapped_column(ForeignKey("max_media_objects.id"),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    kind:Mapped[str]=mapped_column(String(8),nullable=False)
+    sha256:Mapped[str]=mapped_column(String(64),nullable=False)
+    size_bytes:Mapped[int]=mapped_column(Integer,nullable=False)
+    duration_ms:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    width:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    height:Mapped[int|None]=mapped_column(Integer,nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
+
+class CanonicalAVIngressDraft(Base):
+    __tablename__="max_canonical_av_ingress_drafts"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    kind:Mapped[str]=mapped_column(String(8),nullable=False)
+    expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    active:Mapped[bool]=mapped_column(Boolean,nullable=False)
+
+
+class CanonicalPhotoIngressDraft(Base):
+    __tablename__="max_canonical_photo_ingress_drafts"
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),primary_key=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    expires_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    active:Mapped[bool]=mapped_column(Boolean,nullable=False)
+
+
+class CanonicalPaymentIntent(Base):
+    """Transport intent only: canonical TG owns invoices and wallet."""
+    __tablename__="max_canonical_payment_intents"
+    __table_args__=(UniqueConstraint("user_id","request_key",name="uq_max_canonical_payment_request"),
+        Index("ix_max_canonical_payment_active","user_id",unique=True,
+            sqlite_where=text("state IN ('quoted','admitting','pending','creating','unknown','awaiting','review')"),
+            postgresql_where=text("state IN ('quoted','admitting','pending','creating','unknown','awaiting','review')")))
+    id:Mapped[str]=mapped_column(String(36),primary_key=True)
+    user_id:Mapped[int]=mapped_column(ForeignKey("max_users.id"),nullable=False,index=True)
+    account_id:Mapped[str]=mapped_column(String(36),nullable=False)
+    request_key:Mapped[str]=mapped_column(String(128),nullable=False)
+    plan_key:Mapped[str]=mapped_column(String(64),nullable=False)
+    price_rub_minor:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    credits:Mapped[str]=mapped_column(String(64),nullable=False)
+    quote_token:Mapped[str|None]=mapped_column(String(1024),nullable=True)
+    expires_at_unix:Mapped[int]=mapped_column(BigInteger,nullable=False)
+    state:Mapped[str]=mapped_column(String(24),nullable=False)
+    invoice_id:Mapped[str|None]=mapped_column(String(36),nullable=True)
+    refunded_rub_minor:Mapped[int]=mapped_column(BigInteger,nullable=False,default=0)
+    error_code:Mapped[str|None]=mapped_column(String(64),nullable=True)
+    created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+    updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),nullable=False)
+
 
 class BotDispatchGate(Base):
     __tablename__="max_bot_dispatch_gates"

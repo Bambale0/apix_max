@@ -21,6 +21,10 @@ def run_once(store,config,adapter):
 
 
 def main():
+    from .canonical_client import enabled
+    if enabled():
+        print('Legacy worker disabled in canonical-read mode',flush=True)
+        return
     config=TbankRuntime.from_env(os.environ)
     if not config.worker_enabled:
         print("MAX T-Bank worker disabled")

@@ -5,6 +5,10 @@ from .db import Store
 from .referral_risk import ReferralRiskService
 
 def main():
+    from .canonical_client import enabled
+    if enabled():
+        print('Legacy worker disabled in canonical-read mode',flush=True)
+        return
     parser=argparse.ArgumentParser()
     parser.add_argument("--after-id",type=int,default=0)
     args=parser.parse_args()

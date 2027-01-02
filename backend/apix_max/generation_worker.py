@@ -31,6 +31,10 @@ def cycle_once(store:Store,provider:Provider,scope,*,dispatch=False,recovery=Fal
 
 
 def main():
+    from .canonical_client import enabled
+    if enabled():
+        print('Legacy worker disabled in canonical-read mode',flush=True)
+        return
     runtime=GenerationRuntime.from_env(os.environ)
     # No database opening, credential access, client creation or network
     # request until the independent code-level release gates permit it.

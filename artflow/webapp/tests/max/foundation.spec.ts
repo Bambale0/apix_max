@@ -1790,3 +1790,147 @@ test("MAX native continuation polls one owned invoice and blocks duplicate or un
   expect(await page.evaluate(()=>(window as any).__checkoutCalls)).toEqual(["https://checkout.example.test/pay","https://checkout.example.test/pay"]);
   expect(posts).toHaveLength(0);
 });
+
+test("canonical read MAX entry supports explicit two-sided link and public feed without legacy spending",async({page})=>{
+  const paths:string[]=[];let phase="pending_tg",linked=false;
+  const id="781d88b0-1e0a-4c12-9872-9ddaa51e5000";
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/**",async route=>{
+    const path=new URL(route.request().url()).pathname;paths.push(path);
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot",canonical_read:true}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/canonical/me")return route.fulfill({json:{linked,mode:"canonical_read",legacy_max_credits_minor:1000,legacy_max_debt_minor:0,...(linked?{credits:"125.123456",referral_balance_rub:"5.01"}:{})}});
+    if(path==="/api/v1/canonical/feed")return route.fulfill({json:{items:[{id:"1234",kind:"image",model:"nano-banana",likes:1,shares:2,repeat_count:3,can_repeat:false,media:[{handle:"synthetic.signed-handle",type:"image"}]}],next_cursor:null}});
+    if(path==="/api/v1/canonical/media"){expect(route.request().postDataJSON()).toEqual({handle:"synthetic.signed-handle"});return route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9j0AAAAASUVORK5CYII=","base64")});}
+    if(path==="/api/v1/canonical/links/challenges")return route.fulfill({json:{challenge_id:id,state:phase,expires_at:"2027-01-01T00:00:00Z",code:"abcdefghijklmnopqrstuv"}});
+    if(path==="/api/v1/canonical/links/challenges/"+id+"/confirm"){expect(phase).toBe("pending_max");phase="linked";linked=true;}
+    if(path.startsWith("/api/v1/canonical/links/challenges/"+id))return route.fulfill({json:{challenge_id:id,state:phase,expires_at:"2027-01-01T00:00:00Z"}});
+    throw Error("Unexpected legacy route "+path);
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("heading",{name:"APIX · общий аккаунт"})).toBeVisible({timeout:15000});
+  await expect(page.getByText("Аккаунт Telegram не связан.")).toBeVisible();
+  await expect(page.getByText(/Старый баланс MAX/)).toBeVisible();
+  await expect(page.getByText(/nano-banana/)).toBeVisible();
+  await expect(page.getByRole("button",{name:"Подтвердить привязку в MAX"})).toHaveCount(0);
+  await page.getByRole("button",{name:"Показать фото"}).click();
+  await expect(page.getByAltText("Работа из общей ленты")).toBeVisible();
+  await page.getByRole("button",{name:"Связать аккаунт"}).click();
+  await expect(page.getByText("/link abcdefghijklmnopqrstuv")).toBeVisible();
+  await expect(page.getByRole("button",{name:"Подтвердить привязку в MAX"})).toHaveCount(0);
+  phase="pending_max";
+  await page.getByRole("button",{name:"Проверить статус привязки"}).click();
+  await page.getByRole("button",{name:"Подтвердить привязку в MAX"}).click();
+  await expect(page.getByText("125.123456 кредитов")).toBeVisible();
+  await expect(page.getByText("Реферальный баланс: 5.01 ₽")).toBeVisible();
+  expect(paths.filter(path=>path.includes("/generate/")||path.includes("/payments/")||path.includes("/max-admin/"))).toEqual([]);
+});
+
+test("canonical NB2 pilot uses explicit quote and durable status without legacy spend",async({page})=>{
+  const id="a41bda6b-1c58-4c12-9872-9ddaa51e5000";let state="none",admissions=0,quotes=0;
+  const receipt=()=>({id,status:state,job_id:state==="done"?"00aabbcc-0000-4000-8000-000000000033":null,model:"nano-banana-2",credits:"8.50",expires_at:new Date(Date.now()+300000).toISOString(),recovery_required:state==="unknown",delivery:state==="done"?"pending":"none",media_available:state==="done",error_code:null});
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot",canonical_read:true}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/canonical/me")return route.fulfill({json:{linked:true,photo_pilot_enabled:true,credits:"125.5",referral_balance_rub:"5.01",legacy_max_credits_minor:1000,legacy_max_debt_minor:0}});
+    if(path==="/api/v1/canonical/feed")return route.fulfill({json:{items:[],next_cursor:null}});
+    if(path==="/api/v1/canonical/generations/active")return route.fulfill({json:["quoted","unknown","processing"].includes(state)?receipt():null});
+    if(path==="/api/v1/canonical/generations/history")return route.fulfill({json:state==="none"?[]:[receipt()]});
+    if(path==="/api/v1/canonical/generations/quote"){quotes++;expect(route.request().postDataJSON()).toEqual({prompt:"synthetic cat"});state="quoted";return route.fulfill({status:201,json:receipt()});}
+    if(path==="/api/v1/canonical/generations/"+id+"/admit"){admissions++;state="unknown";return route.fulfill({status:202,json:receipt()});}
+    if(path==="/api/v1/canonical/generations/"+id+"/media")return route.fulfill({contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9j0AAAAASUVORK5CYII=","base64")});
+    if(path==="/api/v1/canonical/generations/"+id)return route.fulfill({json:receipt()});
+    throw Error("Unexpected noncanonical path "+path);
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("heading",{name:"Создать фото · Nano Banana 2"})).toBeVisible({timeout:15000});
+  await page.getByLabel("Промпт",{exact:true}).fill("synthetic cat");
+  await page.getByRole("button",{name:"Рассчитать стоимость"}).click();
+  await expect(page.getByText("Стоимость: 8.50 кредитов")).toBeVisible();expect(admissions).toBe(0);
+  await page.getByRole("button",{name:"Запустить фото"}).click();
+  await expect(page.getByText("Статус запуска уточняется. Не запускайте повторно.",{exact:true})).toBeVisible();
+  expect(admissions).toBe(1);expect(quotes).toBe(1);
+  await expect(page.getByRole("button",{name:"Рассчитать стоимость"})).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText("Статус запуска уточняется. Не запускайте повторно.",{exact:true})).toBeVisible({timeout:15000});
+  expect(admissions).toBe(1);expect(quotes).toBe(1);
+  state="done";
+  await page.getByRole("button",{name:"Проверить статус"}).click();
+  await expect(page.getByRole("button",{name:"Открыть готовое фото"})).toBeVisible({timeout:10000});
+  await page.getByRole("button",{name:"Открыть готовое фото"}).click();
+  await expect(page.getByAltText("Готовое фото Nano Banana 2")).toBeVisible();
+  expect(admissions).toBe(1);expect(quotes).toBe(1);
+});
+
+test("canonical checkout native amount opens exact receipt form and one verified checkout",async({page})=>{
+  const nativeSigned=signed+"&start_param=canonical_pay_small";
+  const id="a41bda6b-1c58-4c12-9872-9ddaa51e5000";
+  let state="none",admissions=0,quotes=0;
+  const invoice=()=>({id,invoice_id:state==="quoted"?null:"00aabbcc-0000-4000-8000-000000000033",state,plan_key:"small",price_rub_minor:15050,credits:"15.000000",refunded_rub_minor:0,expires_at_unix:Math.floor(Date.now()/1000)+300,checkout_url:state==="awaiting"?"https://checkout.example.test/opaque":null,error_code:null});
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}},openLink:(url:string)=>{((window as any).__checkoutCalls??=[]).push(url);}};},nativeSigned);
+  await page.route("**/api/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot",canonical_read:true}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(nativeSigned);
+    if(path==="/api/v1/canonical/me")return route.fulfill({json:{linked:true,payment_pilot_enabled:true,credits:state==="paid"?"140.5":"125.5",referral_balance_rub:"5.01",legacy_max_credits_minor:1000,legacy_max_debt_minor:0}});
+    if(path==="/api/v1/canonical/feed")return route.fulfill({json:{items:[],next_cursor:null}});
+    if(path==="/api/v1/canonical/payments/plans")return route.fulfill({json:{items:[{plan_key:"small",label:"15",price_rub_minor:15050,credits:"15.000000"}]}});
+    if(path==="/api/v1/canonical/payments/active")return route.fulfill({json:["quoted","pending","awaiting"].includes(state)?invoice():null});
+    if(path==="/api/v1/canonical/payments/history")return route.fulfill({json:state==="none"?[]:[invoice()]});
+    if(path==="/api/v1/canonical/payments/quote"){quotes++;expect(route.request().postDataJSON()).toEqual({plan_key:"small"});state="quoted";return route.fulfill({status:201,json:invoice()});}
+    if(path==="/api/v1/canonical/payments/"+id+"/admit"){admissions++;expect(route.request().postDataJSON()).toEqual({receipt_email:"receipt@example.test"});state="pending";return route.fulfill({status:202,json:invoice()});}
+    if(path==="/api/v1/canonical/payments/"+id)return route.fulfill({json:invoice()});
+    throw Error("Unexpected legacy route "+path);
+  });
+  await page.goto("/app/");
+  await expect(page.getByRole("heading",{name:"Оплата 150,50 ₽"})).toBeVisible({timeout:15000});
+  expect(quotes).toBe(1);expect(admissions).toBe(0);
+  await page.getByLabel("Email для чека").fill("receipt@example.test");
+  await page.getByRole("button",{name:"Оплатить 150,50 ₽"}).click();
+  await expect(page.getByText("Счёт в очереди",{exact:true})).toBeVisible();expect(admissions).toBe(1);
+  await expect(page.getByRole("button",{name:/Проверить оплату|Отменить/})).toHaveCount(0);
+  state="awaiting";
+  await expect.poll(()=>page.evaluate(()=>(window as any).__checkoutCalls),{timeout:10000}).toEqual(["https://checkout.example.test/opaque"]);
+  await page.getByRole("button",{name:"Перейти к оплате"}).click();
+  expect(await page.evaluate(()=>(window as any).__checkoutCalls)).toEqual(["https://checkout.example.test/opaque","https://checkout.example.test/opaque"]);
+  state="paid";
+  await expect(page.getByRole("heading",{name:"Оплата подтверждена"})).toBeVisible({timeout:10000});
+  await expect(page.getByText("140.5 кредитов")).toBeVisible({timeout:10000});
+  expect(admissions).toBe(1);expect(quotes).toBe(1);
+});
+
+test("enabled canonical catalog shows only reviewed returned variant and guards quote metadata",async({page})=>{
+  let available=false,quotes=0;
+  const revision="b".repeat(64),variantId="c".repeat(64);
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/**",async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot",canonical_read:true}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(route.request().headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/canonical/me")return route.fulfill({json:{linked:true,photo_pilot_enabled:true,catalog_read_enabled:true,credits:"125.5",referral_balance_rub:"5",legacy_max_credits_minor:1000,legacy_max_debt_minor:0}});
+    if(path==="/api/v1/canonical/feed")return route.fulfill({json:{items:[],next_cursor:null}});
+    if(path==="/api/v1/canonical/generations/active")return route.fulfill({json:null});
+    if(path==="/api/v1/canonical/generations/history")return route.fulfill({json:[]});
+    if(path==="/api/v1/canonical/catalog")return route.fulfill({json:{revision,items:available?[{model_key:"nano-banana-2",kind:"image",contract_revision:"canonical-nb2-text-1k-1to1-v1",variants:[{variant_id:variantId,mode:"text",settings:{quality:"1K",aspect_ratio:"1:1",count:1},max_prompt_bytes:16000,max_prompt_chars:4000}]}]:[]}});
+    if(path==="/api/v1/canonical/generations/quote"){quotes++;expect(route.request().postDataJSON()).toEqual({prompt:"😀".repeat(4000),catalog_revision:revision,variant_id:variantId});return route.fulfill({status:201,json:{id:"a41bda6b-1c58-4c12-9872-9ddaa51e5000",status:"quoted",job_id:null,model:"nano-banana-2",credits:"2",expires_at:new Date(Date.now()+300000).toISOString(),recovery_required:false,delivery:"none",media_available:false,error_code:null}});}
+    throw Error("Unexpected route "+path);
+  });
+  await page.goto("/app/");
+  await expect(page.getByText("Модели пилота сейчас недоступны.")).toBeVisible({timeout:15000});
+  await expect(page.getByRole("button",{name:"Рассчитать стоимость"})).toHaveCount(0);expect(quotes).toBe(0);
+  available=true;await page.getByRole("button",{name:"Обновить модели"}).click();
+  await expect(page.getByRole("heading",{name:"Создать фото · Nano Banana 2"})).toBeVisible();
+  await page.getByLabel("Промпт",{exact:true}).fill("😀".repeat(4000));
+  await page.getByRole("button",{name:"Рассчитать стоимость"}).click();
+  await expect(page.getByText("Стоимость: 2 кредитов")).toBeVisible();expect(quotes).toBe(1);
+});
