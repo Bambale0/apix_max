@@ -1,4 +1,5 @@
 import { CanonicalRead } from "@/components/canonical-read";
+import {SharedFeedGallery} from "@/components/shared-feed-gallery";
 import {ownRecipeDraft,ownPhotoVideoDraft,type OwnRecipe} from "@/lib/own-recipe";
 import {typedCount,typedReferenceIssue} from "@/lib/typed-video-references";
 import { NativeTrendManager } from "@/features/lilac/native-trend-manager";
@@ -1353,7 +1354,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     return <LockedScreen message={errorMessage} botUsername={botUsername} retrying={retrying} onRetry={() => void initialize()} />;
   }
 
-  if (api && data.user.canonical_feed_preview === true && canonicalPreviewOwner === data.user.id) return <CanonicalRead key={data.user.id} api={api} onBack={() => {setCanonicalPreviewOwner(null);setActiveTab("feed");}}/>;
+  if (api && (data.user.canonical_feed_preview === true || data.user.canonical_feed_shared === true) && canonicalPreviewOwner === data.user.id) return <CanonicalRead key={data.user.id} api={api} onBack={() => {setCanonicalPreviewOwner(null);setActiveTab("feed");}}/>;
 
   const testPreviews=data.user.test_model_previews;
   const ownerPreview=previewDrafts?.owner===data.user.id?previewDrafts:null;
@@ -1464,7 +1465,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     }
     if (ux2 && activeTab === "works") return studioWorks;
     if (showFeed) {
-      if (api && data.user.canonical_feed_shared === true) return <CanonicalRead key={data.user.id} api={api} embedded/>;
+      if (api && data.user.canonical_feed_shared === true) return <SharedFeedGallery key={data.user.id} api={api} onAccount={()=>setCanonicalPreviewOwner(data.user.id)}/>;
       return (
         <>
         {data.user.canonical_feed_preview === true && api && <Button className="w-full mb-3" onClick={() => setCanonicalPreviewOwner(data.user.id)}>🌐 Общая лента</Button>}
