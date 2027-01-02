@@ -71,10 +71,10 @@ class Language(BaseModel):
     language: Literal["ru", "en"]
 
 
-def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, tbank_callback_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False, pinterest_enabled:bool=False, pinterest_private_recipe:str|None=None, native_card_previews_enabled:bool=False, preview_reference_hosts:tuple=(), preprod_context=None, channel_share_enabled:bool=False, canonical_client=None,canonical_pilot_owner=None,canonical_payment_client=None,canonical_payment_owner=None,canonical_preview_client=None,canonical_preview_owner=None) -> FastAPI:
+def create_app(settings: Settings | None = None, store: Store | None = None, *, generation_enabled: bool = False, publication_enabled: bool = False, repeat_enabled: bool = False, library_enabled: bool = False, trends_enabled: bool = False, bot_flows_enabled: bool = False, bot_media_enabled: bool = False, bot_delivery_enabled: bool = False, payments_enabled: bool | None = None, payment_merchant_ref: str | None = None, payment_admin_enabled: bool | None = None, payment_checkout_hosts: frozenset[str] | None = None, tbank_runtime: TbankRuntime | None = None, tbank_callback_runtime: TbankRuntime | None = None, referrals_enabled: bool | None = None, referral_commissions_enabled: bool | None = None, referral_admin_enabled: bool | None = None, referral_cashouts_enabled: bool = False, referral_review_enabled: bool | None = None, lava_refund_inbox: LavaRefundInbox | None = None, feed_reward_admission_enabled: bool = False, referral_risk_enabled: bool | None = None, referral_risk_review_enabled: bool | None = None, user_admin_enabled:bool|None=None, operations_admin_enabled:bool|None=None, manual_credit_test_enabled:bool=False, finance_admin_enabled:bool|None=None, synthetic_model_catalog:bool=False, test_model_preview_enabled:bool=False, pinterest_enabled:bool=False, pinterest_private_recipe:str|None=None, native_card_previews_enabled:bool=False, preview_reference_hosts:tuple=(), preprod_context=None, channel_share_enabled:bool=False, canonical_client=None,canonical_pilot_owner=None,canonical_payment_client=None,canonical_payment_owner=None,canonical_preview_client=None,canonical_preview_owner=None,canonical_preview_all=False) -> FastAPI:
     from .canonical_client import enabled as canonical_enabled,CanonicalClient,Config
-    from .canonical_preview import preview_configuration, mount_owner_read_preview
-    preview_requested=os.environ.get('APIX_MAX_CANONICAL_PREVIEW_ENABLED')=='1' or canonical_preview_client is not None or canonical_preview_owner is not None
+    from .canonical_preview import preview_configuration, mount_owner_read_preview, shared_feed_reply, shared_feed_command
+    preview_requested=os.environ.get('APIX_MAX_CANONICAL_PREVIEW_ENABLED')=='1' or canonical_preview_client is not None or canonical_preview_owner is not None or canonical_preview_all
     if preview_requested and (canonical_client is not None or canonical_enabled()):raise ValueError('Canonical preview must not switch independent runtime')
     from .canonical_checkout import CANONICAL_PAYMENT_LIVE_VERIFIED
     from .canonical_payment_demo import demo_requested,DemoPaymentConfig
@@ -146,7 +146,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         raise ValueError("Synthetic model catalog requires explicit local SQLite test settings/store")
     settings = settings or Settings.from_env()
     store = store or Store(settings.database_url)
-    preview_owner,preview_client=preview_configuration(store,preprod_context,canonical_preview_client,canonical_preview_owner) if preview_requested else (None,None)
+    preview_owner,preview_client=preview_configuration(store,preprod_context,canonical_preview_client,canonical_preview_owner,all_requested=canonical_preview_all) if preview_requested else (None,None)
+    shared_feed_all=preview_client is not None and preview_owner is None
     from .model_policy import NeironychOnly
     store.model_policy=None if synthetic_model_catalog else NeironychOnly()
     catalog = Catalog(store,preprod_context=preprod_context)
@@ -271,12 +272,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
             response.headers["Cache-Control"] = "no-store"
         return response
 
-    def current_user(x_max_init_data: str = Header(default="", alias="X-Max-Init-Data")) -> User:
+    def current_user(request: Request, x_max_init_data: str = Header(default="", alias="X-Max-Init-Data")) -> User:
         try:
             identity = verify_launch(x_max_init_data, settings.bot_token)
         except InvalidLaunch:
             raise HTTPException(401, "Откройте приложение через MAX") from None
-        if preprod_context and identity.max_user_id!=preprod_context.owner_max_id:raise HTTPException(403,"Доступ ограничен")
+        # General shared-feed browsing does not expand the paid preprod owner scope.
+        if preprod_context and identity.max_user_id!=preprod_context.owner_max_id and not (shared_feed_all and request.method=="GET" and request.url.path=="/api/v1/me"):
+            raise HTTPException(403,"Доступ ограничен")
         with store.transaction() as session:
             user = store.get_or_create(session, identity,referral_enabled=referrals_enabled,referral_risk_enabled=referral_risk_enabled)
             if user.is_blocked:
@@ -300,7 +303,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
 
     @app.get("/api/v1/me")
     def me(user: User = Depends(current_user)):
-        return {**profile(user),**({"canonical_feed_preview":True} if preview_owner==user.max_user_id else {}),**({"preprod_owner":True} if preprod_context else {}),**({"test_model_previews":preview_profiles,"pinterest_preview":bool(pinterest_preview and pinterest_preview["preview_only"])} if preview_profiles is not None else {}),"catalog_admin":catalog.granted(user.id),"user_admin":user_admin.granted(user.id),"operations_admin":operations.granted(user.id),"finance_admin":finance.granted(user.id),"manual_credit_admin":manual_credit.granted(user.id),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id),"referral_risk_reviewer":risk_service.granted(user.id)}
+        return {**profile(user),**({"canonical_feed_shared":True} if shared_feed_all else {"canonical_feed_preview":True} if preview_owner==user.max_user_id else {}),**({"preprod_owner":True} if preprod_context and user.max_user_id==preprod_context.owner_max_id else {}),**({"test_model_previews":preview_profiles,"pinterest_preview":bool(pinterest_preview and pinterest_preview["preview_only"])} if preview_profiles is not None else {}),"catalog_admin":catalog.granted(user.id),"user_admin":user_admin.granted(user.id),"operations_admin":operations.granted(user.id),"finance_admin":finance.granted(user.id),"manual_credit_admin":manual_credit.granted(user.id),"prompt_moderator":library.moderator(user.id),"native_library_enabled":library_enabled,"trend_manager":trends.manager(user.id),"native_trends_enabled":trends_enabled,"payment_admin":payment_admin.granted(user.id),"tbank_payment_admin":tbank_admin.granted(user.id),"native_referrals_enabled":referrals_enabled,"referral_admin":referrals.granted(user.id),"referral_cashouts_enabled":cashouts.enabled,"referral_payout_reviewer":cashouts.granted(user.id),"referral_risk_reviewer":risk_service.granted(user.id)}
 
     def user_admin_call(fn,*args):
         try:return fn(*args)
@@ -1020,8 +1023,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
                 return {"ok":True,"queued":False}
             return await run_in_threadpool(registry_update)
         command = parse_command(data,native=bot_flows_enabled)
-        if command is None or preprod_context and command.identity.max_user_id!=preprod_context.owner_max_id:
-            return {"ok": True, "queued": False}
+        if command is None:return {"ok":True,"queued":False}
+        outside_preprod=preprod_context is not None and command.identity.max_user_id!=preprod_context.owner_max_id
+        if shared_feed_all and (shared_feed_command(command) or outside_preprod and command.name in ("/start","/menu","/help")):
+            return await run_in_threadpool(shared_feed_reply,store,preview_client,settings.bot_username,command)
+        if outside_preprod:return {"ok":True,"queued":False}
         def handle_update():
             with store.transaction() as session:
                 user = store.get_or_create(session, command.identity,referral_enabled=referrals_enabled,referral_risk_enabled=referral_risk_enabled)

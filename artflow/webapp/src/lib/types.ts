@@ -59,6 +59,7 @@ export interface UserProfile {
   manual_credit_admin?:boolean;
   preprod_owner?:boolean;
   canonical_feed_preview?:boolean;
+  canonical_feed_shared?:boolean;
   finance_admin?:boolean;
   credit_debt_minor?: number;
   native_referrals_enabled?:boolean;

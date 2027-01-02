@@ -516,6 +516,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
         if (section === "library") { setLibraryTarget(null); setActiveTab(bootstrap.user.native_library_enabled ? "library" : "ideas"); return; }
         if (section === "studio") { setActiveTab("home"); return; }
         if(section==="pinterest"){setActiveTab("services");if(bootstrap.user.pinterest_preview)openPinterestService();return;}
+        if (section === "commonfeed" && bootstrap.user.canonical_feed_shared === true) { setActiveTab("feed"); return; }
         if (section === "feed" || section === "trends" || section === "settings") setActiveTab(section);
         return;
       }
@@ -643,6 +644,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
       setLilac(admitted);
       setUx2(preview);
       if (admitted) setActiveTab("home");
+      if (bootstrap.user.canonical_feed_shared === true && !launch) setActiveTab("feed");
       hydrateDraftDefaults(bootstrap, preview);
       setMode("live");
       await processStartParam(client, bootstrap);
@@ -1462,6 +1464,7 @@ function App({ onStartupSettled, winterEnabled = false }: { onStartupSettled?: (
     }
     if (ux2 && activeTab === "works") return studioWorks;
     if (showFeed) {
+      if (api && data.user.canonical_feed_shared === true) return <CanonicalRead key={data.user.id} api={api} embedded/>;
       return (
         <>
         {data.user.canonical_feed_preview === true && api && <Button className="w-full mb-3" onClick={() => setCanonicalPreviewOwner(data.user.id)}>🌐 Общая лента</Button>}

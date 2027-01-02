@@ -36,3 +36,32 @@ for(const allowed of [true,false]){
     }
   });
 }
+
+
+test("common feed is the ordinary tab for every admitted MAX user; independent navigation remains",async({page})=>{
+  const calls:string[]=[];
+  await page.route("https://st.max.ru/js/max-web-app.js",r=>r.fulfill({body:"",contentType:"application/javascript"}));
+  await page.addInitScript(raw=>{(window as any).WebApp={initData:raw,BackButton:{onClick(){},offClick(){}}};},signed);
+  await page.route("**/api/**",route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;calls.push(path);
+    if(path==="/api/v1/auth/config")return route.fulfill({json:{bot_username:"test_max_bot"}});
+    if(path==="/api/v1/theme/winter")return route.fulfill({json:{enabled:false}});
+    expect(req.headers()["x-max-init-data"]).toBe(signed);
+    if(path==="/api/v1/me")return route.fulfill({json:{id:1,max_user_id:"123",full_name:"MAX QA",credits:10,language:"ru",miniapp_ux2_available:true,is_admin:false,canonical_feed_shared:true}});
+    if(path==="/api/v1/studio/preview")return route.fulfill({json:{allowed:true,ui_version:3}});
+    if(path==="/api/v1/payment-options")return route.fulfill({json:{lava_plan_keys:[]}});
+    if(path==="/api/v1/canonical/me")return route.fulfill({json:{linked:false,legacy_max_credits_minor:1000,legacy_max_debt_minor:0}});
+    if(path==="/api/v1/canonical/feed")return route.fulfill({json:{items:[{id:"501",kind:"image",model:"nano-banana-pro",likes:1,shares:0,repeat_count:0,can_repeat:false,media:[{handle:"public.signed",type:"image"}]}],next_cursor:null}});
+    if(path.startsWith("/api/v1/canonical/"))throw Error("Unexpected preview request "+path);
+    return route.fulfill({json:[]});
+  });
+  await page.goto("/app/?startapp=section_feed");
+  await expect(page.getByRole("navigation",{name:"Основная навигация"})).toBeVisible({timeout:15000});
+  await expect(page.getByRole("heading",{name:"Общая лента",exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Показать фото"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"🌐 Общая лента"})).toHaveCount(0);
+  await expect(page.getByRole("button",{name:"← Назад в MAX"})).toHaveCount(0);
+  await page.getByRole("navigation",{name:"Основная навигация"}).getByRole("tab",{name:"Профиль"}).click();
+  await expect(page.getByRole("heading",{name:"Общая лента",exact:true})).toHaveCount(0);
+  expect(calls).toContain("/api/v1/canonical/feed");
+});

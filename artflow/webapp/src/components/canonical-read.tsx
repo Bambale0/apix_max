@@ -37,7 +37,7 @@ function PublicMedia({media,privateMedia=false,trendMedia=false}:{media:Item["me
   if(src)return media.type==="video"?<video src={src} controls playsInline preload="none" className="w-full"/>:<img src={src} alt={trendMedia?"Превью тренда":privateMedia?"Моя работа":"Работа из общей ленты"} className="w-full"/>;
   return <button className="w-full p-3 border-b" disabled={busy} onClick={()=>void load()}>{busy?"Загрузка…":failed?"Не удалось открыть. Повторить":media.type==="video"?"Смотреть видео":"Показать фото"}</button>;
 }
-export function CanonicalRead({api,onBack}:{api:MiniAppApi;onBack?:()=>void}){
+export function CanonicalRead({api,onBack,embedded=false}:{api:MiniAppApi;onBack?:()=>void;embedded?:boolean}){
   const [repeatIntent,setRepeatIntent]=useState<CanonicalPhotoIntent|null>(null);
   const [account,setAccount]=useState<Account|null>(null),[challenge,setChallenge]=useState<Challenge|null>(null);
   const [registration,setRegistration]=useState<Registration|null>(null);
@@ -99,10 +99,11 @@ export function CanonicalRead({api,onBack}:{api:MiniAppApi;onBack?:()=>void}){
   if(expired)return <main className="p-4">MAX-сессия изменилась. Откройте приложение заново из бота.</main>;
   const registrationPending=registration?.state==="pending";
   const pending=challenge?.state==="pending_tg"||challenge?.state==="pending_max";
-  return <main className="mx-auto max-w-3xl grid gap-4 p-4 pb-12">
+  const Wrapper=embedded?"div":"main";
+  return <Wrapper className="mx-auto max-w-3xl grid gap-4 p-4 pb-12">
     {onBack&&<button type="button" className="rounded-lg border p-3" onClick={onBack}>← Назад в MAX</button>}
-    <h1 className="text-2xl font-bold">APIX · общий аккаунт</h1>
-    {onBack?<p className="text-sm">Общая лента Telegram — просмотр. Оплаты, генерации и остальные функции MAX доступны после возврата.</p>:<p className="text-sm">{account?.feed_write_enabled?"Общая лента: реакции доступны для связанного тестового аккаунта.":"Режим просмотра."} {account?.payment_pilot_enabled?"Пополнение доступно в тестовом контуре.":"Покупки пока недоступны."} {account?.repeat_pilot_enabled?"Доступен повтор подходящих работ.":"Повторы закрыты."} Админка пока недоступна. {account?.photo_pilot_enabled?(account.catalog_read_enabled?"Доступность моделей проверяется в общем каталоге.":"Открыт пилот фото Nano Banana 2."):"Генерации закрыты."} Старые MAX работы и баланс не перенесены.</p>}
+    <h1 className="text-2xl font-bold">{embedded?"Общая лента":"APIX · общий аккаунт"}</h1>
+    {embedded?<p className="text-sm">Фото и видео из общей ленты APIX. Привязка Telegram доступна ниже.</p>:onBack?<p className="text-sm">Общая лента Telegram — просмотр. Оплаты, генерации и остальные функции MAX доступны после возврата.</p>:<p className="text-sm">{account?.feed_write_enabled?"Общая лента: реакции доступны для связанного тестового аккаунта.":"Режим просмотра."} {account?.payment_pilot_enabled?"Пополнение доступно в тестовом контуре.":"Покупки пока недоступны."} {account?.repeat_pilot_enabled?"Доступен повтор подходящих работ.":"Повторы закрыты."} Админка пока недоступна. {account?.photo_pilot_enabled?(account.catalog_read_enabled?"Доступность моделей проверяется в общем каталоге.":"Открыт пилот фото Nano Banana 2."):"Генерации закрыты."} Старые MAX работы и баланс не перенесены.</p>}
     <section className="rounded-xl border p-4 grid gap-2">
       <h2 className="font-semibold">Общий баланс</h2>
       {account?account.linked?<><p>{account.credits} кредитов</p><p>Реферальный баланс: {account.referral_balance_rub} ₽</p></>:<p>{account.account_mode_read_enabled?"Аккаунт APIX не подключён.":"Аккаунт Telegram не связан."}</p>:<p>Баланс пока недоступен.</p>}
@@ -155,5 +156,5 @@ export function CanonicalRead({api,onBack}:{api:MiniAppApi;onBack?:()=>void}){
     </section>
     {account?.trends_read_enabled&&<CanonicalTrends api={api} preview={p=><PublicMedia key={p.handle} media={p} trendMedia/>}/>}
     {error&&<p role="alert">{error}</p>}
-  </main>;
+  </Wrapper>;
 }
