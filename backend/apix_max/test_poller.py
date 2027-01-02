@@ -94,7 +94,7 @@ def bounded_json(client, method, url, *, limit, **kwargs):
 class TestPoller:
     __test__ = False
 
-    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False, reference_worker=None, preprod_results=False, result_flow=None, canonical_only=False):
+    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False, reference_worker=None, preprod_results=False, result_flow=None, canonical_only=False, shared_feed_client=None):
         if local_api not in (LOCAL_API, 'http://127.0.0.1:8000'):
             raise ValueError('Local webhook must use the dedicated service or loopback')
         self.settings, self.store, self.client, self.cursor = settings, store, client, cursor
@@ -108,6 +108,13 @@ class TestPoller:
         self.result_flow=None if canonical_only else result_flow
         self.result_future=None
         self.card_preview_transport = MaxResultTransport(client,settings.bot_token,upload_hosts=UPLOAD_HOSTS,enabled=True) if card_previews and not canonical_only else None
+        self.shared_feed_client=shared_feed_client if not canonical_only else None
+        self.shared_feed_transport=None
+        if self.shared_feed_client is not None and card_previews:
+            from .media import native_image_result_limit
+            from .canonical_client import PUBLIC_VIDEO_CAP
+            self.shared_feed_transport=MaxResultTransport(client,settings.bot_token,upload_hosts=UPLOAD_HOSTS,
+                enabled=True,video_result_max_bytes=PUBLIC_VIDEO_CAP,image_result_max_bytes=native_image_result_limit())
 
     def import_reference(self):
         with httpx.Client(timeout=httpx.Timeout(20,connect=5),trust_env=False,follow_redirects=False,verify=os.environ.get('SSL_CERT_FILE') or True) as client:
@@ -173,7 +180,7 @@ class TestPoller:
         persist_marker(self.cursor, next_marker)
         self.marker = next_marker
         for _ in range(40):
-            state = drain_once(self.store, self.client, token=self.settings.bot_token, enabled=True,preview_transport=self.card_preview_transport,canonical_only=self.canonical_only)
+            state = drain_once(self.store, self.client, token=self.settings.bot_token, enabled=True,preview_transport=self.card_preview_transport,canonical_only=self.canonical_only,shared_feed_client=self.shared_feed_client,shared_feed_transport=self.shared_feed_transport)
             if state == 'idle':
                 break
             if state in ('rate_limited', 'busy'):
@@ -214,13 +221,21 @@ def main():
         from .canonical_client import enabled
         canonical_only=enabled()
         preprod_results=os.environ.get('MAX_DEDICATED_PREPROD')=='1' and not canonical_only
+        shared_feed_client=None
+        if os.environ.get('APIX_MAX_CANONICAL_PREVIEW_ALL_ENABLED')=='1':
+            from .canonical_preview import preview_configuration
+            # Reuse the same configuration fences as the API, rather than
+            # accidentally opening central read from an independent poller.
+            from .preprod_runtime import configuration
+            if not preprod_results:raise ValueError('Shared feed requires dedicated MAX preproduction')
+            _,shared_feed_client=preview_configuration(store,configuration(store,os.environ),None,None)
         result_flow=None
         if preprod_results:
             from .preprod_runtime import configuration
             from .native_result_actions import dedicated_flow
             result_flow=dedicated_flow(store,settings.bot_username,configuration(store,os.environ),download_hosts())
         poller = TestPoller(settings, store, client, cursor,
-                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True,reference_worker=reference_worker,preprod_results=preprod_results,result_flow=result_flow,canonical_only=canonical_only)
+                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True,reference_worker=reference_worker,preprod_results=preprod_results,result_flow=result_flow,canonical_only=canonical_only,shared_feed_client=shared_feed_client)
         last_check = None
         while True:
             try:

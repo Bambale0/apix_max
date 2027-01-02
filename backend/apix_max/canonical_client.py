@@ -18,6 +18,7 @@ ID=re.compile(r"[A-Za-z0-9_-]{1,128}")
 DECIMAL=re.compile(r"-?(?:0|[1-9][0-9]{0,20})(?:\.[0-9]{1,12})?")
 STATES={"pending_tg","pending_max","linked","expired","cancelled"}
 MAX_RESPONSE=2*1024*1024
+PUBLIC_VIDEO_CAP=100*1024*1024
 class CanonicalError(RuntimeError):
     def __init__(self,status=503):self.status=status;super().__init__("Общий сервис временно недоступен.")
 
@@ -137,7 +138,7 @@ class CanonicalClient:
         scope=b"apix-max-trend-media-v1" if trend else b"apix-max-private-media-v1" if private else b"apix-max-public-media-v1"
         mac=hmac.new(self.config.secret,scope+b"\x00"+str(actor).encode()+b"\x00"+raw,hashlib.sha256).hexdigest()
         return encoded+"."+mac
-    def media(self,actor,handle,private=False,trend=False):
+    def _decode_media_handle(self,actor,handle,private=False,trend=False):
         try:
             if len(handle)>4096:raise ValueError()
             encoded,supplied=handle.split(".",1)
@@ -149,9 +150,35 @@ class CanonicalClient:
             if type(expiry) is not int or expiry<int(time.time()) or kind not in ("image","video"):raise ValueError()
             url=self.media_url(url,private,trend)
         except (ValueError,TypeError,UnicodeError):raise CanonicalError(404) from None
+        return url,kind
+    def public_feed_slot(self,actor,card_id,handle,kind):
+        url,actual=self._decode_media_handle(actor,handle)
+        match=re.fullmatch(r"/internal/v1/feed/([1-9][0-9]{0,18})/media/([0-5])",urlsplit(url).path)
+        if not match or match[1]!=card_id or actual!=kind:raise CanonicalError(404)
+        return int(match[2])
+    def public_feed_handle(self,actor,card_id,slot,kind):
+        if (not isinstance(card_id,str) or not re.fullmatch(r"[1-9][0-9]{0,18}",card_id) or
+            type(slot) is not int or not 0<=slot<=5 or kind not in ("image","video")):
+            raise CanonicalError(404)
+        return self.media_handle(actor,f"/internal/v1/feed/{card_id}/media/{slot}",kind)
+    def public_feed_available(self,actor,card_id,slot,kind):
+        """Check exact publication at send-time without downloading it again."""
+        handle=self.public_feed_handle(actor,card_id,slot,kind)
+        url,_=self._decode_media_handle(actor,handle)
+        headers=self._headers(actor,"GET",urlsplit(url).path,b"")
+        headers["Accept"]="image/*" if kind=="image" else "video/*"
+        headers["Range"]="bytes=0-0"
+        try:
+            with self.client.stream("GET",url,follow_redirects=False,headers=headers) as response:
+                return (response.status_code in (200,206) and response.headers.get("Content-Type","").lower().startswith(kind+"/")
+                        and (response.status_code==200 or re.fullmatch(r"bytes 0-0/[1-9][0-9]*",response.headers.get("Content-Range","")) is not None))
+        except (httpx.HTTPError,ValueError,TypeError):
+            return False
+    def media(self,actor,handle,private=False,trend=False):
+        url,kind=self._decode_media_handle(actor,handle,private,trend)
         # Revalidate live publication on every access using signed central
         # media endpoint. Neither redirects nor alternate paths are permitted.
-        cap=20*1024*1024 if kind=="image" else 100*1024*1024
+        cap=20*1024*1024 if kind=="image" else PUBLIC_VIDEO_CAP
         file=tempfile.TemporaryFile()
         try:
             headers=self._headers(actor,"GET",urlsplit(url).path,b"")

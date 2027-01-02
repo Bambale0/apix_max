@@ -6,6 +6,7 @@ import { WinterCardFrost } from "@/features/winter/winter-decor";
 import { CreationArt } from "@/components/creation-art";
 import { openTrendRunner } from "@/features/trend-runner";
 import { cardPreview } from "@/features/feed-screen";
+import {SharedHomeWorks} from "@/components/shared-feed-gallery";
 import type { MiniAppApi } from "@/lib/api";
 import { hasDraftInput } from "@/lib/draft-storage";
 import { readStudioBalance } from "@/lib/studio-balance";
@@ -231,7 +232,7 @@ export function LilacHome({ api, data, drafts, testDrafts, onPinterest, onNaviga
       {saved.map(draft => <button className="lilac-row" key={draft.kind} onClick={() => onResume(draft.kind === "image" ? "photo" : draft.kind)}>
         <span className="lilac-mini-icon"><Orbit /></span><span><strong>{draft.kind === "image" ? "Фото" : draft.kind === "video" ? "Видео" : "Движение"}</strong><small>{draft.prompt.trim() || "Материалы уже добавлены"}</small></span><ArrowRight size={18} />
       </button>)}<p className="lilac-note">Черновики сохраняются в этой вкладке браузера.</p></section>}
-    {winter ? <WinterTopWorks key={data.user.id} api={api} en={en} reducedMotion={reducedMotion} onNavigate={onNavigate} onFeedItem={onFeedItem} /> : <section><div className="lilac-section-title"><h2>Повторить готовый пример</h2><button onClick={() => onNavigate("trends")}>Все шаблоны <ArrowRight size={15} /></button></div><p className="lilac-note">Выберите пример, добавьте свои материалы и подтвердите стоимость.</p>
+    {data.user.canonical_feed_shared === true ? <SharedHomeWorks key={data.user.id} api={api} onFeed={()=>onNavigate("feed")}/> : winter ? <WinterTopWorks key={data.user.id} api={api} en={en} reducedMotion={reducedMotion} onNavigate={onNavigate} onFeedItem={onFeedItem} /> : <section><div className="lilac-section-title"><h2>Повторить готовый пример</h2><button onClick={() => onNavigate("trends")}>Все шаблоны <ArrowRight size={15} /></button></div><p className="lilac-note">Выберите пример, добавьте свои материалы и подтвердите стоимость.</p>
       {data.trends.length ? <div className="lilac-preview-rail">{data.trends.slice(0, 8).map(trend => <button key={trend.id} onClick={() => openTrendRunner(trend)}>
         <HomeThumbnail url={trend.preview_url} kind={trend.kind} reducedMotion={reducedMotion} fallback={<Sparkles size={32} />} />
         <strong>{trend.title}</strong><small>{trend.kind === "video" ? "Видео" : "Фото"}</small>
