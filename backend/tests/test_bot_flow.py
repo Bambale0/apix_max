@@ -135,11 +135,11 @@ def test_native_topup_bot_and_miniapp_share_one_invoice(tmp_path):
         assert 'buyer@example.test' not in confirmed['text'].lower()
         assert 'Подтвердите сумму' in confirmed['text']
         with store.transaction() as s:assert s.scalar(select(func.count(PaymentInvoice.id)))==0
-        confirm=callback(choose(confirmed,'Перейти к оплате'))
+        confirm=callback(choose(confirmed,'Создать счёт'))
         waiting=send(env,confirm)
         assert 'Счёт в очереди' in waiting['text'] and 'open_app' not in str(waiting)
         assert send(env,confirm) is None
-        assert 'устарела' in send(env,callback(choose(confirmed,'Перейти к оплате')))['text']
+        assert 'устарела' in send(env,callback(choose(confirmed,'Создать счёт')))['text']
         with store.transaction() as s:request_key=s.scalar(select(PaymentInvoice)).request_key
         q=c.post('/api/v1/payments/quote',headers=auth(1),json={'plan_key':'pay-test','provider':'lava'}).json()
         payload={'plan_key':q['plan_key'],'provider':q['provider'],'quote':q['quote'],'price_rub_minor':q['price_rub_minor'],'credits_minor':q['credits_minor'],'request_key':request_key,'email':'buyer@example.test'}

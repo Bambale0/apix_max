@@ -141,8 +141,10 @@ def test_separate_runtime_release_gates():
     assert TbankRuntime.from_env(env).checkout_hosts==frozenset({"pay.tbank.ru"})
     legacy={**env,"MAX_PAYMENT_TBANK_CHECKOUT_HOSTS":"securepayments.tinkoff.ru,securepay.tinkoff.ru"}
     assert TbankRuntime.from_env(legacy).checkout_hosts==frozenset({"securepayments.tinkoff.ru","securepay.tinkoff.ru"})
-    assert TbankRuntime.from_env({**legacy,"MAX_PAYMENT_TBANK_CHECKOUT_HOSTS":"securepayments.tinkoff.ru,securepay.tinkoff.ru,pay.tbank.ru"}).checkout_hosts==TBANK_CHECKOUT_HOSTS
-    for host in ("pay.tbank.ru.evil.test","other.tbank.ru","*.tbank.ru","checkout.example.test"):
+    assert TbankRuntime.from_env({**legacy,"MAX_PAYMENT_TBANK_CHECKOUT_HOSTS":"securepayments.tinkoff.ru,securepay.tinkoff.ru,pay.tbank.ru,pay.tbank-online.com"}).checkout_hosts==TBANK_CHECKOUT_HOSTS
+    direct={**env,"MAX_PAYMENT_TBANK_CHECKOUT_HOSTS":"pay.tbank-online.com"}
+    assert TbankRuntime.from_env(direct).admission_enabled and TbankRuntime.from_env(direct).checkout_hosts==frozenset({"pay.tbank-online.com"})
+    for host in ("pay.tbank.ru.evil.test","other.tbank.ru","*.tbank.ru","checkout.example.test","pay.tbank-online.com.evil.test","other.tbank-online.com","*.tbank-online.com","pay-tbank-online.com","tbank-online.com","pay.tbank-online.com:443","https://pay.tbank-online.com"):
         assert not TbankRuntime.from_env({**env,"MAX_PAYMENT_TBANK_CHECKOUT_HOSTS":host}).worker_enabled
     for gate in ("MAX_PAYMENT_TBANK_REVIEWED","MAX_PAYMENT_TBANK_FISCAL_REVIEWED","MAX_PAYMENT_TBANK_WORKER_ENABLED","MAX_PAYMENT_TBANK_CREATE_ENABLED","MAX_PAYMENT_TBANK_ADMISSION_ENABLED"):
         assert not TbankRuntime.from_env({**env,gate:"0"}).admission_enabled
@@ -214,9 +216,9 @@ def test_accepted_init_without_checkout_is_diagnosed_without_secrets(env,caplog,
 def test_retained_reviewed_init_candidate_recovers_only_exact_existing_form(env,caplog):
     store,hub,bank,uid,_,req=env
     invoice_id=hub.submit(uid,req)["id"]
-    candidate="https://pay.tbank.ru/opaque-private-checkout?secret=private-query"
+    candidate="https://pay.tbank-online.com/opaque-private-checkout?secret=private-query"
     legacy=frozenset({"securepayments.tinkoff.ru","securepay.tinkoff.ru"})
-    updated=legacy|{"pay.tbank.ru"}
+    updated=legacy|{"pay.tbank-online.com"}
     before=PaymentService(store,enabled=True,provider="tbank",merchant_ref="mock-bank",provider_context=CONTEXT,checkout_hosts=legacy)
     after=PaymentService(store,enabled=True,provider="tbank",merchant_ref="mock-bank",provider_context=CONTEXT,checkout_hosts=updated)
     calls=[];response=raw(invoice_id,status="NEW")
@@ -226,13 +228,13 @@ def test_retained_reviewed_init_candidate_recovers_only_exact_existing_form(env,
         assert request.url.path=="/v2/GetState"
         # Deliberately undocumented replacement URL in the status response:
         # only the actual authenticated original Init URL may be exposed.
-        return httpx.Response(200,json={**response,"PaymentURL":"https://pay.tbank.ru/unrelated"})
+        return httpx.Response(200,json={**response,"PaymentURL":"https://pay.tbank-online.com/unrelated"})
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         old=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts=legacy,enabled=True)
         fresh=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts=updated,enabled=True)
         assert before.create_once(old)=="unknown_payment" and before.get(uid,invoice_id)["checkout_url"] is None
         with store.transaction() as s:assert s.get(PaymentInvoice,invoice_id).checkout_url==candidate
-        assert "checkout_host=pay.tbank.ru" in caplog.text
+        assert "checkout_host=pay.tbank-online.com" in caplog.text
         assert "opaque-private-checkout" not in caplog.text and "private-query" not in caplog.text
         due(store,invoice_id);assert before.reconcile_once(old)=="unknown_payment"
         assert before.create_once(old)=="idle"
@@ -257,8 +259,8 @@ def test_discarded_old_init_url_is_never_reconstructed_from_getstate(env):
     def handler(request):
         calls.append(request.url.path)
         if request.url.path=="/v2/Init":return httpx.Response(200,json=raw(invoice_id,status="NEW"))
-        return httpx.Response(200,json={**raw(invoice_id,status="NEW"),"PaymentURL":"https://pay.tbank.ru/unverified"})
-    service=PaymentService(store,enabled=True,provider="tbank",merchant_ref="mock-bank",provider_context=CONTEXT,checkout_hosts={"pay.tbank.ru"})
+        return httpx.Response(200,json={**raw(invoice_id,status="NEW"),"PaymentURL":"https://pay.tbank-online.com/unverified"})
+    service=PaymentService(store,enabled=True,provider="tbank",merchant_ref="mock-bank",provider_context=CONTEXT,checkout_hosts={"pay.tbank-online.com"})
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         adapter=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts={"pay.tbank.ru"},enabled=True)
         assert service.create_once(adapter)=="unknown_payment"
@@ -308,3 +310,30 @@ def test_tbank_exact_zero_canceled_getstate_retires_unpaid_only(env):
     assert calls.count("/v2/Init")==1 and hub.active(uid) is None and Wallet(store).balance(uid)==0
     assert len(Wallet(store).entries(uid))==0
     assert hub.get(uid,invoice_id)["status"]=="failed" and hub.get(uid,invoice_id)["checkout_url"] is None
+
+
+@pytest.mark.parametrize("bad_url",[
+    "https://pay.tbank-online.com.evil.test/opaque",
+    "https://other.tbank-online.com/opaque",
+    "https://pay-tbank-online.com/opaque",
+    "https://pay.tbank-online.com@evil.test/opaque",
+    "https://pay.tbank-online.com:443/opaque",
+    "http://pay.tbank-online.com/opaque",
+    "https://pay.tbank-online.com./opaque",
+])
+def test_actual_origin_lookalikes_never_exposed_or_retained(env,bad_url):
+    store,hub,bank,uid,_,req=env
+    invoice_id=hub.submit(uid,req)["id"]
+    calls=[]
+    def handler(request):
+        calls.append(request.url.path)
+        return httpx.Response(200,json={**raw(invoice_id,status="NEW"),"PaymentURL":bad_url})
+    safe=frozenset({"pay.tbank-online.com"})
+    service=PaymentService(store,enabled=True,provider="tbank",merchant_ref="mock-bank",provider_context=CONTEXT,checkout_hosts=safe)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        adapter=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts=safe,enabled=True)
+        assert service.create_once(adapter)=="unknown_payment"
+        assert service.active(uid)["checkout_url"] is None
+        assert service.create_once(adapter)=="idle"
+    with store.transaction() as s:assert s.get(PaymentInvoice,invoice_id).checkout_url is None
+    assert calls==["/v2/Init"] and Wallet(store).balance(uid)==0

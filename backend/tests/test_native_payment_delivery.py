@@ -23,8 +23,8 @@ from test_payments import Adapter, proof, due
 from test_tbank import CONTEXT, HOSTS, TERMINAL, PASSWORD, raw
 
 CHECKOUT = "https://checkout.example.test/pay"
-TBANK_CHECKOUT = "https://pay.tbank.ru/synthetic-checkout"
-TBANK_HOSTS = frozenset({"pay.tbank.ru"})
+TBANK_CHECKOUT = "https://pay.tbank-online.com/synthetic-checkout"
+TBANK_HOSTS = frozenset({"pay.tbank-online.com"})
 
 
 @pytest.fixture
@@ -67,10 +67,12 @@ def start_payment(env, provider):
         assert "корректный" in send(native, message("a"*65 + "@example.test"))["text"]
     confirmed = send(native, message("buyer@example.test"))
     assert "buyer@example.test" not in str(confirmed) and "open_app" not in str(confirmed)
+    assert all(b["text"]!="Оплатить" for b in flatten(confirmed))
+    assert next(b for b in flatten(confirmed) if b["text"]=="Создать счёт")["type"]=="callback"
     assert Wallet(store).balance(uid) == 0
     with store.transaction() as s:
         assert s.scalar(select(func.count(PaymentInvoice.id))) == 0
-    pay = choose(confirmed, "Перейти к оплате")
+    pay = choose(confirmed, "Создать счёт")
     assert send(native, callback(pay, uid=2))
     event = callback(pay)
     pending = send(native, event)
@@ -274,7 +276,7 @@ def test_tbank_only_worker_scrubs_abandoned_receipt_email(native_env):
     with store.transaction() as s:
         state = s.get(BotFlowState, uid).data
         assert state["pay_step"] == "email" and "email" not in state
-    assert "устарела" in send(native, callback(choose(confirmed, "Перейти к оплате")))["text"]
+    assert "устарела" in send(native, callback(choose(confirmed, "Создать счёт")))["text"]
     with store.transaction() as s:
         assert s.scalar(select(func.count(PaymentInvoice.id))) == 0
 
