@@ -12,6 +12,7 @@ from .app import Settings
 from .db import BotReply, BotDispatchGate, Store, User
 from .card_preview import prepare, revalidate, unavailable
 from .native_payment_delivery import MARKER, current_message
+from . import shared_feed_card
 
 MAX_API = "https://platform-api2.max.ru"
 REPLY_TTL = timedelta(minutes=5)
@@ -20,7 +21,7 @@ class ExpiredReply(RuntimeError):pass
 class CancelledReply(RuntimeError):pass
 
 
-def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool = False, preview_transport=None, tbank_runtime=None, canonical_only=False) -> str:
+def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool = False, preview_transport=None, tbank_runtime=None, canonical_only=False, shared_feed_client=None, shared_feed_transport=None) -> str:
     if not enabled:
         return "disabled"
     with store.transaction() as session:
@@ -65,8 +66,19 @@ def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool 
     # Payment metadata is internal; do not send it to MAX or any media path.
     source_payload=payload
     payload={key:value for key,value in payload.items() if key != MARKER}
-    fallback,claim=prepare(store,uid,payload,preview_transport,expires=expires)
-    media=claim[2] if claim else ()
+    shared_marker=payload.pop(shared_feed_card.MARKER,None)
+    if shared_marker is not None:
+        fallback,media=shared_feed_card.prepare(shared_feed_client,uid,payload,shared_marker,shared_feed_transport,expires=expires)
+        claim=None
+    else:
+        fallback,claim=prepare(store,uid,payload,preview_transport,expires=expires)
+        media=claim[2] if claim else ()
+    def still_visible():
+        if shared_marker is not None:
+            return shared_feed_card.revalidate(shared_feed_client,uid,shared_marker,expires=expires)
+        return revalidate(store,uid,claim,expires=expires)
+    def withdrawn():
+        return shared_feed_card.removed(fallback) if shared_marker is not None else unavailable()
     def post(out):
         if datetime.now(timezone.utc)>expires:raise ExpiredReply()
         with store.transaction() as s:
@@ -85,11 +97,11 @@ def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool 
             # Newly uploaded media needs processing time on MAX. The paused
             # attempt stays within the claimed reply TTL and is checked again.
             if media:time.sleep(2)
-            if not revalidate(store,uid,claim,expires=expires):
-                fallback=unavailable();media=()
+            if not still_visible():
+                fallback=withdrawn();media=()
             delivered={**fallback,"attachments":[*media,*fallback.get("attachments",[])]} if media else fallback
             if media:
-                delivered["text"]=delivered["text"].replace("Превью работы откроется в приложении.","Работу также можно открыть в приложении.")
+                delivered["text"]=delivered["text"].replace("Превью работы откроется в приложении.","Работу также можно открыть в приложении.").replace("Если медиа недоступно в чате, открой ленту в приложении.","")
             response=post(delivered)
             # Only documented explicit non-delivery allows retry/fallback.
             # A timeout, 5xx or malformed acknowledgement is never retried.
@@ -103,12 +115,12 @@ def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool 
                 return None
             if media and known_media_error(response)=="not_ready" and datetime.now(timezone.utc)+timedelta(seconds=3)<=expires:
                 time.sleep(3)
-                if revalidate(store,uid,claim,expires=expires):
+                if still_visible():
                     response=post(delivered) # exact same tokens; never upload again
                 else:
-                    response=post(unavailable());media=()
+                    response=post(withdrawn());media=()
             if media and known_media_error(response) and datetime.now(timezone.utc)<=expires:
-                if not revalidate(store,uid,claim,expires=expires):fallback=unavailable()
+                if not still_visible():fallback=withdrawn()
                 response=post(fallback)
             if response.is_success:
                 data=response.json()
