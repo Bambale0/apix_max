@@ -11,7 +11,7 @@ from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from .db import CreditPlan, PaymentBinding, PaymentInvoice, TbankCallbackNotice, User
 from .wallet import Wallet, validate_key, validate_amount
-from .payment_runtime import checkout_url
+from .payment_runtime import checkout_url,TBANK_CHECKOUT_HOSTS
 from . import tbank_contract as tb
 from .referrals import ReferralService
 
@@ -221,20 +221,34 @@ class PaymentService:
             if not row:return "idle"
             if self.provider==tb.TBANK and (not tb.context_valid(row.provider_context) or row.provider_context["terminal_hash"]!=self.provider_context["terminal_hash"]):return "binding_mismatch"
             account=s.get(User,row.user_id)
-            status="expired" if utc(row.expires_at)<=stamp else "cancelled" if not account or account.is_blocked else "creating"
+            expired=utc(row.expires_at)<=stamp or (self.provider==tb.TBANK and tb.redirect_deadline(row.expires_at)<stamp+timedelta(minutes=1))
+            status="expired" if expired else "cancelled" if not account or account.is_blocked else "creating"
             changed=s.scalar(update(PaymentInvoice).where(PaymentInvoice.id==row.id,PaymentInvoice.status=="pending_create")
                 .values(status=status,active=status=="creating",email=row.email if status=="creating" else None,next_at=stamp+timedelta(minutes=1)).returning(PaymentInvoice.id))
             if not changed:return "busy"
             if status!="creating":return status
         # Commit before the non-idempotent upstream operation; never repeat POST.
-        external_id,url=adapter.create(row)
+        try:
+            external_id,url=adapter.create(row)
+        except tb.InitDeadlineExpired:
+            if self.provider!=tb.TBANK:raise
+            # Adapter proves this exception occurs before its only HTTP POST;
+            # never retire an ambiguous network outcome on local expiry.
+            with self.store.transaction() as s:
+                changed=s.scalar(update(PaymentInvoice).where(PaymentInvoice.id==row.id,PaymentInvoice.status=="creating",
+                    PaymentInvoice.external_id.is_(None)).values(status="expired",active=False,email=None,checkout_url=None).returning(PaymentInvoice.id))
+            return "expired" if changed else "busy"
         external_id=tb.payment_id(external_id) if self.provider==tb.TBANK else uuid_string(external_id)
         checkout_url_value=checkout_url(url,self.checkout_hosts) if external_id else None
+        # Never expose an unapproved origin. Retain the original signed-Init
+        # URL only if it is an exact reviewed bank origin, so a later explicit
+        # configuration review can recover the same payment without another Init.
+        retained_url=checkout_url_value or (checkout_url(url,TBANK_CHECKOUT_HOSTS) if external_id and self.provider==tb.TBANK else None)
         try:
             with self.store.transaction() as s:
                 s.execute(update(PaymentInvoice).where(PaymentInvoice.id==row.id,PaymentInvoice.status=="creating")
                     .values(status="awaiting_payment" if external_id and checkout_url_value else "unknown_payment" if external_id else "unknown_create",
-                            external_id=external_id,checkout_url=checkout_url_value,email=None if external_id else row.email,next_at=now()+POLL))
+                            external_id=external_id,checkout_url=retained_url,email=None if external_id else row.email,next_at=now()+POLL))
         except IntegrityError:
             # An upstream ID already belongs to another order. No reassignment.
             with self.store.transaction() as s:
@@ -307,11 +321,20 @@ class PaymentService:
                     current.status="unknown_payment";current.checkout_url=None;current.refund_review="lava_prepaid_review"
                     return current.status
             if not proof or not self._identity(current,proof,current.external_id):
-                current.status="unknown_payment";current.checkout_url=None
+                current.status="unknown_payment"
+                if self.provider!=tb.TBANK:current.checkout_url=None
                 return current.status
             status=tb.status(proof) if self.provider==tb.TBANK else proof.get("status")
             exact=tb.amount_matches(current,proof) if self.provider==tb.TBANK else exact_amount(current,proof)
-            valid_nonpaid=exact or (self.provider==PROVIDER and proof.get("receipt") is None)
+            # T-Bank reports Amount=0 after an authenticated cancellation of
+            # an unused one-stage order. Exact terminal/order/payment identity
+            # was checked above; accept only this terminal zero cancellation,
+            # never a zero/mismatched amount for payment or another status.
+            zero_cancel=(self.provider==tb.TBANK and proof.get("Status")=="CANCELED"
+                and type(proof.get("Amount")) is int and proof["Amount"]==0
+                and current.paid_at is None and current.refunded_minor==0
+                and current.status in ("creating","unknown_create","unknown_payment","awaiting_payment"))
+            valid_nonpaid=exact or zero_cancel or (self.provider==PROVIDER and proof.get("receipt") is None)
             if status=="COMPLETED" and exact:
                 self.referrals.lock_in(s,current)
                 self.wallet.credit_in(s,current.user_id,"payment:"+current.id,current.credits_minor)
@@ -321,9 +344,18 @@ class PaymentService:
             elif status=="FAILED" and valid_nonpaid:
                 current.status="failed";current.active=False;current.checkout_url=None;current.email=None
             elif status in ("NEW","IN_PROGRESS") and valid_nonpaid:
-                current.status="awaiting_payment" if current.checkout_url else "unknown_payment"
+                if self.provider==tb.TBANK:
+                    # GetState is status/identity evidence, not a PaymentURL
+                    # recovery endpoint. Re-expose only the actual retained
+                    # Init link, on an exact unpaid form state and current
+                    # merchant allowlist. AUTHORIZED/processing are not pay links.
+                    usable=(proof.get("Status") in ("NEW","FORM_SHOWED") and utc(current.expires_at)>now()
+                        and checkout_url(current.checkout_url,self.checkout_hosts))
+                    current.status="awaiting_payment" if usable else "unknown_payment"
+                else:current.status="awaiting_payment" if current.checkout_url else "unknown_payment"
             else:
-                current.status="unknown_payment";current.checkout_url=None
+                current.status="unknown_payment"
+                if self.provider!=tb.TBANK:current.checkout_url=None
             return current.status
 
 

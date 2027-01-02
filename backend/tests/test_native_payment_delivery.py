@@ -23,6 +23,8 @@ from test_payments import Adapter, proof, due
 from test_tbank import CONTEXT, HOSTS, TERMINAL, PASSWORD, raw
 
 CHECKOUT = "https://checkout.example.test/pay"
+TBANK_CHECKOUT = "https://pay.tbank.ru/synthetic-checkout"
+TBANK_HOSTS = frozenset({"pay.tbank.ru"})
 
 
 @pytest.fixture
@@ -40,7 +42,7 @@ def native_env(tmp_path, monkeypatch):
         for provider, merchant in (("lava", "synthetic"), ("tbank", "mock-bank")):
             s.add(PaymentBinding(plan_key="native", provider=provider, merchant_ref=merchant, offer_id=str(uuid4()),
                 product_name="Synthetic service", offer_name="Synthetic offer", enabled=True))
-    tconf = TbankRuntime("mock-bank", HOSTS, CONTEXT, True, True, True, False)
+    tconf = TbankRuntime("mock-bank", TBANK_HOSTS, CONTEXT, True, True, True, False)
     lconf = PaymentRuntime("synthetic", HOSTS, True, True, True, False)
     with TestClient(create_app(Settings(url, TOKEN, "test_max_bot", SECRET), store,
         bot_flows_enabled=True, payments_enabled=True, payment_merchant_ref="synthetic",
@@ -87,13 +89,14 @@ def start_payment(env, provider):
     return invoice_id
 
 
-def drain_all(store, calls, *, fail_link=False):
+def drain_all(store, calls, *, fail_link=False, tbank_runtime=None):
+    runtime=tbank_runtime or TbankRuntime("mock-bank",TBANK_HOSTS,CONTEXT,True,True,True,False)
     def max_transport(req):
         value = json.loads(req.content)
         body = value["message"] if req.url.path == "/answers" else value
         assert MARKER not in body
         for button in flatten(body):
-            if button.get("type") == "link" and button.get("url") == CHECKOUT:
+            if button.get("type") == "link" and button.get("url") in (CHECKOUT,TBANK_CHECKOUT):
                 assert req.url.path == "/messages" and req.url.params["user_id"] == "1"
                 calls.append((req.url.path, body))
                 if fail_link:
@@ -109,7 +112,7 @@ def drain_all(store, calls, *, fail_link=False):
             with store.transaction() as s:
                 for gate in s.scalars(select(BotDispatchGate)):
                     gate.not_before = now() - timedelta(seconds=1)
-            state = drain_once(store, out, token="synthetic", enabled=True)
+            state = drain_once(store, out, token="synthetic", enabled=True,tbank_runtime=runtime)
             if state == "idle":
                 return
             assert state in ("sent", "unknown", "cancelled", "expired")
@@ -140,12 +143,12 @@ def test_direct_native_checkout_and_callback_or_receipt_settle_once(native_env, 
             if req.url.path == "/v2/Init":
                 data = json.loads(req.content)
                 assert data["OrderId"] == invoice_id.replace("-", "") and data["Receipt"]["Email"] == "buyer@example.test"
-                return httpx.Response(200, json={**raw(invoice_id, status="NEW"), "PaymentURL": CHECKOUT})
+                return httpx.Response(200, json={**raw(invoice_id, status="NEW"), "PaymentURL": TBANK_CHECKOUT})
             assert req.url.path == "/v2/GetState"
             return httpx.Response(200, json=raw(invoice_id))
         with httpx.Client(transport=httpx.MockTransport(handler)) as client:
             adapter = TbankAdapter(client, terminal_key=TERMINAL, password=PASSWORD, merchant_ref="mock-bank",
-                context=CONTEXT, checkout_hosts=HOSTS, enabled=True)
+                context=CONTEXT, checkout_hosts=TBANK_HOSTS, enabled=True)
             assert bank_tick(store, tconf, adapter)["notices"] == 1
             drain_all(store, sent)
             assert bank_tick(store, tconf, adapter)["notices"] == 0
@@ -159,7 +162,7 @@ def test_direct_native_checkout_and_callback_or_receipt_settle_once(native_env, 
         assert bank_calls == ["/v2/Init", "/v2/GetState"]
     drain_all(store, sent)
     assert len(sent) == 2
-    assert flatten(sent[0][1]) == [{"type": "link", "text": "Оплатить", "url": CHECKOUT}]
+    assert flatten(sent[0][1]) == [{"type": "link", "text": "Оплатить", "url": TBANK_CHECKOUT if provider=="tbank" else CHECKOUT}]
     assert "Оплата подтверждена" in sent[1][1]["text"]
     assert all(x[0] == "/messages" and "open_app" not in str(x) and "Проверить оплату" not in str(x) for x in sent)
     assert Wallet(store).balance(uid) == 1500 and len(Wallet(store).entries(uid)) == 1
@@ -195,7 +198,7 @@ def test_unknown_bank_payment_never_reissues_or_exposes_link(native_env):
         drain_all(store, sent)
         assert bank_tick(store, tconf, adapter)["notices"] == 0
     assert calls == ["/v2/Init", "/v2/GetState"] and Wallet(store).balance(uid) == 0
-    assert all("open_app" not in str(v) and CHECKOUT not in str(v) for _,v in sent)
+    assert all("open_app" not in str(v) and CHECKOUT not in str(v) and TBANK_CHECKOUT not in str(v) for _,v in sent)
     assert "Оплата не прошла" in sent[-1][1]["text"]
 
 
@@ -274,3 +277,22 @@ def test_tbank_only_worker_scrubs_abandoned_receipt_email(native_env):
     assert "устарела" in send(native, callback(choose(confirmed, "Перейти к оплате")))["text"]
     with store.transaction() as s:
         assert s.scalar(select(func.count(PaymentInvoice.id))) == 0
+
+
+def test_tbank_current_runtime_subset_rechecked_before_native_delivery(native_env):
+    store,uid,_,_,tconf,_=native_env
+    invoice_id=start_payment(native_env,"tbank")
+    sent=[]
+    drain_all(store,sent);sent.clear()
+    def handler(req):
+        assert req.url.path=="/v2/Init"
+        return httpx.Response(200,json={**raw(invoice_id,status="NEW"),"PaymentURL":TBANK_CHECKOUT})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        adapter=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",
+            context=CONTEXT,checkout_hosts=TBANK_HOSTS,enabled=True)
+        assert bank_tick(store,tconf,adapter)["notices"]==1
+    # The origin was reviewed at materialization, but a merchant can narrow
+    # the explicit runtime subset before the network send. Fail closed.
+    legacy=TbankRuntime("mock-bank",frozenset({"securepayments.tinkoff.ru"}),CONTEXT,True,True,True,False)
+    drain_all(store,sent,tbank_runtime=legacy)
+    assert sent==[] and Wallet(store).balance(uid)==0

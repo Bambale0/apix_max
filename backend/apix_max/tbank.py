@@ -2,10 +2,11 @@
 import hashlib
 import json
 import logging
+from datetime import datetime,timedelta,timezone
 import httpx
 from urllib.parse import urlsplit
-from .payment_runtime import checkout_url
-from .tbank_contract import context_valid,terminal_hash,payment_id,order_id,identity,amount_matches,OrderNotFound
+from .payment_runtime import checkout_url,TBANK_CHECKOUT_HOSTS
+from .tbank_contract import context_valid,terminal_hash,payment_id,order_id,identity,amount_matches,OrderNotFound,redirect_deadline,InitDeadlineExpired
 
 BASE="https://securepay.tinkoff.ru"
 LOG=logging.getLogger(__name__)
@@ -51,11 +52,13 @@ class TbankAdapter:
 
     def create(self,row):
         if not self._route(row) or not row.email or len(row.email)>64:return None,None
+        deadline=redirect_deadline(row.expires_at)
+        if deadline<datetime.now(timezone.utc)+timedelta(minutes=1):raise InitDeadlineExpired()
         context=row.provider_context
         item={"Name":row.product_name,"Price":row.price_rub_minor,"Quantity":1,"Amount":row.price_rub_minor,
             "Tax":context["tax"],"PaymentMethod":context["payment_method"],"PaymentObject":context["payment_object"]}
         body={"Amount":row.price_rub_minor,"OrderId":order_id(row),"PayType":"O","Language":"ru",
-            "Description":row.product_name,"Receipt":{"Email":row.email,
+            "Description":row.product_name,"RedirectDueDate":deadline.isoformat(timespec="seconds"),"Receipt":{"Email":row.email,
             "Taxation":context["taxation"],"Items":[item],"Payments":{"Electronic":row.price_rub_minor}}}
         if self.notification_url:body["NotificationURL"]=self.notification_url
         result=self._request("/v2/Init",body)
@@ -65,13 +68,21 @@ class TbankAdapter:
         raw_checkout=result.get("PaymentURL")
         link=checkout_url(raw_checkout,self.hosts) if result.get("Status")=="NEW" else None
         if not link:
-            # No provider response/body, URL, order, user or payment identifier
-            # in logs. A missing checkout never permits another Init.
+            # Only a bank hostname (no path/query/credentials) or a short hash
+            # of an unrelated origin. Never emit response bodies or payment IDs.
+            valid_url=checkout_url(raw_checkout)
             reason=("status_not_new" if result.get("Status")!="NEW" else
                 "missing" if not raw_checkout else
-                "host_not_allowlisted" if checkout_url(raw_checkout) else "invalid_url")
-            LOG.warning("MAX acquiring Init accepted without checkout: %s",reason)
-        return external,link
+                "host_not_allowlisted" if valid_url else "invalid_url")
+            hostname=urlsplit(valid_url).hostname if valid_url else None
+            if hostname and not (hostname in TBANK_CHECKOUT_HOSTS or hostname.endswith((".tbank.ru",".tinkoff.ru"))):
+                hostname="unreviewed-"+hashlib.sha256(hostname.encode()).hexdigest()[:12]
+            LOG.warning("MAX acquiring Init accepted without checkout: %s checkout_host=%s",reason,hostname or "none")
+        # A known bank form URL may be retained as a *private candidate* if
+        # this merchant's explicit runtime subset excludes it. The service
+        # publishes only an allowlisted, exact-state verified checkout.
+        candidate=checkout_url(raw_checkout,TBANK_CHECKOUT_HOSTS) if result.get("Status")=="NEW" else None
+        return external,link or candidate
 
     def read(self,external_id):
         if not payment_id(external_id):return None

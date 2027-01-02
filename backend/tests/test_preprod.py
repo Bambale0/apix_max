@@ -136,7 +136,7 @@ def test_preprod_bank_requires_explicit_opt_in_and_verified_owner(env, monkeypat
         "MAX_BOT_USERNAME": "test_max_bot", "MAX_WEBHOOK_SECRET": SECRET,
         "MAX_DEDICATED_TEST_RUNTIME": "1", "MAX_DEDICATED_PREPROD": "1",
         "MAX_PAYMENT_TBANK_MERCHANT_REF": "synthetic-bank",
-        "MAX_PAYMENT_TBANK_CHECKOUT_HOSTS": "checkout.example.test",
+        "MAX_PAYMENT_TBANK_CHECKOUT_HOSTS": "pay.tbank.ru",
         "MAX_PAYMENT_TBANK_TERMINAL_HASH": terminal_hash("synthetic"),
         "MAX_PAYMENT_TBANK_TAXATION": "usn_income", "MAX_PAYMENT_TBANK_TAX": "none",
         "MAX_PAYMENT_TBANK_PAYMENT_OBJECT": "service", "MAX_PAYMENT_TBANK_PAYMENT_METHOD": "full_payment",
