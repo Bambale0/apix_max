@@ -50,6 +50,10 @@ def run_lava():
         finally:store.engine.dispose()
 
 def main():
+    from .canonical_client import enabled
+    if enabled():
+        print('Legacy worker disabled in canonical-read mode',flush=True)
+        return
     run_tbank()
     run_lava()
 

@@ -144,7 +144,7 @@ class MaxMediaTransport:
         if not data or (length is not None and len(data)!=int(length)):raise ValueError('Incomplete media')
         return bytes(data)
     @contextmanager
-    def fetch_streamed(self,source):
+    def fetch_streamed(self,source,*,strict_av=None):
         if not self.enabled or not self.download_hosts:raise ValueError('MAX media transport disabled')
         source=self.normalized_source(source)
         kind=source['kind'];url=source.get('url');fallback=False;pinned_host=None
@@ -169,15 +169,23 @@ class MaxMediaTransport:
                 if not fmt or mime not in (fmt[0],'application/octet-stream'):raise ValueError('Image bytes not confirmed')
                 mime=fmt[0]
             elif kind in ('video','audio'):
-                if mime=='application/octet-stream':mime=source.get('mime') or ('video/mp4' if fallback else '')
-                duration=duration_us_path(path,kind)
-                if not mime.startswith(kind+'/') or mime not in MIME_EXT or duration is None:raise ValueError('Media kind not confirmed')
+                if strict_av is not None:
+                    declared=mime or "application/octet-stream"
+                    info=strict_av(path,kind,declared)
+                    mime=info.mime;duration=info.duration_ms*1000
+                else:
+                    if mime=='application/octet-stream':mime=source.get('mime') or ('video/mp4' if fallback else '')
+                    duration=duration_us_path(path,kind)
+                if not mime.startswith(kind+'/') or (mime not in MIME_EXT and not (strict_av and mime=='audio/webm')) or duration is None:raise ValueError('Media kind not confirmed')
                 if fallback:
                     with path.open('rb') as f:header=f.read(12)
                     if mime!='video/mp4' or len(header)<12 or header[4:8]!=b'ftyp' or header[8:12]==b'qt  ':raise ValueError('MAX MP4 variant not confirmed')
             else:raise ValueError('Unknown media kind')
-            if source.get('mime') and source['mime']!=mime:raise ValueError('Source file type mismatch')
-            filename=source.get('filename') or f'{kind}.{MIME_EXT[mime]}'
+            if source.get('mime') and source['mime']!=mime:
+                if strict_av is None:raise ValueError('Source file type mismatch')
+                from .canonical_av_media_client import ALIASES
+                if ALIASES.get(source['mime'],source['mime'])!=mime:raise ValueError('Source file type mismatch')
+            filename=source.get('filename') or f'{kind}.{MIME_EXT.get(mime,"webm")}'
             yield StreamedOutput(path,filename,mime,size,digest,duration)
 
     def fetch(self,source):

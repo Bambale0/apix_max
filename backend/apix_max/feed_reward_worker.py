@@ -8,6 +8,10 @@ from .feed_rewards import FeedRewardService
 LIVE_FEED_REWARD_SETTLEMENT_VERIFIED=False
 
 def main():
+    from .canonical_client import enabled
+    if enabled():
+        print('Legacy worker disabled in canonical-read mode',flush=True)
+        return
     if not LIVE_FEED_REWARD_SETTLEMENT_VERIFIED or os.environ.get("MAX_FEED_REWARD_REVIEWED")!="1" or os.environ.get("MAX_FEED_REWARD_WORKER_ENABLED")!="1":
         print("MAX feed reward settlement disabled")
         return

@@ -1,4 +1,4 @@
-export type AppMode = "booting" | "live" | "locked" | "error";
+export type AppMode = "booting" | "live" | "locked" | "error" | "canonical";
 
 export type AppTab =
   | "home"

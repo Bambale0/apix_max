@@ -19,7 +19,7 @@ class Command:
     raw_text: str | None = None
 
 
-def parse_command(data: dict, *, native=False) -> Command | None:
+def parse_command(data: dict, *, native=False,canonical=False) -> Command | None:
     try:
         kind = data.get("update_type")
         callback_id=None;value="";attachments=();start_param=None;raw_text=None
@@ -52,7 +52,7 @@ def parse_command(data: dict, *, native=False) -> Command | None:
             command = command_text.strip().split(maxsplit=1)[0].lower() if command_text.strip() else ""
             if command not in {"/start", "/menu", "/help", "/balance"}:
                 if not native:return None
-                if command.startswith("/") and command not in {"/photo","/video","/assistant","/analysis","/models","/works","/status","/cancel","/resume","/quote","/prompt","/topup","/referrals","/withdraw","/exchange","/feed","/trends","/library","/prompts","/pinterest","/settings","/admin","/adminprice"}:return None
+                if command.startswith("/") and command not in {"/photo","/video","/assistant","/analysis","/models","/works","/status","/cancel","/resume","/quote","/prompt","/topup","/referrals","/withdraw","/exchange","/feed","/trends","/library","/prompts","/pinterest","/settings","/admin","/adminprice"} and not (canonical and command=="/linkmax"):return None
                 if not command.startswith("/"):command="text"
             if native and command=="/prompts":command="/library"
             raw_text=command_text if command=="text" else None
