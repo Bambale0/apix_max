@@ -4,6 +4,10 @@ import ipaddress
 import re
 from urllib.parse import urlsplit
 
+# Exact bank-hosted form origins; API traffic still uses securepay.tinkoff.ru.
+# Runtime env chooses an explicit subset, never a wildcard or implicit expansion.
+TBANK_CHECKOUT_HOSTS=frozenset({"pay.tbank.ru","securepayments.tinkoff.ru","securepay.tinkoff.ru"})
+
 
 def reviewed_host(value):
     if not isinstance(value,str) or len(value)>253 or value!=value.lower() or not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?",value) or "." not in value:
@@ -66,7 +70,7 @@ class TbankRuntime:
         context={"terminal_hash":env.get("MAX_PAYMENT_TBANK_TERMINAL_HASH",""),"taxation":env.get("MAX_PAYMENT_TBANK_TAXATION",""),
             "tax":env.get("MAX_PAYMENT_TBANK_TAX",""),"payment_object":env.get("MAX_PAYMENT_TBANK_PAYMENT_OBJECT",""),
             "payment_method":env.get("MAX_PAYMENT_TBANK_PAYMENT_METHOD",""),"ffd":env.get("MAX_PAYMENT_TBANK_FFD","")}
-        reviewed=valid and bool(hosts) and all(reviewed_host(h) for h in hosts) and context_valid(context) and env.get("MAX_PAYMENT_TBANK_REVIEWED")=="1" and env.get("MAX_PAYMENT_TBANK_FISCAL_REVIEWED")=="1"
+        reviewed=valid and bool(hosts) and hosts<=TBANK_CHECKOUT_HOSTS and context_valid(context) and env.get("MAX_PAYMENT_TBANK_REVIEWED")=="1" and env.get("MAX_PAYMENT_TBANK_FISCAL_REVIEWED")=="1"
         worker=bool(reviewed and env.get("MAX_PAYMENT_TBANK_WORKER_ENABLED")=="1")
         create=bool(worker and env.get("MAX_PAYMENT_TBANK_CREATE_ENABLED")=="1")
         admission=bool(create and env.get("MAX_PAYMENT_TBANK_ADMISSION_ENABLED")=="1")

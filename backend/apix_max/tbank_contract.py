@@ -1,10 +1,21 @@
 """Conservative one-stage RUB acquiring contract; no merchant secrets in snapshots."""
 from dataclasses import dataclass
+from datetime import datetime,timezone
 from hashlib import sha256
 import re
 from uuid import UUID
 
 TBANK="tbank"
+
+class InitDeadlineExpired(RuntimeError):
+    """Definite local pre-Init expiry: adapter has not performed any HTTP."""
+
+
+def redirect_deadline(value):
+    if not isinstance(value,datetime):raise InitDeadlineExpired()
+    stamp=value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc).replace(microsecond=0)
+
 
 @dataclass(frozen=True)
 class OrderNotFound:

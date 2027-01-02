@@ -5,9 +5,10 @@ the ordinary MAX reply worker still owns the one-shot external send claim.
 Neither a crash nor an uncertain MAX send can create another bank invoice.
 """
 import hashlib
+import os
 from sqlalchemy import and_, or_, select, update
 from .db import BotReply, PaymentInvoice, User
-from .payment_runtime import checkout_url
+from .payment_runtime import checkout_url,TbankRuntime
 from .payments import now, utc, uuid_string
 
 MARKER = "_native_payment_notice"
@@ -97,6 +98,10 @@ def publish_ready(store, service, *, limit=100):
                     payload = checkout_payload(view)
                 elif kind == "final" and not view["active"] and view["status"] in FINAL:
                     payload = final_payload(view)
+            if kind=="checkout" and payload is None and not user.is_blocked and row.active and utc(row.expires_at)>stamp:
+                # Review/config can change while the original signed Init
+                # candidate remains private. Wait for a verified current link.
+                continue
             result = s.scalar(update(BotReply).where(BotReply.id == reply.id, BotReply.status == WAIT)
                 .values(status="pending" if payload else "ignored",
                     payload=payload if payload else {}, created_at=stamp).returning(BotReply.id))
@@ -105,7 +110,7 @@ def publish_ready(store, service, *, limit=100):
         return released
 
 
-def current_message(session, uid, payload):
+def current_message(session, uid, payload, *, tbank_runtime=None):
     """Strip internal metadata and reject stale/foreign queued payment links.
 
     The URL was allowlisted by the provider service at materialization;
@@ -122,7 +127,10 @@ def current_message(session, uid, payload):
     if not row:
         return None
     if marker.get("kind") == "checkout":
-        url = checkout_url(row.checkout_url)
+        if row.provider=="tbank":
+            config=tbank_runtime if tbank_runtime is not None else TbankRuntime.from_env(os.environ)
+            url=checkout_url(row.checkout_url,config.checkout_hosts) if row.merchant_ref==config.merchant_ref else None
+        else:url=checkout_url(row.checkout_url)
         if not (row.active and row.status == "awaiting_payment" and row.external_id and utc(row.expires_at) > now() and url):
             if marker.get("direct") is not True:
                 return None

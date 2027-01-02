@@ -6,8 +6,8 @@ from sqlalchemy import select
 from fastapi.testclient import TestClient
 from apix_max.app import Settings,create_app
 from apix_max.db import Store,PaymentBinding,PaymentInvoice,User
-from apix_max.payments import PaymentService,PaymentHub,PaymentQuote,PaymentSubmit,PaymentConflict,PaymentDisabled
-from apix_max.payment_runtime import TbankRuntime
+from apix_max.payments import PaymentService,PaymentHub,PaymentQuote,PaymentSubmit,PaymentConflict,PaymentDisabled,now
+from apix_max.payment_runtime import TbankRuntime,TBANK_CHECKOUT_HOSTS
 from apix_max.tbank import TbankAdapter,make_token
 from apix_max.tbank_contract import terminal_hash,order_id
 from apix_max.wallet import Wallet
@@ -57,6 +57,9 @@ def test_signature_and_exact_one_stage_settlement(env):
         assert body["Token"]==make_token(body,PASSWORD)
         assert body["TerminalKey"]==TERMINAL
         if request.url.path=="/v2/Init":
+            from apix_max.tbank_contract import redirect_deadline
+            with store.transaction() as s:expected=redirect_deadline(s.get(PaymentInvoice,invoice["id"]).expires_at).isoformat(timespec="seconds")
+            assert body["RedirectDueDate"]==expected and expected.endswith("+00:00")
             assert body["Amount"]==15050 and body["PayType"]=="O" and body["OrderId"]==invoice["id"].replace("-","")
             assert body["Receipt"]["Email"]=="buyer@example.test"
             assert body["Receipt"]["Items"]==[{"Name":"Synthetic service","Price":15050,"Quantity":1,"Amount":15050,"Tax":"none","PaymentMethod":"full_payment","PaymentObject":"service"}]
@@ -129,12 +132,18 @@ def test_gate_context_and_api_methods(env):
         assert resp.status_code==202 and resp.json()["provider"]=="tbank" and "provider_context" not in resp.json()
 
 def test_separate_runtime_release_gates():
-    env={"MAX_PAYMENT_TBANK_MERCHANT_REF":"mock-bank","MAX_PAYMENT_TBANK_CHECKOUT_HOSTS":"checkout.example.test",
+    env={"MAX_PAYMENT_TBANK_MERCHANT_REF":"mock-bank","MAX_PAYMENT_TBANK_CHECKOUT_HOSTS":"pay.tbank.ru",
         "MAX_PAYMENT_TBANK_TERMINAL_HASH":CONTEXT["terminal_hash"],"MAX_PAYMENT_TBANK_TAXATION":"usn_income","MAX_PAYMENT_TBANK_TAX":"none",
         "MAX_PAYMENT_TBANK_PAYMENT_OBJECT":"service","MAX_PAYMENT_TBANK_PAYMENT_METHOD":"full_payment","MAX_PAYMENT_TBANK_FFD":"1.05",
         "MAX_PAYMENT_TBANK_REVIEWED":"1","MAX_PAYMENT_TBANK_FISCAL_REVIEWED":"1","MAX_PAYMENT_TBANK_ADMIN_ENABLED":"1",
         "MAX_PAYMENT_TBANK_WORKER_ENABLED":"1","MAX_PAYMENT_TBANK_CREATE_ENABLED":"1","MAX_PAYMENT_TBANK_ADMISSION_ENABLED":"1"}
     assert TbankRuntime.from_env(env).admission_enabled
+    assert TbankRuntime.from_env(env).checkout_hosts==frozenset({"pay.tbank.ru"})
+    legacy={**env,"MAX_PAYMENT_TBANK_CHECKOUT_HOSTS":"securepayments.tinkoff.ru,securepay.tinkoff.ru"}
+    assert TbankRuntime.from_env(legacy).checkout_hosts==frozenset({"securepayments.tinkoff.ru","securepay.tinkoff.ru"})
+    assert TbankRuntime.from_env({**legacy,"MAX_PAYMENT_TBANK_CHECKOUT_HOSTS":"securepayments.tinkoff.ru,securepay.tinkoff.ru,pay.tbank.ru"}).checkout_hosts==TBANK_CHECKOUT_HOSTS
+    for host in ("pay.tbank.ru.evil.test","other.tbank.ru","*.tbank.ru","checkout.example.test"):
+        assert not TbankRuntime.from_env({**env,"MAX_PAYMENT_TBANK_CHECKOUT_HOSTS":host}).worker_enabled
     for gate in ("MAX_PAYMENT_TBANK_REVIEWED","MAX_PAYMENT_TBANK_FISCAL_REVIEWED","MAX_PAYMENT_TBANK_WORKER_ENABLED","MAX_PAYMENT_TBANK_CREATE_ENABLED","MAX_PAYMENT_TBANK_ADMISSION_ENABLED"):
         assert not TbankRuntime.from_env({**env,gate:"0"}).admission_enabled
     assert not TbankRuntime.from_env({**env,"MAX_PAYMENT_TBANK_PAYMENT_METHOD":"advance"}).admission_enabled
@@ -200,3 +209,102 @@ def test_accepted_init_without_checkout_is_diagnosed_without_secrets(env,caplog,
     for secret in (invoice["id"],"123456789","private-token",TERMINAL,PASSWORD):
         assert secret not in caplog.text
     assert Wallet(store).balance(uid)==0
+
+
+def test_retained_reviewed_init_candidate_recovers_only_exact_existing_form(env,caplog):
+    store,hub,bank,uid,_,req=env
+    invoice_id=hub.submit(uid,req)["id"]
+    candidate="https://pay.tbank.ru/opaque-private-checkout?secret=private-query"
+    legacy=frozenset({"securepayments.tinkoff.ru","securepay.tinkoff.ru"})
+    updated=legacy|{"pay.tbank.ru"}
+    before=PaymentService(store,enabled=True,provider="tbank",merchant_ref="mock-bank",provider_context=CONTEXT,checkout_hosts=legacy)
+    after=PaymentService(store,enabled=True,provider="tbank",merchant_ref="mock-bank",provider_context=CONTEXT,checkout_hosts=updated)
+    calls=[];response=raw(invoice_id,status="NEW")
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path=="/v2/Init":return httpx.Response(200,json={**raw(invoice_id,status="NEW"),"PaymentURL":candidate})
+        assert request.url.path=="/v2/GetState"
+        # Deliberately undocumented replacement URL in the status response:
+        # only the actual authenticated original Init URL may be exposed.
+        return httpx.Response(200,json={**response,"PaymentURL":"https://pay.tbank.ru/unrelated"})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        old=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts=legacy,enabled=True)
+        fresh=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts=updated,enabled=True)
+        assert before.create_once(old)=="unknown_payment" and before.get(uid,invoice_id)["checkout_url"] is None
+        with store.transaction() as s:assert s.get(PaymentInvoice,invoice_id).checkout_url==candidate
+        assert "checkout_host=pay.tbank.ru" in caplog.text
+        assert "opaque-private-checkout" not in caplog.text and "private-query" not in caplog.text
+        due(store,invoice_id);assert before.reconcile_once(old)=="unknown_payment"
+        assert before.create_once(old)=="idle"
+        for state in (raw(invoice_id,status="NEW",amount=15049),raw(invoice_id,status="NEW",payment="999"),raw(invoice_id,status="AUTHORIZED")):
+            response=state;due(store,invoice_id);assert after.reconcile_once(fresh)=="unknown_payment"
+            assert after.get(uid,invoice_id)["checkout_url"] is None
+        response=raw(invoice_id,status="FORM_SHOWED")
+        due(store,invoice_id);assert after.reconcile_once(fresh)=="awaiting_payment"
+        assert after.get(uid,invoice_id)["checkout_url"]==candidate
+        assert before.get(uid,invoice_id)["checkout_url"] is None  # explicit env subset
+        response=raw(invoice_id,status="CONFIRMED");due(store,invoice_id)
+        assert after.reconcile_once(fresh)=="paid" and after.reconcile_once(fresh)=="idle"
+    assert calls.count("/v2/Init")==1 and all(x in ("/v2/Init","/v2/GetState") for x in calls)
+    assert Wallet(store).balance(uid)==1500 and len(Wallet(store).entries(uid))==1
+    with store.transaction() as s:assert s.get(PaymentInvoice,invoice_id).checkout_url is None
+
+
+def test_discarded_old_init_url_is_never_reconstructed_from_getstate(env):
+    store,hub,bank,uid,_,req=env
+    invoice_id=hub.submit(uid,req)["id"]
+    calls=[]
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path=="/v2/Init":return httpx.Response(200,json=raw(invoice_id,status="NEW"))
+        return httpx.Response(200,json={**raw(invoice_id,status="NEW"),"PaymentURL":"https://pay.tbank.ru/unverified"})
+    service=PaymentService(store,enabled=True,provider="tbank",merchant_ref="mock-bank",provider_context=CONTEXT,checkout_hosts={"pay.tbank.ru"})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        adapter=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts={"pay.tbank.ru"},enabled=True)
+        assert service.create_once(adapter)=="unknown_payment"
+        due(store,invoice_id);assert service.reconcile_once(adapter)=="unknown_payment"
+        assert service.active(uid)["checkout_url"] is None
+        assert service.create_once(adapter)=="idle"
+    assert calls==["/v2/Init","/v2/GetState"] and Wallet(store).balance(uid)==0
+
+
+def test_local_redirect_deadline_prevents_too_late_init_without_ambiguous_hold(env):
+    from datetime import timedelta
+    from apix_max.tbank_contract import InitDeadlineExpired
+    store,hub,bank,uid,_,req=env
+    invoice_id=hub.submit(uid,req)["id"]
+    with store.transaction() as s:s.get(PaymentInvoice,invoice_id).expires_at=now()+timedelta(seconds=30)
+    calls=[]
+    with httpx.Client(transport=httpx.MockTransport(lambda request: pytest.fail("No Init after deadline margin"))) as client:
+        adapter=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts=HOSTS,enabled=True)
+        with store.transaction() as s:
+            row=s.get(PaymentInvoice,invoice_id)
+            with pytest.raises(InitDeadlineExpired):adapter.create(row)
+        assert bank.create_once(adapter)=="expired"
+        assert bank.create_once(adapter)=="idle"
+    assert hub.active(uid) is None and hub.get(uid,invoice_id)["status"]=="expired" and Wallet(store).balance(uid)==0
+
+
+def test_tbank_exact_zero_canceled_getstate_retires_unpaid_only(env):
+    store,hub,bank,uid,_,req=env
+    invoice_id=hub.submit(uid,req)["id"]
+    response=raw(invoice_id,status="CANCELED",amount=0);calls=[]
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path=="/v2/Init":return httpx.Response(200,json=raw(invoice_id,status="NEW"))
+        return httpx.Response(200,json=response)
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        adapter=TbankAdapter(client,terminal_key=TERMINAL,password=PASSWORD,merchant_ref="mock-bank",context=CONTEXT,checkout_hosts=HOSTS,enabled=True)
+        assert bank.create_once(adapter)=="unknown_payment"
+        for invalid in (raw(invoice_id,status="CANCELED",amount=1), raw(invoice_id,status="CANCELED",amount=False),
+            raw(invoice_id,status="CANCELED",amount="0"),raw(invoice_id,status="CANCELED",amount=0,payment="999"),
+            raw(invoice_id,status="CANCELED",amount=0,terminal="wrong"),raw(str(uuid4()),status="CANCELED",amount=0),
+            raw(invoice_id,status="DEADLINE_EXPIRED",amount=0),raw(invoice_id,status="CONFIRMED",amount=0)):
+            response=invalid;due(store,invoice_id)
+            assert bank.reconcile_once(adapter)=="unknown_payment" and hub.active(uid) and Wallet(store).balance(uid)==0
+        response=raw(invoice_id,status="CANCELED",amount=0);due(store,invoice_id)
+        assert bank.reconcile_once(adapter)=="failed"
+        assert bank.reconcile_once(adapter)=="idle" and bank.create_once(adapter)=="idle"
+    assert calls.count("/v2/Init")==1 and hub.active(uid) is None and Wallet(store).balance(uid)==0
+    assert len(Wallet(store).entries(uid))==0
+    assert hub.get(uid,invoice_id)["status"]=="failed" and hub.get(uid,invoice_id)["checkout_url"] is None

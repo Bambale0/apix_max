@@ -20,7 +20,7 @@ class ExpiredReply(RuntimeError):pass
 class CancelledReply(RuntimeError):pass
 
 
-def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool = False, preview_transport=None) -> str:
+def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool = False, preview_transport=None, tbank_runtime=None) -> str:
     if not enabled:
         return "disabled"
     with store.transaction() as session:
@@ -65,7 +65,7 @@ def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool 
         with store.transaction() as s:
             if s.scalar(select(User.id).where(User.max_user_id==uid,User.is_blocked.is_(False))) is None:raise CancelledReply()
             if MARKER in source_payload:
-                out=current_message(s,uid,source_payload)
+                out=current_message(s,uid,source_payload,tbank_runtime=tbank_runtime)
                 if out is None:raise CancelledReply()
         if callback_id:
             return client.post(MAX_API+"/answers",params={"callback_id":callback_id},headers={"Authorization":token},json={"message":out},follow_redirects=False)
