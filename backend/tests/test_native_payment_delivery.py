@@ -8,7 +8,7 @@ from sqlalchemy import select, func
 from fastapi.testclient import TestClient
 from apix_max.app import Settings, create_app
 from apix_max.auth import Identity
-from apix_max.db import Store, CreditPlan, PaymentBinding, PaymentInvoice, BotReply, BotDispatchGate
+from apix_max.db import Store, CreditPlan, PaymentBinding, PaymentInvoice, BotReply, BotDispatchGate, BotFlowState
 from apix_max.native_payment_delivery import MARKER, WAIT, publish_ready
 from apix_max.payment_runtime import PaymentRuntime, TbankRuntime
 from apix_max.payment_worker import run_once as lava_tick
@@ -164,6 +164,8 @@ def test_direct_native_checkout_and_callback_or_receipt_settle_once(native_env, 
     assert all(x[0] == "/messages" and "open_app" not in str(x) and "Проверить оплату" not in str(x) for x in sent)
     assert Wallet(store).balance(uid) == 1500 and len(Wallet(store).entries(uid)) == 1
     assert Wallet(store).balance(other) == 0
+    balance_view = send((store, uid, web), message("/balance"))
+    assert "Баланс: 15.00 кр." in balance_view["text"] and "Выберите пакет" in balance_view["text"]
 
 
 def test_unknown_bank_payment_never_reissues_or_exposes_link(native_env):
@@ -251,3 +253,24 @@ def test_publish_after_restart_and_terminal_before_link(native_env):
     assert len(sent) == 1 and "Оплата подтверждена" in sent[0][1]["text"]
     assert not flatten(sent[0][1]) and Wallet(store).balance(uid) == 1500
     assert adapter.calls == 1
+
+
+def test_tbank_only_worker_scrubs_abandoned_receipt_email(native_env):
+    store, uid, _, web, tconf, _ = native_env
+    native = (store, uid, web)
+    plans = send(native, message("/topup"))
+    send(native, callback(choose(plans, "15.00 кр. · 150.50 ₽ · Способ 2")))
+    confirmed = send(native, message("buyer@example.test"))
+    with store.transaction() as s:
+        row = s.get(BotFlowState, uid)
+        row.data = {**row.data, "email_until": int(now().timestamp()) - 1}
+    with httpx.Client(transport=httpx.MockTransport(lambda req: pytest.fail("No payment admitted"))) as client:
+        adapter = TbankAdapter(client, terminal_key=TERMINAL, password=PASSWORD, merchant_ref="mock-bank",
+            context=CONTEXT, checkout_hosts=HOSTS, enabled=True)
+        assert bank_tick(store, tconf, adapter)["scrubbed"] == 1
+    with store.transaction() as s:
+        state = s.get(BotFlowState, uid).data
+        assert state["pay_step"] == "email" and "email" not in state
+    assert "устарела" in send(native, callback(choose(confirmed, "Перейти к оплате")))["text"]
+    with store.transaction() as s:
+        assert s.scalar(select(func.count(PaymentInvoice.id))) == 0
