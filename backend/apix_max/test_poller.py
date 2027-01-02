@@ -94,7 +94,7 @@ def bounded_json(client, method, url, *, limit, **kwargs):
 class TestPoller:
     __test__ = False
 
-    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False, reference_worker=None, preprod_results=False):
+    def __init__(self, settings, store, client, cursor, local_api=LOCAL_API, *, card_previews=False, reference_worker=None, preprod_results=False, result_flow=None):
         if local_api not in (LOCAL_API, 'http://127.0.0.1:8000'):
             raise ValueError('Local webhook must use the dedicated service or loopback')
         self.settings, self.store, self.client, self.cursor = settings, store, client, cursor
@@ -104,6 +104,7 @@ class TestPoller:
         self.reference_worker=reference_worker
         self.reference_future=None
         self.preprod_results=preprod_results
+        self.result_flow=result_flow
         self.result_future=None
         self.card_preview_transport = MaxResultTransport(client,settings.bot_token,upload_hosts=UPLOAD_HOSTS,enabled=True) if card_previews else None
 
@@ -124,7 +125,7 @@ class TestPoller:
             hosts={'image':('iu.oneme.ru',),'video':('omub.okcdn.ru',),'audio':('omu.okcdn.ru',),'file':('fu.oneme.ru',)}
             from .media import native_video_result_limit,native_image_result_limit
             transport=MaxResultTransport(client,self.settings.bot_token,upload_hosts=hosts,enabled=True,video_result_max_bytes=native_video_result_limit(),image_result_max_bytes=native_image_result_limit())
-            return (materialize_once(self.store,enabled=True),drain_result_once(self.store,transport,enabled=True))
+            return (materialize_once(self.store,enabled=True),drain_result_once(self.store,transport,enabled=True,flow=self.result_flow))
 
     def ready(self):
         info = bounded_json(self.client, 'GET', MAX_API+'/me', limit=65536, headers=self.auth)
@@ -209,8 +210,14 @@ def main():
     with exclusive_cursor(cursor), ThreadPoolExecutor(max_workers=2) as reference_worker, httpx.Client(timeout=httpx.Timeout(40, connect=5), follow_redirects=False, trust_env=False, verify=os.environ.get('SSL_CERT_FILE') or True) as client:
         from .model_policy import NeironychOnly
         store=Store(settings.database_url);store.model_policy=NeironychOnly()
+        preprod_results=os.environ.get('MAX_DEDICATED_PREPROD')=='1'
+        result_flow=None
+        if preprod_results:
+            from .preprod_runtime import configuration
+            from .native_result_actions import dedicated_flow
+            result_flow=dedicated_flow(store,settings.bot_username,configuration(store,os.environ),download_hosts())
         poller = TestPoller(settings, store, client, cursor,
-                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True,reference_worker=reference_worker,preprod_results=os.environ.get("MAX_DEDICATED_PREPROD")=="1")
+                            os.environ.get('MAX_TEST_LOCAL_API', LOCAL_API),card_previews=True,reference_worker=reference_worker,preprod_results=preprod_results,result_flow=result_flow)
         last_check = None
         while True:
             try:

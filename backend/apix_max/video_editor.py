@@ -38,7 +38,7 @@ def options(spec,field,mode,slots):
     return list(spec.options_for(field,primary_mode(spec,slots,mode),slots_total(slots)))
 
 def display(field,value):
-    if field=='generate_audio':return 'Со звуком' if value else 'Без звука'
+    if field=='generate_audio':return 'По настройкам модели' if value is None else 'Со звуком' if value else 'Без звука'
     return f'{value} с' if field=='duration' else str(value)
 
 def valid_slots(spec,slots):
@@ -68,7 +68,7 @@ def configure(bot,s,d,key,*,requested_mode=None,slots=None,step='video_edit'):
             preferred={'duration':5,'aspect_ratio':'9:16','resolution':'720p','count':1,'generate_audio':True}.get(field)
             default=preferred if type(preferred) is type(vals[0]) and preferred in vals else vals[0]
             prev=old.get(field)
-            params[field]=prev if type(prev) is type(vals[0]) and prev in vals else default
+            params[field]=None if field=='generate_audio' and field in old and prev is None else prev if type(prev) is type(vals[0]) and prev in vals else default
         if field in old and old[field]!=params.get(field):changed.append(FIELDS[field])
     state=bot._rotate(d,video_editor=True,step=step,preview=bot.model_preview_enabled,kind='video',model=key,label=bot._label(row),input_mode=mode,
         planned_video_refs=refs,params=params,prompt=prompt,max_prompt=spec.max_prompt,quote=None,
@@ -166,7 +166,7 @@ def render(bot,s,d,credits,notice=''):
         if 'edit' in spec.modes:rows.append([control('video_mode_set:edit',('✓ ' if mode=='edit' else '')+'PRO · редактирование видео')])
         rows+=_rows([control('video_inline_res:'+v,('✓ ' if params.get('resolution')==v else '')+v) for v in options(spec,'resolution',mode,slots)],3)
         if mode!='edit':rows.append([control('video_field:duration',f'Длительность · {params["duration"]} с'),control('video_field:aspect_ratio',f'Формат · {params["aspect_ratio"]}')])
-        if spec.generate_audio_option:rows.append([control('video_audio','Звук: вкл.' if params['generate_audio'] else 'Звук: выкл.')])
+        if spec.generate_audio_option:rows.append([control('video_audio','Звук: авто' if params.get('generate_audio') is None else 'Звук: вкл.' if params['generate_audio'] else 'Звук: выкл.')])
     else:
         rows+=_rows([control('video_field:'+k,FIELDS[k]) for k in FIELDS if options(spec,k,mode,slots) and (k!='count' or len(options(spec,k,mode,slots))>1)],2)
         if len(spec.modes)>1:rows.append([control('video_mode','🔀 Режим')])

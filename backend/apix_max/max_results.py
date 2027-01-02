@@ -76,13 +76,15 @@ class MaxResultTransport(MaxMediaTransport):
                 token=body.get('token')
         if not valid_token(token):raise ValueError('Invalid upload token')
         return {'type':kind,'payload':{'token':token}}
-    def deliver(self,max_user_id,text,attachment):
+    def deliver(self,max_user_id,text,attachment,*,keyboard=None):
         if not self.enabled:return 'unknown',None
         if type(max_user_id) is not int or max_user_id<=0:return 'rejected',None
         body={'text':text}
         if attachment is not None:
             if attachment.get('type') not in ('image','video','audio','file') or not valid_token(attachment.get('payload',{}).get('token')):return 'rejected',None
             body['attachments']=[attachment]
+        if keyboard:
+            body.setdefault('attachments',[]).append({'type':'inline_keyboard','payload':{'buttons':keyboard}})
         try:
             with closing(self._request('POST',MAX_ORIGIN+'/messages?user_id='+str(max_user_id),api=True,body=body)) as r:
                 status=r.status_code
@@ -182,13 +184,14 @@ def _output(obj,job,user_id):
     else:kind='file'
     return kind,Output(obj.data,obj.filename,mime)
 
-def drain_result_once(store,transport:MaxResultTransport,*,enabled=False,now=None):
+def drain_result_once(store,transport:MaxResultTransport,*,enabled=False,now=None,flow=None):
     with ExitStack() as stack:
-        return _drain_result_once(store,transport,stack,enabled=enabled,now=now)
+        return _drain_result_once(store,transport,stack,enabled=enabled,now=now,flow=flow)
 
-def _drain_result_once(store,transport,stack,*,enabled=False,now=None):
+def _drain_result_once(store,transport,stack,*,enabled=False,now=None,flow=None):
     if not enabled or not transport.enabled:return 'disabled'
     now=now or datetime.now(timezone.utc)
+    keyboard=None
     with store.transaction() as s:
         # Keep each job's parts ordered: an uncertain previous part is never
         # bypassed by later parts. Other recipients remain independent.
@@ -227,6 +230,18 @@ def _drain_result_once(store,transport,stack,*,enabled=False,now=None):
             state='uploading'
         else:
             kind=output=None;state='sending'
+            # Media ownership may change while a MAX upload is pending. Recheck
+            # membership before sending the already uploaded token, not just at
+            # materialization time. Failed/text/audio delivery stays unchanged.
+            if row.media_id:
+                obj=s.get(MediaObject,row.media_id,options=[defer(MediaObject.data)])
+                expected='audio' if job.kind=='music' else job.kind
+                ids=(job.result or {}).get('media_ids')
+                if not obj or obj.user_id!=user.id or obj.purpose!='result' or obj.kind!=expected or job.status!='done' or not isinstance(ids,list) or not 0<=row.ordinal<len(ids) or ids[row.ordinal]!=row.media_id:
+                    row.status='rejected';return 'rejected'
+                if flow is not None and job.kind in ('image','video'):
+                    from .native_result_actions import rows as result_rows
+                    keyboard=result_rows(flow,s,user,job,row.ordinal,row.media_id)
             s.execute(store.insert(BotDispatchGate).values(max_user_id=user.max_user_id,not_before=now).on_conflict_do_nothing(index_elements=[BotDispatchGate.max_user_id]))
             gate=s.scalar(update(BotDispatchGate).where(BotDispatchGate.max_user_id==user.max_user_id,BotDispatchGate.not_before<=now)
                 .values(not_before=now+timedelta(milliseconds=510)).returning(BotDispatchGate.max_user_id))
@@ -240,7 +255,7 @@ def _drain_result_once(store,transport,stack,*,enabled=False,now=None):
         except (ValueError,httpx.HTTPError,TypeError,KeyError):attachment=None;next_state='upload_unknown'
         values={'status':next_state,'attachment':attachment,'next_at':datetime.now(timezone.utc)+timedelta(seconds=3)}
     else:
-        status,mid=transport.deliver(max_uid,text,attachment)
+        status,mid=transport.deliver(max_uid,text,attachment,keyboard=keyboard)
         if status=='not_ready' and attempts<4:
             next_state='ready';values={'status':next_state,'next_at':datetime.now(timezone.utc)+timedelta(seconds=3*2**attempts)}
         else:
@@ -260,6 +275,8 @@ def main():
     store=Store(settings.database_url)
     with httpx.Client(timeout=httpx.Timeout(20,connect=5),trust_env=False,follow_redirects=False) as client:
         tr=MaxResultTransport(client,settings.bot_token,upload_hosts=hosts,enabled=True)
+        # The generic delivery CLI has no native app policy context. Keep it
+        # media-only rather than promising buttons the app may not admit.
         print(materialize_once(store,enabled=True));print(drain_result_once(store,tr,enabled=True))
 
 if __name__=='__main__':main()

@@ -440,7 +440,12 @@ class BotFlow:
                 remaining-=len(question)+len(answer)
                 context[0:0]=[{'role':'user','content':question},{'role':'assistant','content':answer}]
             conversation=context
-        return GenerationInput(model=d['model'],prompt=d['prompt'],mode=mode,reference_ids=refs,conversation=conversation,**args)
+        prompt=d['prompt']
+        if d.get('result_style'):
+            from .native_result_actions import STYLE,style_prompt
+            if d['kind']!='image' or mode!='image' or not refs or d['result_style'] not in STYLE or not prompt.strip():raise GenerationError('Выберите фото и описание изменения.')
+            prompt=style_prompt(d['result_style'],prompt)
+        return GenerationInput(model=d['model'],prompt=prompt,mode=mode,reference_ids=refs,conversation=conversation,**args)
     def _quote(self,s,user,d):
         if d.get('step') not in ('prompt','confirm'):return d,self._render(d,user.credits_minor,'Сначала выберите параметры.')
         if not d.get('prompt','').strip():return d,self._render(d,user.credits_minor,'Введите описание.')
@@ -810,6 +815,9 @@ class BotFlow:
                 card=self.content.start_link(s,user,target)
                 if card is not None:return {},card
             return {},self._home(s,user)
+        if event.name=='callback' and event.value.startswith('apix:result:'):
+            from .native_result_actions import handle as result_handle
+            return result_handle(self,s,user,event,d,content_context)
         manager=getattr(self,'native_manager',None)
         if manager and (d.get('step')=='native_admin' or event.name=='callback' and event.value.startswith('apix:manage:')):
             return manager.handle(self,s,user,event,d)
@@ -1051,7 +1059,10 @@ class BotFlow:
             d=self._rotate(d,pay_step='email',email=None,email_until=0);row.data=d
         if event.name=='text' and not d:return False
         # A duplicate update must never mutate the draft or create a second job.
-        claim=self.store.insert(BotReply).values(event_key=event.event_key,max_user_id=user.max_user_id,payload={},callback_id=event.callback_id,status='pending',created_at=now).on_conflict_do_nothing(index_elements=[BotReply.event_key])
+        # MAX /answers edits the original message and replaces attachments.
+        # Never use it on a delivered result: send a new actor-only reply.
+        callback_id=None if event.name=='callback' and event.value.startswith('apix:result:') else event.callback_id
+        claim=self.store.insert(BotReply).values(event_key=event.event_key,max_user_id=user.max_user_id,payload={},callback_id=callback_id,status='pending',created_at=now).on_conflict_do_nothing(index_elements=[BotReply.event_key])
         rid=s.scalar(claim.returning(BotReply.id))
         if rid is None:return False
         reply=s.get(BotReply,rid)

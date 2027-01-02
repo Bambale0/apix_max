@@ -61,7 +61,7 @@ def render(bot,d,notice=''):
     return body(prefix+text,rows,bot.username,append_app=False)
 
 
-def start(bot,s,user,d,ident):
+def start(bot,s,user,d,ident,*,index=None):
     if d:return d,bot._render(d,user.credits_minor,'У вас уже есть черновик. Завершите или отмените его.')
     unavailable=bot._unavailable('Результат недоступен для этого редактора.')
     if not bot.native_paid_enabled or not bot.media_enabled or not bot.preview_reference_hosts:return d,unavailable
@@ -69,6 +69,10 @@ def start(bot,s,user,d,ident):
     except (GenerationError,MediaError):return d,unavailable
     if not options:return d,unavailable
     state=bot._state('own_animate',phase='result',job_id=ident,indices=[x['index'] for x in options])
+    if index is not None:
+        if index not in state['indices']:return d,unavailable
+        try:state=_model_page(bot,s,user,state,index,0)
+        except MediaError:return d,unavailable
     return state,render(bot,state)
 
 

@@ -85,7 +85,10 @@ def _rows(items,n):
 def render(bot,s,d,credits,notice=''):
     from .bot_flow import body,home_balance
     control=lambda action,label:bot._control(d,action,label)
-    prefix=(notice+'\n\n' if notice else '')+('🧪 Предпрод: отправка обычного текстового промпта запускает фото со списанием по текущему тарифу.\n\n' if bot.native_paid_enabled else (('🧪 Тестовый режим: файлы и настройки доступны, запуск закрыт.' if bot.preview_reference_hosts else '🧪 Тестовый режим: настройки доступны, файлы и запуск закрыты.')+'\n\n'))
+    if bot.native_paid_enabled:
+        status='🧪 Предпрод: проверьте цену и подтвердите запуск.' if d.get('result_confirm_required') else '🧪 Предпрод: отправка обычного текстового промпта запускает фото со списанием по текущему тарифу.'
+    else:status='🧪 Тестовый режим: файлы и настройки доступны, запуск закрыт.' if bot.preview_reference_hosts else '🧪 Тестовый режим: настройки доступны, файлы и запуск закрыты.'
+    prefix=(notice+'\n\n' if notice else '')+status+'\n\n'
     step=d['step']
     if step=='photo_models':
         rows=[[control('photo_model:'+row.key,bot._label(row))] for row,_ in models(bot,s)]
@@ -119,7 +122,7 @@ def render(bot,s,d,credits,notice=''):
         return body(prefix+bot._label(row)+' · Режим',rows+[[control('photo_back','← Назад')]],bot.username,append_app=False)
     prompt=d.get('prompt','')
     suffix=('\n'+prompt[:350]+('…' if len(prompt)>350 else '')) if prompt else ' — не задан'
-    info=f'🎨 {bot._label(row)}\n\n📝 '+('Отправьте описание для запуска фото.\n' if bot.native_paid_enabled else 'Отправьте описание. Можно несколькими сообщениями.\n')
+    info=f'🎨 {bot._label(row)}\n\n📝 '+('Отправьте описание для запуска фото.\n' if bot.native_paid_enabled and not d.get('result_confirm_required') else 'Отправьте описание. Можно несколькими сообщениями.\n')
     if bot.native_paid_enabled and spec.max_prompt>4000:info+='Для нескольких частей включите длинный промпт.\n'
     if limit:info+=('🖼 Пришлите фото для редактирования.\n' if bot.preview_reference_hosts else '🖼 Фото — референс для редактирования (загрузка в тесте отключена).\n')
     info+=f'\nРежим: {MODE[mode]}\n📎 '+(f'Референсы: {slots}/{limit} · файлов загружено: {d.get("ref_ready",0)}\n'+d.get('media_summary','') if bot.preview_reference_hosts else f'Тестовые слоты: {slots}/{limit} · файлов загружено: 0')
@@ -179,7 +182,7 @@ def handle(bot,s,user,d,event):
         # The outer event receipt and the existing quote/confirm transaction
         # deduplicate a retransmitted MAX message and reserve credits atomically.
         if (ok and bot.native_paid_enabled and name in ('text','/prompt')
-                and value.strip() and not state.get('long_prompt') and not state.get('prompt_overflow')):
+                and value.strip() and not state.get('result_confirm_required') and not state.get('long_prompt') and not state.get('prompt_overflow')):
             selected=match(bot,s,state.get('model'))
             if not selected:return changed(state,'Модель перестала быть доступна.')
             _,spec=selected
