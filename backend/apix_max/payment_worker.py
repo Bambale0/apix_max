@@ -4,6 +4,7 @@ import secrets
 import httpx
 from sqlalchemy import select,update
 from .db import Store,BotFlowState
+from .native_payment_delivery import publish_ready
 from .payments import PaymentService,now
 from .lava import LavaAdapter
 from .payment_runtime import PaymentRuntime
@@ -33,7 +34,7 @@ def run_once(store,config,adapter):
     # Disabling admissions/creates need not suspend read-only receipt reconciliation.
     created=service.create_once(adapter) if config.create_enabled else "disabled"
     reconciled=service.reconcile_once(adapter)
-    return {"status":"checked","created":created,"reconciled":reconciled,"scrubbed":scrubbed}
+    return {"status":"checked","created":created,"reconciled":reconciled,"scrubbed":scrubbed,"notices":publish_ready(store,service)}
 
 
 def main():

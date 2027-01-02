@@ -2,6 +2,7 @@
 import os
 import httpx
 from .db import Store
+from .native_payment_delivery import publish_ready
 from .payments import PaymentService
 from .payment_runtime import TbankRuntime
 from .tbank import TbankAdapter
@@ -13,7 +14,8 @@ def run_once(store,config,adapter):
     service=PaymentService(store,enabled=True,provider="tbank",merchant_ref=config.merchant_ref,
         provider_context=config.context,checkout_hosts=config.checkout_hosts)
     created=service.create_once(adapter) if config.create_enabled else "disabled"
-    return {"status":"checked","created":created,"reconciled":service.reconcile_once(adapter)}
+    reconciled=service.reconcile_once(adapter)
+    return {"status":"checked","created":created,"reconciled":reconciled,"notices":publish_ready(store,service)}
 
 
 def main():

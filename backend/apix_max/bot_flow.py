@@ -124,6 +124,7 @@ def more_hub(username,*,admin=False,native_sections=(),language='ru'):
     return body(text,rows,username,append_app=False,formatted=True)
 
 from .payments import PaymentQuote, PaymentSubmit, PaymentError, email_address, now
+from .native_payment_delivery import request_notices, checkout_payload
 from .referral_cashout import CashoutQuote,CashoutSubmit
 from .referrals import ReferralError
 
@@ -284,7 +285,7 @@ class BotFlow:
         if step=='repeat':return self.native_repeat.render(self,d,credits,notice)
         if step=='pinterest':return self._render_pinterest(d,notice)
         if step=='cashout':return self._cash_view(d,credits,notice)
-        if step=='payment':return body(prefix+'Пополнение: откройте актуальный счёт кнопкой.',[[button('Баланс','apix:menu:balance')],[self._control(d,'pay_exit','Назад')]],self.username)
+        if step=='payment':return body(prefix+'Пополнение: откройте актуальный счёт командой /balance.',[[self._control(d,'pay_exit','Назад')]],self.username,append_app=False)
         if d.get('preview'):prefix+='🧪 Тестовый режим: выбор и настройки доступны, запуск и списания закрыты.\n\n'
         if step=='model':
             rows=[[self._control(d,'model:'+str(i),item['label'])] for i,item in enumerate(d['models'])]
@@ -573,6 +574,7 @@ class BotFlow:
         active=self.payments.active_in(s,user.id) if self.payments else None
         plans=self.payments.plans_in(s) if self.payments else []
         if active:
+            request_notices(self.store,s,user,active)
             state=self._state('payment',resume=resume,pay_step='invoice',invoice_id=active['id'])
             return state,self._pay_view(state,user,active,notice)
         if not plans:return resume,self._unavailable('💳 Пополнение пока недоступно.\nБаланс: '+balance(user.credits_minor))
@@ -591,22 +593,21 @@ class BotFlow:
                 text+=f'\nВозвращено: {invoice["refunded_minor"]//100}.{invoice["refunded_minor"]%100:02d} ₽'
             if invoice.get('refund_review'):text+='\nВозврат требует сверки.'
             if invoice['checkout_url']:
-                # Only the server-validated, unexpired URL for this owner's invoice.
-                rows.append([{'type':'link','text':'Оплатить','url':invoice['checkout_url']}])
-            elif invoice['active']:
-                rows.append([{'type':'open_app','text':'Продолжить оплату','web_app':self.username,'payload':'checkout_'+invoice['id']}])
-            else:rows.append([self._control(d,'pay_new','Выбрать пакет')])
+                # The send worker revalidates the invoice before sending this link.
+                return checkout_payload(invoice,prefix+text,direct=True)
+            if invoice['active']:
+                return {'text':prefix+text+('\nЕсли ссылка появится, отправим её сюда. Не создавайте другой счёт.' if invoice['status'].startswith('unknown') else '\nСсылку отправим сюда, как только она будет готова. Не создавайте другой счёт.')}
+            rows.append([self._control(d,'pay_new','Выбрать пакет')])
         elif step=='plans':
             text='Выберите пакет, чтобы перейти к оплате.'
-            rows=[[{'type':'open_app','text':self._pay_amount(q)+(f' · Способ {1 if q.get("provider")=="lava" else 2}' if len({x.get('provider') for x in d['plans']})>1 else ''),
-                'web_app':self.username,'payload':'payment_'+q['provider']+'_'+q['plan_key']}]
-                for q in d['plans'] if q.get('provider') in ('lava','tbank') and re.fullmatch(r'[A-Za-z0-9_-]{1,64}',q['plan_key'])]
-            if not rows:rows=[[{'type':'open_app','text':'Пополнить баланс','web_app':self.username,'payload':'section_payment'}]]
+            rows=[[self._control(d,'pay_plan:'+str(i),self._pay_amount(q)+(f' · Способ {1 if q.get("provider")=="lava" else 2}' if len({x.get('provider') for x in d['plans']})>1 else ''))]
+                for i,q in enumerate(d['plans']) if q.get('provider') in ('lava','tbank') and re.fullmatch(r'[A-Za-z0-9_-]{1,64}',q['plan_key'])]
+            if not rows:text='Пополнение пока недоступно.'
         elif step=='email':
             text=self._pay_amount(d['quote'])+'\nПришлите email для чека. Он не будет повторён в сообщении.'
         elif step=='confirm':
-            text=self._pay_amount(d['quote'])+'\nEmail принят. Подтвердите создание счёта. Это ещё не оплата.'
-            rows=[[self._control(d,'pay_submit','Создать счёт')],[self._control(d,'pay_edit','Изменить email')]]
+            text=self._pay_amount(d['quote'])+'\nEmail принят. Подтвердите сумму — пришлём сюда ссылку на защищённую оплату.'
+            rows=[[self._control(d,'pay_submit','Перейти к оплате')],[self._control(d,'pay_edit','Изменить email')]]
         else:text='Проверьте актуальный счёт.'
         # A ready checkout should have exactly one payment action. Back remains
         # on plan/email selection, and /start still closes the native draft.
@@ -622,8 +623,10 @@ class BotFlow:
         if name in ('/balance','/topup') or (name=='callback' and value=='apix:menu:balance'):
             return self._pay_begin(s,user,d)
         if name=='text' and d.get('pay_step')=='email':
-            try:email=email_address(value)
-            except PaymentError:return d,self._pay_view(d,user,None,'Укажите корректный email.')
+            try:
+                email=email_address(value)
+                if d['quote']['provider']=='tbank' and len(email)>64:raise PaymentError('Email too long')
+            except PaymentError:return d,self._pay_view(d,user,None,'Укажите корректный email для чека.')
             d=self._rotate(d,pay_step='confirm',email=email,email_until=int(now().timestamp())+600)
             return d,self._pay_view(d,user)
         if name!='callback':
@@ -654,16 +657,15 @@ class BotFlow:
                 with s.begin_nested():
                     invoice=self.payments.submit_in(s,user.id,PaymentSubmit(plan_key=quote['plan_key'],provider=quote['provider'],
                         email=d['email'],request_key=d['request_key'],quote=quote['quote'],credits_minor=quote['credits_minor'],price_rub_minor=quote['price_rub_minor']))
+                    request_notices(self.store,s,user,invoice)
             except (PaymentError,ValueError):
                 return self._pay_begin(s,user,d,'Счёт не создан по этим условиям. Проверьте актуальный пакет или текущий счёт.')
             state=self._state('payment',resume=d.get('resume',{}),pay_step='invoice',invoice_id=invoice['id'])
             return state,self._pay_view(state,user,invoice)
+        # Old payment buttons may still exist in a client's chat history.
+        # Neither the removed cancel nor the removed check performs a mutation.
         if action in ('pay_check','pay_cancel') and d.get('pay_step')=='invoice':
-            try:
-                invoice=(self.payments.cancel_in if action=='pay_cancel' else self.payments.get_in)(s,user.id,d['invoice_id'])
-            except PaymentError:return self._pay_begin(s,user,d,'Счёт изменился, проверьте его состояние.')
-            state=self._rotate(d)
-            return state,self._pay_view(state,user,invoice)
+            return self._pay_begin(s,user,d)
         return d,self._render(d,user.credits_minor,'Кнопка устарела.')
 
     def _referral_view(self,s,user):

@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from .app import Settings
 from .db import BotReply, BotDispatchGate, Store, User
 from .card_preview import prepare, revalidate, unavailable
+from .native_payment_delivery import MARKER, current_message
 
 MAX_API = "https://platform-api2.max.ru"
 REPLY_TTL = timedelta(minutes=5)
@@ -54,12 +55,18 @@ def drain_once(store: Store, client: httpx.Client, *, token: str, enabled: bool 
     # The internal claim is always stripped, even with native transport off.
     # A card may be withdrawn between webhook admission and upload/send.
     expires=created+REPLY_TTL
+    # Payment metadata is internal; do not send it to MAX or any media path.
+    source_payload=payload
+    payload={key:value for key,value in payload.items() if key != MARKER}
     fallback,claim=prepare(store,uid,payload,preview_transport,expires=expires)
     media=claim[2] if claim else ()
     def post(out):
         if datetime.now(timezone.utc)>expires:raise ExpiredReply()
         with store.transaction() as s:
             if s.scalar(select(User.id).where(User.max_user_id==uid,User.is_blocked.is_(False))) is None:raise CancelledReply()
+            if MARKER in source_payload:
+                out=current_message(s,uid,source_payload)
+                if out is None:raise CancelledReply()
         if callback_id:
             return client.post(MAX_API+"/answers",params={"callback_id":callback_id},headers={"Authorization":token},json={"message":out},follow_redirects=False)
         return client.post(MAX_API+"/messages",params={"user_id":uid},headers={"Authorization":token},json=out,follow_redirects=False)

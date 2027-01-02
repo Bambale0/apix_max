@@ -38,7 +38,8 @@ def send(env,event):
     store,_,c=env
     response=c.post('/api/max/webhook',headers=H,json=event);assert response.status_code==200
     if not response.json()['queued']:return None
-    with store.transaction() as s:return s.scalars(select(BotReply).order_by(BotReply.id.desc())).first().payload
+    from apix_max.bot import parse_command
+    with store.transaction() as s:return s.scalar(select(BotReply).where(BotReply.event_key==parse_command(event,native=True).event_key)).payload
 def choose(body,label):
     return next(b['payload'] for row in body['attachments'][0]['payload']['buttons'] for b in row if b['text']==label)
 
@@ -126,19 +127,29 @@ def test_native_topup_bot_and_miniapp_share_one_invoice(tmp_path):
         env=(store,uid,c);plans=send(env,message('/topup'))
         assert 'Выберите пакет' in plans['text']
         plan=next(b for row in plans['attachments'][0]['payload']['buttons'] for b in row if b['text']=='15.00 кр. · 150.50 ₽')
-        assert plan=={'type':'open_app','text':'15.00 кр. · 150.50 ₽','web_app':'test_max_bot','payload':'payment_lava_pay-test'}
-        # A launch hint is navigation, never an invoice or a charge.
+        assert plan['type']=='callback' and 'open_app' not in str(plans)
+        chosen=send(env,callback(plan['payload']))
+        assert 'email' in chosen['text']
+        assert 'корректный' in send(env,message('wrong email'))['text']
+        confirmed=send(env,message('Buyer@example.test'))
+        assert 'buyer@example.test' not in confirmed['text'].lower()
+        assert 'Подтвердите сумму' in confirmed['text']
         with store.transaction() as s:assert s.scalar(select(func.count(PaymentInvoice.id)))==0
+        confirm=callback(choose(confirmed,'Перейти к оплате'))
+        waiting=send(env,confirm)
+        assert 'Счёт в очереди' in waiting['text'] and 'open_app' not in str(waiting)
+        assert send(env,confirm) is None
+        assert 'устарела' in send(env,callback(choose(confirmed,'Перейти к оплате')))['text']
+        with store.transaction() as s:request_key=s.scalar(select(PaymentInvoice)).request_key
         q=c.post('/api/v1/payments/quote',headers=auth(1),json={'plan_key':'pay-test','provider':'lava'}).json()
-        payload={'plan_key':q['plan_key'],'provider':q['provider'],'quote':q['quote'],'price_rub_minor':q['price_rub_minor'],'credits_minor':q['credits_minor'],'request_key':str(uuid4()),'email':'buyer@example.test'}
-        created=c.post('/api/v1/payments/invoices',headers=auth(1),json=payload)
-        assert created.status_code in (200,201,202)
+        payload={'plan_key':q['plan_key'],'provider':q['provider'],'quote':q['quote'],'price_rub_minor':q['price_rub_minor'],'credits_minor':q['credits_minor'],'request_key':request_key,'email':'buyer@example.test'}
         replay=c.post('/api/v1/payments/invoices',headers=auth(1),json=payload)
-        assert replay.json()['id']==created.json()['id']
+        assert replay.status_code in (200,201,202)
+        assert c.post('/api/v1/payments/invoices',headers=auth(1),json={**payload,'request_key':str(uuid4())}).status_code==409
         waiting=send(env,message('/balance'))
-        assert waiting['attachments'][0]['payload']['buttons']==[[{'type':'open_app','text':'Продолжить оплату','web_app':'test_max_bot','payload':'checkout_'+created.json()['id']}]]
+        assert 'Ссылку отправим сюда' in waiting['text'] and 'attachments' not in waiting
         invoice=c.get('/api/v1/payments/active',headers=auth(1)).json()
-        assert invoice['status']=='pending_create' and invoice['credits_minor']==1500
+        assert invoice['status']=='pending_create' and invoice['credits_minor']==1500 and replay.json()['id']==invoice['id']
         assert c.get('/api/v1/payments/invoices/'+invoice['id'],headers=auth(2)).status_code==404
         with store.transaction() as s:
             state=s.get(BotFlowState,uid).data
