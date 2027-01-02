@@ -397,3 +397,17 @@ Set Init RedirectDueDate to the original invoice deadline in UTC ISO-8601 second
 ### Actual T-Bank form hostname and unambiguous native checkout label (2027-01-02)
 
 Actual signed DEMO Init delivered the exact hostname pay.tbank-online.com (sanitized digest confirmed, bank-owned HTTPS origin returned payment-page title); the developer portal is https://developer.tbank-online.com/eacq/api/init. Add only this exact host to the fixed reviewed set, preserving explicit merchant env subset and unchanged API origin. No wildcard or lookalike domains; reject userinfo, HTTP, alternate ports and trailing dots. A still-active previous invoice with discarded URL cannot be reconstructed. Native confirmation callback is «Создать счёт»; only the ready native link to the exact original PaymentURL is «Оплатить». No migration or paid call made by this source task. Future canonical #133/#137 plus TG canonical payment gates require separate exact origin review on both sides; do not enable or change the shared pilot through this standalone fix.
+
+
+### Native poller reviewed checkout environment (2027-01-02)
+
+Actual isolated test invoice had a valid retained bank URL and awaiting_payment,
+but the poll service had no T-Bank environment; sender correctly failed closed.
+The dedicated poll deployment now has a documented minimal nonsecret reviewed
+merchant/checkout/fiscal context overlay, with review flags default off and no
+worker/admission/admin/secret injection. No application or schema change.
+Regression coverage exercises the real polling cycle through the webhook,
+the sender missing configuration, then the owner reopening the same active
+invoice through /start → Пополнить (and /topup) after reviewed context is
+available. No replacement invoice, repeated Init, wallet credit, or live
+bank/MAX call in this source task.

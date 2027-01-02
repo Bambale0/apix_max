@@ -66,3 +66,9 @@ The `GenerationService` supports transactional generation intents with explicit 
    poller с разными каталогами для одного бота.
 5. Все реальные генерации, платежи, начисления и выдача привилегий
    остаются закрыты. Этот контур не является production deployment.
+
+Для отдельно согласованного теста платежей poller должен получить тот же
+проверенный **несекретный** контекст доставки checkout, что API и платёжный
+worker. Использовать [overlay](deploy/poll-payment-delivery.compose.yaml) только
+поверх действующего Compose и [контракт доставки](docs/MAX-PAYMENTS.md#native-reply-sender-deployment-contract).
+Не передавать poller банковские секреты и флаги платежных операций.
