@@ -1,0 +1,93 @@
+name: Build exact MAX native payment hotfix image
+on:
+  push:
+    branches:
+      - build/max-payment-hotfix-146bedc6-20270102
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: 146bedc6f8661d17a25f2d105003b257a88d0375
+      SOURCE_TREE: 164a55b25b120ce05419b21ab29a54906ae30ab9
+      IMAGE: apix-max-payment-hotfix:146bedc6f8661d17a25f2d105003b257a88d0375
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - name: Verify exact application source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          df -h .
+      - name: Build exact isolated test image
+        run: |
+          set -euo pipefail
+          docker build --file deploy/preprod.Dockerfile --tag "$IMAGE" .
+          docker image inspect "$IMAGE" --format '{{.Id}} {{.Size}}'
+      - name: Verify native payments on current isolated schema shape
+        run: |
+          set -euo pipefail
+          docker run --rm --network none -i "$IMAGE" python - <<'PY'
+          import os
+          import pytest
+          from alembic import command
+          from alembic.config import Config
+          from sqlalchemy import inspect, text
+          from apix_max.db import Store, TbankCallbackNotice
+
+          # Only disposable CI SQLite databases. Mirror the live marker and
+          # actual callback table, not a migration/stamp on the real database.
+          def current_schema(self):
+              assert self.engine.dialect.name == "sqlite"
+              os.environ["APIX_MAX_DATABASE_URL"] = str(self.engine.url)
+              command.upgrade(Config("alembic.ini"), "0032_max_finance_admin")
+              TbankCallbackNotice.__table__.create(self.engine, checkfirst=True)
+              with self.engine.connect() as conn:
+                  assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "0032_max_finance_admin"
+              assert not inspect(self.engine).has_table("max_channel_share_intents")
+
+          Store.initialize_local_schema = current_schema
+          raise SystemExit(pytest.main(["-q", "-p", "no:cacheprovider", "tests/test_native_payment_delivery.py"]))
+          PY
+      - name: Export image and provenance
+        run: |
+          set -euo pipefail
+          mkdir artifact
+          docker save "$IMAGE" | gzip -1 > artifact/image.tar.gz
+          test -s artifact/image.tar.gz
+          (
+            cd artifact
+            sha256sum image.tar.gz > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          export IMAGE_ID="$(docker image inspect "$IMAGE" --format '{{.Id}}')"
+          export IMAGE_BYTES="$(docker image inspect "$IMAGE" --format '{{.Size}}')"
+          python3 - <<'PY'
+          import json, os, pathlib
+          p = pathlib.Path("artifact/image.tar.gz")
+          provenance = {
+              "source_commit": os.environ["SOURCE_COMMIT"],
+              "source_tree": os.environ["SOURCE_TREE"],
+              "image_tag": os.environ["IMAGE"],
+              "image_id": os.environ["IMAGE_ID"],
+              "image_bytes": int(os.environ["IMAGE_BYTES"]),
+              "compressed_bytes": p.stat().st_size,
+              "archive_sha256": pathlib.Path("artifact/SHA256SUMS").read_text().split()[0],
+              "workflow_run_id": os.environ["GITHUB_RUN_ID"],
+          }
+          pathlib.Path("artifact/provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+          print(json.dumps(provenance))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apix-max-payment-hotfix-146bedc6
+          path: artifact/
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
