@@ -199,3 +199,10 @@ payments/refunds are activated; webhook alone does not credit. Optional
 HTTPS callback URI in Init (otherwise uses the bank's terminal setting).
 Dedicated preprod can configure callback verification independently of disabled
 payment admission. No real payment or bank terminal setup was performed.
+
+
+### Exact current hosted form origin
+
+On 2027-01-02 a signed DEMO Init returned a form at `pay.tbank-online.com` (confirmed by the sanitized hostname digest; HTTPS root returned the T-Bank payment-page title). The official developer portal is also at https://developer.tbank-online.com/eacq/scenarios/payments/nonPCI/. The API endpoint remains `https://securepay.tinkoff.ru`. Review the explicit merchant checkout subset and include `pay.tbank-online.com` if approved for this terminal; do not broaden to wildcard domains or guess a replacement URL. Existing documented/previous reviewed origins remain exact and available as explicit configuration options. A rejected historical Init whose original URL was discarded cannot be reconstructed by payment ID. A bank-proven terminal failure releases that invoice; the next user-requested invoice is separate.
+
+In the native MAX conversation, the callback is labelled «Создать счёт». Only the ready, verified URL button is labelled «Оплатить» and uses MAX's external `link` button type. The bot cannot force the MAX client to open an external site without a user click. Consent, receipt, exact amount and one-Init guarantees stay intact.

@@ -6,7 +6,7 @@ from urllib.parse import urlsplit
 
 # Exact bank-hosted form origins; API traffic still uses securepay.tinkoff.ru.
 # Runtime env chooses an explicit subset, never a wildcard or implicit expansion.
-TBANK_CHECKOUT_HOSTS=frozenset({"pay.tbank.ru","securepayments.tinkoff.ru","securepay.tinkoff.ru"})
+TBANK_CHECKOUT_HOSTS=frozenset({"pay.tbank-online.com","pay.tbank.ru","securepayments.tinkoff.ru","securepay.tinkoff.ru"})
 
 
 def reviewed_host(value):

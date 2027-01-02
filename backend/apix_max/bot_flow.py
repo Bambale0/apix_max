@@ -611,8 +611,8 @@ class BotFlow:
         elif step=='email':
             text=self._pay_amount(d['quote'])+'\nПришлите email для чека. Он не будет повторён в сообщении.'
         elif step=='confirm':
-            text=self._pay_amount(d['quote'])+'\nEmail принят. Подтвердите сумму — пришлём сюда ссылку на защищённую оплату.'
-            rows=[[self._control(d,'pay_submit','Перейти к оплате')],[self._control(d,'pay_edit','Изменить email')]]
+            text=self._pay_amount(d['quote'])+'\nEmail принят. Подтвердите сумму и создайте счёт. Когда он будет готов, здесь появится кнопка «Оплатить», ведущая на защищённую форму.'
+            rows=[[self._control(d,'pay_submit','Создать счёт')],[self._control(d,'pay_edit','Изменить email')]]
         else:text='Проверьте актуальный счёт.'
         # A ready checkout should have exactly one payment action. Back remains
         # on plan/email selection, and /start still closes the native draft.
